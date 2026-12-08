@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "48b9dfb4-ae8b-4110-9baa-936df2fd8106",
+  "status": "current",
+  "command": "deliver",
+  "type": "architecture",
+  "input": "/Users/tangs/Projects/mizai/.archify/architecture-mizai-system-20261204-104700/candidate.json",
+  "output": "/Users/tangs/Projects/mizai/.archify/architecture-mizai-system-20261204-104700/mizai-architecture.html",
+  "specification": {
+    "sha256": "77f6c3d1fb0e0fbaf6c25f9aabd75804013a5585dd283153cebe9ad9ad0e9e87",
+    "bytes": 6130
+  },
+  "artifact": {
+    "sha256": "7ff3e8a749aca3a8cb7234558f2c2d5721c506e13866493e97d567a6ccd2129c",
+    "bytes": 852551
+  }
+}

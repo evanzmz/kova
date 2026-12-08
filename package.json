@@ -1,26 +1,37 @@
 {
-  "name": "mizai",
-  "version": "0.1.0",
+  "name": "kova-monorepo",
+  "version": "0.2.0",
   "private": true,
-  "scripts": {
-    "dev": "next dev",
-    "build": "next build",
-    "start": "next start",
-    "lint": "eslint"
+  "engines": {
+    "node": ">=24.0.0"
   },
-  "dependencies": {
-    "next": "16.5.0",
-    "react": "19.3.1",
-    "react-dom": "19.3.1"
+  "scripts": {
+    "dev": "pnpm --filter @kova/web dev",
+    "build": "pnpm run cli:build && pnpm --filter @kova/web build",
+    "start": "pnpm --filter @kova/web start",
+    "lint": "eslint",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "typecheck": "pnpm -r --if-present typecheck",
+    "db:generate": "pnpm --filter @kova/web db:generate",
+    "db:migrate": "pnpm --filter @kova/web db:migrate",
+    "db:push": "pnpm --filter @kova/web db:push",
+    "db:studio": "pnpm --filter @kova/web db:studio",
+    "cli:build": "pnpm --filter @kova/protocol build && pnpm --filter @kova/tools build && pnpm --filter @kova/runtime build",
+    "cli": "node packages/runtime/dist/index.js",
+    "mcp": "node packages/tools/dist/mcp-server.js",
+    "sandbox:build": "podman build -f sandboxes/pi/Dockerfile -t kova-sandbox-template:latest ."
   },
   "devDependencies": {
-    "@tailwindcss/turbopack": "4.3.3",
-    "@types/node": "^20",
-    "@types/react": "^19",
-    "@types/react-dom": "^19",
+    "@types/node": "^24",
+    "dotenv": "^18.0.10",
     "eslint": "^10",
     "eslint-config-next": "16.5.0",
-    "tailwindcss": "4.3.3",
+    "eslint-config-prettier": "^10.1.9",
+    "next": "16.5.0",
+    "pg": "^8.23.1",
+    "prettier": "^3.10.1",
+    "prettier-plugin-tailwindcss": "^0.8.1",
     "typescript": "^5"
   },
   "packageManager": "pnpm@11.28.5"

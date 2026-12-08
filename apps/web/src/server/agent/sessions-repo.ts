@@ -1,0 +1,86 @@
+import { randomUUID } from "node:crypto";
+import { eq } from "drizzle-orm";
+import { db } from "@/db";
+import { harnessSessions } from "@/db/schema";
+import type { ExecutionSurface } from "@kova/protocol";
+
+export interface HarnessSessionRecord {
+  scopeKey: string;
+  scopeType: ExecutionSurface;
+  workspaceId: string;
+  externalSessionId: string;
+  lastModelLabel?: string;
+  updatedAt: string;
+}
+
+function toIso(date: Date | string): string {
+  return date instanceof Date ? date.toISOString() : new Date(date).toISOString();
+}
+
+export async function getHarnessSessionRecord(
+  scopeKey: string
+): Promise<HarnessSessionRecord | null> {
+  const [row] = await db
+    .select()
+    .from(harnessSessions)
+    .where(eq(harnessSessions.scopeKey, scopeKey))
+    .limit(1);
+  if (!row) return null;
+  return {
+    scopeKey: row.scopeKey,
+    scopeType: row.scopeType as HarnessSessionRecord["scopeType"],
+    workspaceId: row.workspaceId,
+    externalSessionId: row.externalSessionId,
+    lastModelLabel: row.lastModelLabel ?? undefined,
+    updatedAt: toIso(row.updatedAt),
+  };
+}
+
+export async function getOrCreateHarnessSessionId(
+  scopeKey: string,
+  scopeType: ExecutionSurface,
+  workspaceId: string
+): Promise<string> {
+  const existing = await getHarnessSessionRecord(scopeKey);
+  if (existing) {
+    return existing.externalSessionId;
+  }
+
+  const sanitizedScope = scopeKey.replace(/[^a-zA-Z0-9._-]+/g, "-").slice(0, 48);
+  const externalSessionId = `kova-${sanitizedScope}-${randomUUID().slice(0, 8)}`;
+  const now = new Date();
+
+  await db
+    .insert(harnessSessions)
+    .values({
+      scopeKey,
+      scopeType,
+      workspaceId,
+      externalSessionId,
+      updatedAt: now,
+    })
+    .onConflictDoNothing();
+
+  const reloaded = await getHarnessSessionRecord(scopeKey);
+  return reloaded?.externalSessionId ?? externalSessionId;
+}
+
+export async function updateHarnessSessionMeta(
+  scopeKey: string,
+  patch: { externalSessionId?: string; lastModelLabel?: string }
+): Promise<void> {
+  const updates: Partial<typeof harnessSessions.$inferInsert> = {
+    updatedAt: new Date(),
+  };
+  if (patch.externalSessionId?.trim()) {
+    updates.externalSessionId = patch.externalSessionId.trim();
+  }
+  if (patch.lastModelLabel?.trim()) {
+    updates.lastModelLabel = patch.lastModelLabel.trim();
+  }
+  await db.update(harnessSessions).set(updates).where(eq(harnessSessions.scopeKey, scopeKey));
+}
+
+export async function deleteHarnessSession(scopeKey: string): Promise<void> {
+  await db.delete(harnessSessions).where(eq(harnessSessions.scopeKey, scopeKey));
+}

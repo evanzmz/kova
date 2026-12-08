@@ -1,0 +1,1099 @@
+import type { ActiveRunSnapshot, WorkbenchRealtimeEvent } from "@/types/realtime";
+import {
+  activeAgentChatAbortControllers,
+  activeRoomAbortControllers,
+  activeRoomThreadAbortControllers,
+  activeSecretaryAbortControllers,
+  activeTaskSessionAbortControllers,
+  closeActiveEventSource,
+  getActiveEventSource,
+  hasRealtimeConnectedOnce,
+  setActiveEventSource,
+  setRealtimeConnectedOnce,
+  upsertToolCallTrace,
+} from "../sse-client";
+import type { WorkbenchGet, WorkbenchSet } from "../types";
+
+export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
+  const removeRoomFromLocalState = (roomId: string): void => {
+    activeRoomAbortControllers.get(roomId)?.abort();
+    activeRoomAbortControllers.delete(roomId);
+    get().closeTab(`room:${roomId}`, { force: true });
+    set((state) => {
+      if (!state.store) return state;
+      const nextRooms = state.store.rooms.filter((r) => r.id !== roomId);
+      const nextMsgs = { ...state.store.messagesByRoom };
+      delete nextMsgs[roomId];
+      const nextReadAt = { ...(state.store.roomReadAtByRoom ?? {}) };
+      delete nextReadAt[roomId];
+      const nextStreaming = { ...state.streamingByRoom };
+      delete nextStreaming[roomId];
+      const nextErrors = { ...state.errorByRoom };
+      delete nextErrors[roomId];
+      const nextLastActiveRoomId =
+        state.lastActiveRoomId === roomId
+          ? (nextRooms.find((r) => r.workspaceId === state.activeWorkspaceId)?.id ?? "")
+          : state.lastActiveRoomId;
+      return {
+        lastActiveRoomId: nextLastActiveRoomId,
+        streamingByRoom: nextStreaming,
+        errorByRoom: nextErrors,
+        store: {
+          ...state.store,
+          rooms: nextRooms,
+          messagesByRoom: nextMsgs,
+          roomReadAtByRoom: nextReadAt,
+        },
+      };
+    });
+  };
+
+  const applyRealtimeEvent = (event: WorkbenchRealtimeEvent): void => {
+    switch (event.type) {
+      // --- Workspaces & Rooms ---
+      case "workspace_created":
+        set((state) => {
+          if (!state.store) return state;
+          const hasWs = state.store.workspaces.some((w) => w.id === event.workspace.id);
+          const hasRoom = state.store.rooms.some((r) => r.id === event.defaultRoom.id);
+          const existingMsgs = state.store.messagesByRoom[event.defaultRoom.id] ?? [];
+          const nextMsgs =
+            event.welcomeMessage && !existingMsgs.some((m) => m.id === event.welcomeMessage?.id)
+              ? [...existingMsgs, event.welcomeMessage]
+              : existingMsgs;
+
+          return {
+            store: {
+              ...state.store,
+              workspaces: hasWs
+                ? state.store.workspaces
+                : [...state.store.workspaces, event.workspace],
+              rooms: hasRoom ? state.store.rooms : [...state.store.rooms, event.defaultRoom],
+              messagesByRoom: {
+                ...state.store.messagesByRoom,
+                [event.defaultRoom.id]: nextMsgs,
+              },
+            },
+          };
+        });
+        break;
+
+      case "room_created": {
+        const currentUser = get().currentUser;
+        if (
+          currentUser &&
+          !event.room.members.some((m) => m.kind === "human" && m.id === currentUser.id)
+        ) {
+          break;
+        }
+        set((state) => {
+          if (!state.store) return state;
+          if (state.store.rooms.some((r) => r.id === event.room.id)) return state;
+          return {
+            store: {
+              ...state.store,
+              rooms: [...state.store.rooms, event.room],
+              messagesByRoom: {
+                ...state.store.messagesByRoom,
+                [event.room.id]: state.store.messagesByRoom[event.room.id] ?? [],
+              },
+            },
+          };
+        });
+        break;
+      }
+
+      case "room_updated": {
+        const currentUser = get().currentUser;
+        const isMember =
+          !currentUser ||
+          event.room.members.some((m) => m.kind === "human" && m.id === currentUser.id);
+        if (!isMember) {
+          removeRoomFromLocalState(event.room.id);
+          break;
+        }
+        const hadRoom = Boolean(get().store?.rooms.some((r) => r.id === event.room.id));
+        set((state) => {
+          if (!state.store) return state;
+          const exists = state.store.rooms.some((r) => r.id === event.room.id);
+          return {
+            store: {
+              ...state.store,
+              rooms: exists
+                ? state.store.rooms.map((r) => (r.id === event.room.id ? event.room : r))
+                : [...state.store.rooms, event.room],
+              messagesByRoom: exists
+                ? state.store.messagesByRoom
+                : {
+                    ...state.store.messagesByRoom,
+                    [event.room.id]: state.store.messagesByRoom[event.room.id] ?? [],
+                  },
+            },
+          };
+        });
+        if (!hadRoom) {
+          void get().fetchState(false);
+        }
+        break;
+      }
+
+      case "room_deleted":
+        removeRoomFromLocalState(event.roomId);
+        break;
+
+      case "room_reset":
+        set((state) => {
+          if (!state.store || !state.store.rooms.some((r) => r.id === event.roomId)) return state;
+          return {
+            store: {
+              ...state.store,
+              messagesByRoom: { ...state.store.messagesByRoom, [event.roomId]: [] },
+              threadsByRoom: { ...(state.store.threadsByRoom ?? {}), [event.roomId]: [] },
+            },
+            errorByRoom: { ...state.errorByRoom, [event.roomId]: null },
+          };
+        });
+        break;
+
+      case "room_message_added":
+        set((state) => {
+          if (!state.store || !state.store.rooms.some((r) => r.id === event.roomId)) return state;
+          const existing = state.store.messagesByRoom[event.roomId] ?? [];
+          if (existing.some((m) => m.id === event.message.id)) return state;
+          const isViewingRoom = state.activeTabId === `room:${event.roomId}`;
+          return {
+            store: {
+              ...state.store,
+              messagesByRoom: {
+                ...state.store.messagesByRoom,
+                [event.roomId]: [...existing, event.message],
+              },
+              ...(isViewingRoom
+                ? {
+                    roomReadAtByRoom: {
+                      ...(state.store.roomReadAtByRoom ?? {}),
+                      [event.roomId]: event.message.createdAt,
+                    },
+                  }
+                : {}),
+            },
+          };
+        });
+        if (
+          get().activeTabId === `room:${event.roomId}` &&
+          get().store?.rooms.some((r) => r.id === event.roomId)
+        ) {
+          void get().markRoomRead(event.roomId);
+        }
+        break;
+
+      case "room_message_deleted":
+        set((state) => {
+          if (!state.store || !state.store.rooms.some((r) => r.id === event.roomId)) return state;
+          return {
+            store: {
+              ...state.store,
+              messagesByRoom: {
+                ...state.store.messagesByRoom,
+                [event.roomId]: (state.store.messagesByRoom[event.roomId] ?? []).filter(
+                  (m) => m.id !== event.messageId
+                ),
+              },
+            },
+          };
+        });
+        break;
+
+      case "room_stream_start":
+        if (activeRoomAbortControllers.has(event.roomId)) break;
+        set((state) => {
+          if (!state.store?.rooms.some((r) => r.id === event.roomId)) return state;
+          return {
+            errorByRoom: { ...state.errorByRoom, [event.roomId]: null },
+            streamingByRoom: {
+              ...state.streamingByRoom,
+              [event.roomId]: {
+                agentName: event.agentName,
+                agentHandle: event.agentHandle,
+                modelLabel: event.modelLabel,
+                content: state.streamingByRoom[event.roomId]?.content ?? "",
+                thinking: state.streamingByRoom[event.roomId]?.thinking ?? "",
+                toolCalls: state.streamingByRoom[event.roomId]?.toolCalls ?? [],
+              },
+            },
+          };
+        });
+        break;
+
+      case "room_stream_delta":
+        if (activeRoomAbortControllers.has(event.roomId)) break;
+        set((state) => {
+          if (!state.store?.rooms.some((r) => r.id === event.roomId)) return state;
+          const current = state.streamingByRoom[event.roomId] ?? {
+            agentName: "Pi AI",
+            agentHandle: "pi",
+            content: "",
+            thinking: "",
+            toolCalls: [],
+          };
+          return {
+            streamingByRoom: {
+              ...state.streamingByRoom,
+              [event.roomId]: { ...current, content: current.content + event.text },
+            },
+          };
+        });
+        break;
+
+      case "room_stream_thinking":
+        if (activeRoomAbortControllers.has(event.roomId)) break;
+        set((state) => {
+          if (!state.store?.rooms.some((r) => r.id === event.roomId)) return state;
+          const current = state.streamingByRoom[event.roomId] ?? {
+            agentName: "Pi AI",
+            agentHandle: "pi",
+            content: "",
+            thinking: "",
+            toolCalls: [],
+          };
+          return {
+            streamingByRoom: {
+              ...state.streamingByRoom,
+              [event.roomId]: {
+                ...current,
+                thinking: (current.thinking ?? "") + event.text,
+              },
+            },
+          };
+        });
+        break;
+
+      case "room_stream_tool":
+        if (activeRoomAbortControllers.has(event.roomId)) break;
+        set((state) => {
+          if (!state.store?.rooms.some((r) => r.id === event.roomId)) return state;
+          const current = state.streamingByRoom[event.roomId] ?? {
+            agentName: "Pi AI",
+            agentHandle: "pi",
+            content: "",
+            toolCalls: [],
+          };
+          return {
+            streamingByRoom: {
+              ...state.streamingByRoom,
+              [event.roomId]: {
+                ...current,
+                toolCalls: upsertToolCallTrace(current.toolCalls, event.trace),
+              },
+            },
+          };
+        });
+        break;
+
+      case "room_stream_end":
+        if (activeRoomAbortControllers.has(event.roomId)) break;
+        set((state) => {
+          if (!state.store?.rooms.some((r) => r.id === event.roomId)) return state;
+          const nextStreaming = { ...state.streamingByRoom };
+          delete nextStreaming[event.roomId];
+          return {
+            streamingByRoom: nextStreaming,
+            errorByRoom: event.error
+              ? { ...state.errorByRoom, [event.roomId]: event.error }
+              : state.errorByRoom,
+          };
+        });
+        break;
+
+      // --- Room Secondary Threads ---
+      case "room_thread_created":
+        set((state) => {
+          if (!state.store || !state.store.rooms.some((r) => r.id === event.roomId)) return state;
+          const existing = state.store.threadsByRoom?.[event.roomId] ?? [];
+          if (existing.some((t) => t.id === event.thread.id)) {
+            return {
+              store: {
+                ...state.store,
+                threadsByRoom: {
+                  ...(state.store.threadsByRoom ?? {}),
+                  [event.roomId]: existing.map((t) =>
+                    t.id === event.thread.id ? event.thread : t
+                  ),
+                },
+              },
+            };
+          }
+          return {
+            store: {
+              ...state.store,
+              threadsByRoom: {
+                ...(state.store.threadsByRoom ?? {}),
+                [event.roomId]: [event.thread, ...existing],
+              },
+            },
+          };
+        });
+        break;
+
+      case "room_thread_updated":
+        set((state) => {
+          if (!state.store || !state.store.rooms.some((r) => r.id === event.roomId)) return state;
+          const existing = state.store.threadsByRoom?.[event.roomId] ?? [];
+          const has = existing.some((t) => t.id === event.thread.id);
+          return {
+            store: {
+              ...state.store,
+              threadsByRoom: {
+                ...(state.store.threadsByRoom ?? {}),
+                [event.roomId]: has
+                  ? existing.map((t) => (t.id === event.thread.id ? event.thread : t))
+                  : [event.thread, ...existing],
+              },
+            },
+          };
+        });
+        break;
+
+      case "room_thread_message_added":
+        set((state) => {
+          if (!state.store || !state.store.rooms.some((r) => r.id === event.roomId)) return state;
+          const existing = state.store.threadMessagesByThread?.[event.threadId] ?? [];
+          if (existing.some((m) => m.id === event.message.id)) return state;
+          return {
+            store: {
+              ...state.store,
+              threadMessagesByThread: {
+                ...(state.store.threadMessagesByThread ?? {}),
+                [event.threadId]: [...existing, event.message],
+              },
+            },
+          };
+        });
+        break;
+
+      case "room_thread_stream_start":
+        if (activeRoomThreadAbortControllers.has(event.threadId)) break;
+        set((state) => {
+          if (!state.store?.rooms.some((r) => r.id === event.roomId)) return state;
+          return {
+            errorByRoomThread: { ...state.errorByRoomThread, [event.threadId]: null },
+            streamingByRoomThread: {
+              ...state.streamingByRoomThread,
+              [event.threadId]: {
+                agentName: event.agentName,
+                agentHandle: event.agentHandle,
+                modelLabel: event.modelLabel,
+                content: state.streamingByRoomThread[event.threadId]?.content ?? "",
+                thinking: state.streamingByRoomThread[event.threadId]?.thinking ?? "",
+                toolCalls: state.streamingByRoomThread[event.threadId]?.toolCalls ?? [],
+              },
+            },
+          };
+        });
+        break;
+
+      case "room_thread_stream_delta":
+        if (activeRoomThreadAbortControllers.has(event.threadId)) break;
+        set((state) => {
+          if (!state.store?.rooms.some((r) => r.id === event.roomId)) return state;
+          const current = state.streamingByRoomThread[event.threadId] ?? {
+            agentName: "Agent",
+            agentHandle: "agent",
+            content: "",
+            thinking: "",
+            toolCalls: [],
+          };
+          return {
+            streamingByRoomThread: {
+              ...state.streamingByRoomThread,
+              [event.threadId]: { ...current, content: current.content + event.text },
+            },
+          };
+        });
+        break;
+
+      case "room_thread_stream_thinking":
+        if (activeRoomThreadAbortControllers.has(event.threadId)) break;
+        set((state) => {
+          if (!state.store?.rooms.some((r) => r.id === event.roomId)) return state;
+          const current = state.streamingByRoomThread[event.threadId] ?? {
+            agentName: "Agent",
+            agentHandle: "agent",
+            content: "",
+            thinking: "",
+            toolCalls: [],
+          };
+          return {
+            streamingByRoomThread: {
+              ...state.streamingByRoomThread,
+              [event.threadId]: {
+                ...current,
+                thinking: (current.thinking ?? "") + event.text,
+              },
+            },
+          };
+        });
+        break;
+
+      case "room_thread_stream_tool":
+        if (activeRoomThreadAbortControllers.has(event.threadId)) break;
+        set((state) => {
+          if (!state.store?.rooms.some((r) => r.id === event.roomId)) return state;
+          const current = state.streamingByRoomThread[event.threadId] ?? {
+            agentName: "Agent",
+            agentHandle: "agent",
+            content: "",
+            thinking: "",
+            toolCalls: [],
+          };
+          return {
+            streamingByRoomThread: {
+              ...state.streamingByRoomThread,
+              [event.threadId]: {
+                ...current,
+                toolCalls: upsertToolCallTrace(current.toolCalls, event.trace),
+              },
+            },
+          };
+        });
+        break;
+
+      case "room_thread_stream_end":
+        if (activeRoomThreadAbortControllers.has(event.threadId)) break;
+        set((state) => {
+          if (!state.store?.rooms.some((r) => r.id === event.roomId)) return state;
+          const nextStreaming = { ...state.streamingByRoomThread };
+          delete nextStreaming[event.threadId];
+          return {
+            streamingByRoomThread: nextStreaming,
+            errorByRoomThread: event.error
+              ? { ...state.errorByRoomThread, [event.threadId]: event.error }
+              : state.errorByRoomThread,
+          };
+        });
+        break;
+
+      // --- Tasks & Task Sessions ---
+      case "task_created":
+        set((state) => {
+          if (!state.store) return state;
+          if (state.store.tasks.some((t) => t.id === event.task.id)) return state;
+          return {
+            store: { ...state.store, tasks: [event.task, ...state.store.tasks] },
+          };
+        });
+        break;
+
+      case "task_updated":
+      case "task_asset_added":
+      case "task_asset_deleted":
+        set((state) => {
+          if (!state.store) return state;
+          const exists = state.store.tasks.some((t) => t.id === event.task.id);
+          return {
+            store: {
+              ...state.store,
+              tasks: exists
+                ? state.store.tasks.map((t) => (t.id === event.task.id ? event.task : t))
+                : [event.task, ...state.store.tasks],
+            },
+          };
+        });
+        break;
+
+      case "task_deleted": {
+        const sessionsToClose = (get().store?.taskSessions ?? []).filter(
+          (s) => s.taskId === event.taskId
+        );
+        for (const s of sessionsToClose) {
+          get().closeTab(`task-session:${s.id}`);
+        }
+        get().closeTab(`task:${event.taskId}`);
+        set((state) => {
+          if (!state.store) return state;
+          return {
+            store: {
+              ...state.store,
+              tasks: state.store.tasks.filter((t) => t.id !== event.taskId),
+              taskSessions: (state.store.taskSessions ?? []).filter(
+                (s) => s.taskId !== event.taskId
+              ),
+            },
+          };
+        });
+        break;
+      }
+
+      case "tasks_reordered":
+        set((state) => {
+          if (!state.store) return state;
+          const orderMap = new Map<string, number>();
+          event.orderedTaskIds.forEach((id, idx) => orderMap.set(id, idx));
+          const wsTasks = state.store.tasks
+            .filter((t) => t.workspaceId === event.workspaceId)
+            .sort(
+              (a, b) =>
+                (orderMap.get(a.id) ?? Number.MAX_SAFE_INTEGER) -
+                (orderMap.get(b.id) ?? Number.MAX_SAFE_INTEGER)
+            );
+          const otherTasks = state.store.tasks.filter((t) => t.workspaceId !== event.workspaceId);
+          return {
+            store: { ...state.store, tasks: [...wsTasks, ...otherTasks] },
+          };
+        });
+        break;
+
+      case "task_session_created":
+        set((state) => {
+          if (!state.store) return state;
+          const prevSessions = state.store.taskSessions ?? [];
+          const hasSession = prevSessions.some((s) => s.id === event.session.id);
+          return {
+            store: {
+              ...state.store,
+              tasks: state.store.tasks.map((t) => (t.id === event.task.id ? event.task : t)),
+              taskSessions: hasSession ? prevSessions : [event.session, ...prevSessions],
+            },
+          };
+        });
+        break;
+
+      case "task_session_message_added":
+        set((state) => {
+          if (!state.store) return state;
+          return {
+            store: {
+              ...state.store,
+              taskSessions: (state.store.taskSessions ?? []).map((session) => {
+                if (session.id !== event.sessionId) return session;
+                if (session.messages.some((m) => m.id === event.message.id)) return session;
+                return {
+                  ...session,
+                  modelLabel: event.message.modelLabel ?? session.modelLabel,
+                  updatedAt: event.message.createdAt,
+                  messages: [...session.messages, event.message],
+                };
+              }),
+            },
+          };
+        });
+        break;
+
+      case "task_session_stream_start":
+        if (activeTaskSessionAbortControllers.has(event.sessionId)) break;
+        set((state) => ({
+          errorByTaskSession: { ...state.errorByTaskSession, [event.sessionId]: null },
+          streamingByTaskSession: {
+            ...state.streamingByTaskSession,
+            [event.sessionId]: {
+              agentName: event.agentName,
+              agentHandle: event.agentHandle,
+              modelLabel: event.modelLabel,
+              content: state.streamingByTaskSession[event.sessionId]?.content ?? "",
+              thinking: state.streamingByTaskSession[event.sessionId]?.thinking ?? "",
+              toolCalls: state.streamingByTaskSession[event.sessionId]?.toolCalls ?? [],
+            },
+          },
+        }));
+        break;
+
+      case "task_session_stream_delta":
+        if (activeTaskSessionAbortControllers.has(event.sessionId)) break;
+        set((state) => {
+          const current = state.streamingByTaskSession[event.sessionId] ?? {
+            agentName: "Pi AI",
+            agentHandle: "pi",
+            content: "",
+            thinking: "",
+            toolCalls: [],
+          };
+          return {
+            streamingByTaskSession: {
+              ...state.streamingByTaskSession,
+              [event.sessionId]: { ...current, content: current.content + event.text },
+            },
+          };
+        });
+        break;
+
+      case "task_session_stream_thinking":
+        if (activeTaskSessionAbortControllers.has(event.sessionId)) break;
+        set((state) => {
+          const current = state.streamingByTaskSession[event.sessionId] ?? {
+            agentName: "Pi AI",
+            agentHandle: "pi",
+            content: "",
+            thinking: "",
+            toolCalls: [],
+          };
+          return {
+            streamingByTaskSession: {
+              ...state.streamingByTaskSession,
+              [event.sessionId]: {
+                ...current,
+                thinking: (current.thinking ?? "") + event.text,
+              },
+            },
+          };
+        });
+        break;
+
+      case "task_session_stream_tool":
+        if (activeTaskSessionAbortControllers.has(event.sessionId)) break;
+        set((state) => {
+          const current = state.streamingByTaskSession[event.sessionId] ?? {
+            agentName: "Pi AI",
+            agentHandle: "pi",
+            content: "",
+            toolCalls: [],
+          };
+          return {
+            streamingByTaskSession: {
+              ...state.streamingByTaskSession,
+              [event.sessionId]: {
+                ...current,
+                toolCalls: upsertToolCallTrace(current.toolCalls, event.trace),
+              },
+            },
+          };
+        });
+        break;
+
+      case "task_session_stream_end":
+        if (activeTaskSessionAbortControllers.has(event.sessionId)) break;
+        set((state) => {
+          const nextStreaming = { ...state.streamingByTaskSession };
+          delete nextStreaming[event.sessionId];
+          return {
+            streamingByTaskSession: nextStreaming,
+            errorByTaskSession: event.error
+              ? { ...state.errorByTaskSession, [event.sessionId]: event.error }
+              : state.errorByTaskSession,
+          };
+        });
+        break;
+
+      // --- Infrastructure, Members & Files ---
+      case "runtimes_changed":
+        void get().refreshRuntimes();
+        break;
+
+      case "providers_changed":
+        void get().refreshProviders(event.workspaceId);
+        break;
+
+      case "decision_config_changed":
+        void get().refreshDecisionConfig(event.workspaceId);
+        break;
+
+      case "workspace_members_changed":
+        void get().fetchState(false);
+        break;
+
+      case "file_added":
+        set((state) => {
+          if (!state.store) return state;
+          const existing = state.store.files ?? [];
+          if (existing.some((f) => f.id === event.file.id)) return state;
+          return {
+            store: { ...state.store, files: [event.file, ...existing] },
+          };
+        });
+        break;
+
+      case "file_deleted":
+        set((state) => {
+          if (!state.store) return state;
+          return {
+            store: {
+              ...state.store,
+              files: (state.store.files ?? []).filter((f) => f.id !== event.fileId),
+            },
+          };
+        });
+        break;
+
+      // --- Private Secretary ---
+      case "secretary_reset":
+        set((state) => {
+          if (!state.store) return state;
+          return {
+            store: {
+              ...state.store,
+              secretaryMessagesByWorkspace: {
+                ...(state.store.secretaryMessagesByWorkspace ?? {}),
+                [event.workspaceId]: [],
+              },
+            },
+            errorBySecretary: { ...state.errorBySecretary, [event.workspaceId]: null },
+          };
+        });
+        break;
+
+      case "secretary_message_added":
+        set((state) => {
+          if (!state.store) return state;
+          const existing = state.store.secretaryMessagesByWorkspace?.[event.workspaceId] ?? [];
+          if (existing.some((m) => m.id === event.message.id)) return state;
+          return {
+            store: {
+              ...state.store,
+              secretaryMessagesByWorkspace: {
+                ...(state.store.secretaryMessagesByWorkspace ?? {}),
+                [event.workspaceId]: [...existing, event.message],
+              },
+            },
+          };
+        });
+        break;
+
+      case "secretary_stream_start":
+        if (activeSecretaryAbortControllers.has(event.workspaceId)) break;
+        set((state) => ({
+          errorBySecretary: { ...state.errorBySecretary, [event.workspaceId]: null },
+          streamingBySecretary: {
+            ...state.streamingBySecretary,
+            [event.workspaceId]: {
+              agentName: event.agentName,
+              agentHandle: event.agentHandle,
+              modelLabel: event.modelLabel,
+              content: state.streamingBySecretary[event.workspaceId]?.content ?? "",
+              thinking: state.streamingBySecretary[event.workspaceId]?.thinking ?? "",
+              toolCalls: state.streamingBySecretary[event.workspaceId]?.toolCalls ?? [],
+            },
+          },
+        }));
+        break;
+
+      case "secretary_stream_delta":
+        if (activeSecretaryAbortControllers.has(event.workspaceId)) break;
+        set((state) => {
+          const current = state.streamingBySecretary[event.workspaceId] ?? {
+            agentName: "kova",
+            agentHandle: "kova",
+            content: "",
+            thinking: "",
+            toolCalls: [],
+          };
+          return {
+            streamingBySecretary: {
+              ...state.streamingBySecretary,
+              [event.workspaceId]: { ...current, content: current.content + event.text },
+            },
+          };
+        });
+        break;
+
+      case "secretary_stream_thinking":
+        if (activeSecretaryAbortControllers.has(event.workspaceId)) break;
+        set((state) => {
+          const current = state.streamingBySecretary[event.workspaceId] ?? {
+            agentName: "kova",
+            agentHandle: "kova",
+            content: "",
+            thinking: "",
+            toolCalls: [],
+          };
+          return {
+            streamingBySecretary: {
+              ...state.streamingBySecretary,
+              [event.workspaceId]: {
+                ...current,
+                thinking: (current.thinking ?? "") + event.text,
+              },
+            },
+          };
+        });
+        break;
+
+      case "secretary_stream_tool":
+        if (activeSecretaryAbortControllers.has(event.workspaceId)) break;
+        set((state) => {
+          const current = state.streamingBySecretary[event.workspaceId] ?? {
+            agentName: "kova",
+            agentHandle: "kova",
+            content: "",
+            toolCalls: [],
+          };
+          return {
+            streamingBySecretary: {
+              ...state.streamingBySecretary,
+              [event.workspaceId]: {
+                ...current,
+                toolCalls: upsertToolCallTrace(current.toolCalls, event.trace),
+              },
+            },
+          };
+        });
+        break;
+
+      case "secretary_stream_end":
+        if (activeSecretaryAbortControllers.has(event.workspaceId)) break;
+        set((state) => {
+          const nextStreaming = { ...state.streamingBySecretary };
+          delete nextStreaming[event.workspaceId];
+          return {
+            streamingBySecretary: nextStreaming,
+            errorBySecretary: event.error
+              ? { ...state.errorBySecretary, [event.workspaceId]: event.error }
+              : state.errorBySecretary,
+          };
+        });
+        break;
+
+      // --- Custom Agents & Direct Agent Chats ---
+      case "agent_created":
+        set((state) => {
+          if (!state.store) return state;
+          const existing = state.store.agents ?? [];
+          if (existing.some((a) => a.id === event.agent.id)) return state;
+          return {
+            store: { ...state.store, agents: [...existing, event.agent] },
+          };
+        });
+        break;
+
+      case "agent_deleted":
+        get().closeTab(`agent:custom:${event.agentId}`);
+        set((state) => {
+          if (!state.store) return state;
+          const nextMessages = { ...(state.store.agentChatMessagesByTarget ?? {}) };
+          delete nextMessages[`custom:${event.agentId}`];
+          return {
+            store: {
+              ...state.store,
+              agents: (state.store.agents ?? []).filter((a) => a.id !== event.agentId),
+              agentChatMessagesByTarget: nextMessages,
+            },
+          };
+        });
+        break;
+
+      case "agent_chat_reset":
+        set((state) => {
+          if (!state.store) return state;
+          return {
+            store: {
+              ...state.store,
+              agentChatMessagesByTarget: {
+                ...(state.store.agentChatMessagesByTarget ?? {}),
+                [event.targetKey]: [],
+              },
+            },
+            errorByAgentChat: { ...state.errorByAgentChat, [event.targetKey]: null },
+          };
+        });
+        break;
+
+      case "agent_chat_message_added":
+        set((state) => {
+          if (!state.store) return state;
+          const existing = state.store.agentChatMessagesByTarget?.[event.targetKey] ?? [];
+          if (existing.some((m) => m.id === event.message.id)) return state;
+          return {
+            store: {
+              ...state.store,
+              agentChatMessagesByTarget: {
+                ...(state.store.agentChatMessagesByTarget ?? {}),
+                [event.targetKey]: [...existing, event.message],
+              },
+            },
+          };
+        });
+        break;
+
+      case "agent_chat_stream_start":
+        if (activeAgentChatAbortControllers.has(event.targetKey)) break;
+        set((state) => ({
+          errorByAgentChat: { ...state.errorByAgentChat, [event.targetKey]: null },
+          streamingByAgentChat: {
+            ...state.streamingByAgentChat,
+            [event.targetKey]: {
+              agentName: event.agentName,
+              agentHandle: event.agentHandle,
+              modelLabel: event.modelLabel,
+              content: state.streamingByAgentChat[event.targetKey]?.content ?? "",
+              thinking: state.streamingByAgentChat[event.targetKey]?.thinking ?? "",
+              toolCalls: state.streamingByAgentChat[event.targetKey]?.toolCalls ?? [],
+            },
+          },
+        }));
+        break;
+
+      case "agent_chat_stream_delta":
+        if (activeAgentChatAbortControllers.has(event.targetKey)) break;
+        set((state) => {
+          const current = state.streamingByAgentChat[event.targetKey] ?? {
+            agentName: "智能体",
+            agentHandle: "agent",
+            content: "",
+            thinking: "",
+            toolCalls: [],
+          };
+          return {
+            streamingByAgentChat: {
+              ...state.streamingByAgentChat,
+              [event.targetKey]: { ...current, content: current.content + event.text },
+            },
+          };
+        });
+        break;
+
+      case "agent_chat_stream_thinking":
+        if (activeAgentChatAbortControllers.has(event.targetKey)) break;
+        set((state) => {
+          const current = state.streamingByAgentChat[event.targetKey] ?? {
+            agentName: "智能体",
+            agentHandle: "agent",
+            content: "",
+            thinking: "",
+            toolCalls: [],
+          };
+          return {
+            streamingByAgentChat: {
+              ...state.streamingByAgentChat,
+              [event.targetKey]: {
+                ...current,
+                thinking: (current.thinking ?? "") + event.text,
+              },
+            },
+          };
+        });
+        break;
+
+      case "agent_chat_stream_tool":
+        if (activeAgentChatAbortControllers.has(event.targetKey)) break;
+        set((state) => {
+          const current = state.streamingByAgentChat[event.targetKey] ?? {
+            agentName: "智能体",
+            agentHandle: "agent",
+            content: "",
+            toolCalls: [],
+          };
+          return {
+            streamingByAgentChat: {
+              ...state.streamingByAgentChat,
+              [event.targetKey]: {
+                ...current,
+                toolCalls: upsertToolCallTrace(current.toolCalls, event.trace),
+              },
+            },
+          };
+        });
+        break;
+
+      case "agent_chat_stream_end":
+        if (activeAgentChatAbortControllers.has(event.targetKey)) break;
+        set((state) => {
+          const nextStreaming = { ...state.streamingByAgentChat };
+          delete nextStreaming[event.targetKey];
+          return {
+            streamingByAgentChat: nextStreaming,
+            errorByAgentChat: event.error
+              ? { ...state.errorByAgentChat, [event.targetKey]: event.error }
+              : state.errorByAgentChat,
+          };
+        });
+        break;
+    }
+  };
+
+  return {
+    realtimeConnected: false,
+
+    connectRealtime: () => {
+      if (typeof window === "undefined") {
+        return () => {};
+      }
+      closeActiveEventSource();
+
+      const source = new EventSource("/api/events");
+      setActiveEventSource(source);
+
+      source.addEventListener("connected", (rawEvent) => {
+        set({ realtimeConnected: true });
+        try {
+          const payload = JSON.parse((rawEvent as MessageEvent<string>).data) as {
+            activeRuns?: ActiveRunSnapshot[];
+          };
+          if (Array.isArray(payload.activeRuns) && payload.activeRuns.length > 0) {
+            set((state) => {
+              const nextRoomStreaming = { ...state.streamingByRoom };
+              const nextRoomThreadStreaming = { ...state.streamingByRoomThread };
+              const nextTaskStreaming = { ...state.streamingByTaskSession };
+              const nextSecretaryStreaming = { ...state.streamingBySecretary };
+              const nextAgentChatStreaming = { ...state.streamingByAgentChat };
+              for (const run of payload.activeRuns ?? []) {
+                const draft = {
+                  agentName: run.agentName,
+                  agentHandle: run.agentHandle,
+                  modelLabel: run.modelLabel,
+                  content: "",
+                  toolCalls: [],
+                };
+                if (
+                  run.scopeType === "room" &&
+                  state.store?.rooms.some((r) => r.id === run.targetId) &&
+                  !nextRoomStreaming[run.targetId]
+                ) {
+                  nextRoomStreaming[run.targetId] = draft;
+                } else if (
+                  run.scopeType === "room_thread" &&
+                  !nextRoomThreadStreaming[run.targetId]
+                ) {
+                  nextRoomThreadStreaming[run.targetId] = draft;
+                } else if (run.scopeType === "task_session" && !nextTaskStreaming[run.targetId]) {
+                  nextTaskStreaming[run.targetId] = draft;
+                } else if (run.scopeType === "secretary" && !nextSecretaryStreaming[run.targetId]) {
+                  nextSecretaryStreaming[run.targetId] = draft;
+                } else if (
+                  run.scopeType === "agent_chat" &&
+                  !nextAgentChatStreaming[run.targetId]
+                ) {
+                  nextAgentChatStreaming[run.targetId] = draft;
+                }
+              }
+              return {
+                streamingByRoom: nextRoomStreaming,
+                streamingByRoomThread: nextRoomThreadStreaming,
+                streamingByTaskSession: nextTaskStreaming,
+                streamingBySecretary: nextSecretaryStreaming,
+                streamingByAgentChat: nextAgentChatStreaming,
+              };
+            });
+          }
+        } catch {
+          // Ignore malformed connected metadata
+        }
+
+        if (hasRealtimeConnectedOnce()) {
+          void get().fetchState(false);
+        }
+        setRealtimeConnectedOnce(true);
+      });
+
+      source.addEventListener("realtime", (rawEvent) => {
+        try {
+          const parsed = JSON.parse(
+            (rawEvent as MessageEvent<string>).data
+          ) as WorkbenchRealtimeEvent;
+          applyRealtimeEvent(parsed);
+        } catch {
+          // Ignore malformed realtime packet
+        }
+      });
+
+      source.onerror = () => {
+        set({ realtimeConnected: false });
+      };
+
+      return () => {
+        if (getActiveEventSource() === source) {
+          setActiveEventSource(null);
+        }
+        source.close();
+        set({ realtimeConnected: false });
+      };
+    },
+  };
+}

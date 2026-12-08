@@ -1,0 +1,789 @@
+"use client";
+
+import { type ReactElement, useEffect, useMemo } from "react";
+import { Skeleton } from "@/components/ui/skeleton";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { AgentChatPanel } from "@/features/agents/agent-chat-panel";
+import { AuthScreen } from "@/features/auth/auth-screen";
+import { WorkspaceFilesPanel } from "@/features/files/workspace-files-panel";
+import { SecretaryChatPanel } from "@/features/secretary/secretary-chat-panel";
+import { SettingsTab } from "@/features/settings/settings-tab";
+import {
+  type ExecutionSurface,
+  getDefaultWorkspaceConnectorIds,
+  type ThinkingLevel,
+} from "@kova/protocol";
+import { useWorkbenchStore } from "@/stores/workbench-store";
+import type {
+  AgentRuntimeItem,
+  ChatMessageItem,
+  CustomAgentItem,
+  PiRuntimeInfo,
+  Room,
+  RuntimeMachineItem,
+  TaskItem,
+  TaskSession,
+} from "@/types/workbench";
+import { BrowserTabBar } from "./browser-tab-bar";
+import { GroupChatPanel } from "@/features/chat/group-chat-panel";
+import { LeftNavSidebar } from "./left-nav-sidebar";
+import { TaskBoardPanel } from "@/features/tasks/task-board-panel";
+import { TaskDetailTab } from "@/features/tasks/task-detail-tab";
+import { TaskSessionTab } from "@/features/tasks/task-session-tab";
+
+function deriveSnippetTitle(content: string, fallback: string): string {
+  const firstLine = content
+    .split("\n")
+    .map((line) => line.replace(/^[#>*\-\d.\s`]+/, "").trim())
+    .find((line) => line.length > 0);
+  if (!firstLine) return fallback;
+  return firstLine.length > 36 ? `${firstLine.slice(0, 36)}…` : firstLine;
+}
+
+export function KovaWorkbench(): ReactElement {
+  const currentUser = useWorkbenchStore((s) => s.currentUser);
+  const authRequired = useWorkbenchStore((s) => s.authRequired);
+  const hasAnyRegisteredUser = useWorkbenchStore((s) => s.hasAnyRegisteredUser);
+  const store = useWorkbenchStore((s) => s.store);
+  const piInfo = useWorkbenchStore((s) => s.piInfo);
+  const loading = useWorkbenchStore((s) => s.loading);
+  const loadError = useWorkbenchStore((s) => s.loadError);
+
+  const activeWorkspaceId = useWorkbenchStore((s) => s.activeWorkspaceId);
+  const lastActiveRoomId = useWorkbenchStore((s) => s.lastActiveRoomId);
+  const tabs = useWorkbenchStore((s) => s.tabs);
+  const activeTabId = useWorkbenchStore((s) => s.activeTabId);
+  const tabHistory = useWorkbenchStore((s) => s.tabHistory);
+  const historyIndex = useWorkbenchStore((s) => s.historyIndex);
+  const sidebarOpen = useWorkbenchStore((s) => s.sidebarOpen);
+  const settingsSection = useWorkbenchStore((s) => s.settingsSection);
+
+  const executionPrefsByScope = useWorkbenchStore((s) => s.executionPrefsByScope);
+  const enabledConnectorsByWorkspace = useWorkbenchStore((s) => s.enabledConnectorsByWorkspace);
+  const contextUsageByScope = useWorkbenchStore((s) => s.contextUsageByScope);
+  const commandNoticeByScope = useWorkbenchStore((s) => s.commandNoticeByScope);
+  const draftsByRoom = useWorkbenchStore((s) => s.draftsByRoom);
+  const streamingByRoom = useWorkbenchStore((s) => s.streamingByRoom);
+  const errorByRoom = useWorkbenchStore((s) => s.errorByRoom);
+  const draftsByRoomThread = useWorkbenchStore((s) => s.draftsByRoomThread);
+  const streamingByRoomThread = useWorkbenchStore((s) => s.streamingByRoomThread);
+  const errorByRoomThread = useWorkbenchStore((s) => s.errorByRoomThread);
+  const draftsByTaskSession = useWorkbenchStore((s) => s.draftsByTaskSession);
+  const streamingByTaskSession = useWorkbenchStore((s) => s.streamingByTaskSession);
+  const errorByTaskSession = useWorkbenchStore((s) => s.errorByTaskSession);
+  const draftsBySecretary = useWorkbenchStore((s) => s.draftsBySecretary);
+  const streamingBySecretary = useWorkbenchStore((s) => s.streamingBySecretary);
+  const errorBySecretary = useWorkbenchStore((s) => s.errorBySecretary);
+  const draftsByAgentChat = useWorkbenchStore((s) => s.draftsByAgentChat);
+  const streamingByAgentChat = useWorkbenchStore((s) => s.streamingByAgentChat);
+  const errorByAgentChat = useWorkbenchStore((s) => s.errorByAgentChat);
+
+  const fetchState = useWorkbenchStore((s) => s.fetchState);
+  const logout = useWorkbenchStore((s) => s.logout);
+  const connectRealtime = useWorkbenchStore((s) => s.connectRealtime);
+  const selectWorkspace = useWorkbenchStore((s) => s.selectWorkspace);
+  const createWorkspace = useWorkbenchStore((s) => s.createWorkspace);
+  const createRoom = useWorkbenchStore((s) => s.createRoom);
+  const updateRoom = useWorkbenchStore((s) => s.updateRoom);
+  const deleteRoom = useWorkbenchStore((s) => s.deleteRoom);
+  const addRoomMember = useWorkbenchStore((s) => s.addRoomMember);
+  const removeRoomMember = useWorkbenchStore((s) => s.removeRoomMember);
+  const selectTab = useWorkbenchStore((s) => s.selectTab);
+  const openSecretaryTab = useWorkbenchStore((s) => s.openSecretaryTab);
+  const openSettingsTab = useWorkbenchStore((s) => s.openSettingsTab);
+  const setSettingsSection = useWorkbenchStore((s) => s.setSettingsSection);
+  const openRoomTab = useWorkbenchStore((s) => s.openRoomTab);
+  const openAgentTab = useWorkbenchStore((s) => s.openAgentTab);
+  const openBoardTab = useWorkbenchStore((s) => s.openBoardTab);
+  const openFilesTab = useWorkbenchStore((s) => s.openFilesTab);
+  const refreshFiles = useWorkbenchStore((s) => s.refreshFiles);
+  const deleteWorkspaceFile = useWorkbenchStore((s) => s.deleteWorkspaceFile);
+  const openTaskTab = useWorkbenchStore((s) => s.openTaskTab);
+  const openTaskSessionTab = useWorkbenchStore((s) => s.openTaskSessionTab);
+  const closeTab = useWorkbenchStore((s) => s.closeTab);
+  const reorderTabs = useWorkbenchStore((s) => s.reorderTabs);
+  const goBack = useWorkbenchStore((s) => s.goBack);
+  const goForward = useWorkbenchStore((s) => s.goForward);
+  const toggleSidebar = useWorkbenchStore((s) => s.toggleSidebar);
+  const setRoomDraft = useWorkbenchStore((s) => s.setRoomDraft);
+  const setRoomThreadDraft = useWorkbenchStore((s) => s.setRoomThreadDraft);
+  const sendMessage = useWorkbenchStore((s) => s.sendMessage);
+  const deleteRoomMessage = useWorkbenchStore((s) => s.deleteRoomMessage);
+  const abortStreaming = useWorkbenchStore((s) => s.abortStreaming);
+  const resetRoom = useWorkbenchStore((s) => s.resetRoom);
+  const loadRoomThreadMessages = useWorkbenchStore((s) => s.loadRoomThreadMessages);
+  const sendRoomThreadMessage = useWorkbenchStore((s) => s.sendRoomThreadMessage);
+  const abortRoomThreadStreaming = useWorkbenchStore((s) => s.abortRoomThreadStreaming);
+  const promoteRoomMessageToThread = useWorkbenchStore((s) => s.promoteRoomMessageToThread);
+  const previewRoomThreadShare = useWorkbenchStore((s) => s.previewRoomThreadShare);
+  const publishRoomThreadShare = useWorkbenchStore((s) => s.publishRoomThreadShare);
+  const createTask = useWorkbenchStore((s) => s.createTask);
+  const updateTask = useWorkbenchStore((s) => s.updateTask);
+  const createAndOpenTaskSession = useWorkbenchStore((s) => s.createAndOpenTaskSession);
+  const sendTaskSessionMessage = useWorkbenchStore((s) => s.sendTaskSessionMessage);
+  const abortTaskSessionStreaming = useWorkbenchStore((s) => s.abortTaskSessionStreaming);
+  const setTaskSessionDraft = useWorkbenchStore((s) => s.setTaskSessionDraft);
+  const addTaskAsset = useWorkbenchStore((s) => s.addTaskAsset);
+  const updateTaskSessionRuntime = useWorkbenchStore((s) => s.updateTaskSessionRuntime);
+  const sendSecretaryMessage = useWorkbenchStore((s) => s.sendSecretaryMessage);
+  const abortSecretaryStreaming = useWorkbenchStore((s) => s.abortSecretaryStreaming);
+  const resetSecretary = useWorkbenchStore((s) => s.resetSecretary);
+  const setSecretaryDraft = useWorkbenchStore((s) => s.setSecretaryDraft);
+  const createCustomAgent = useWorkbenchStore((s) => s.createCustomAgent);
+  const deleteCustomAgent = useWorkbenchStore((s) => s.deleteCustomAgent);
+  const sendAgentChatMessage = useWorkbenchStore((s) => s.sendAgentChatMessage);
+  const abortAgentChatStreaming = useWorkbenchStore((s) => s.abortAgentChatStreaming);
+  const resetAgentChat = useWorkbenchStore((s) => s.resetAgentChat);
+  const setAgentChatDraft = useWorkbenchStore((s) => s.setAgentChatDraft);
+  const setScopeExecutionPrefs = useWorkbenchStore((s) => s.setScopeExecutionPrefs);
+  const toggleScopeConnector = useWorkbenchStore((s) => s.toggleScopeConnector);
+  const toggleWorkspaceConnector = useWorkbenchStore((s) => s.toggleWorkspaceConnector);
+  const runPiCommand = useWorkbenchStore((s) => s.runPiCommand);
+  const clearCommandNotice = useWorkbenchStore((s) => s.clearCommandNotice);
+  const createModelProvider = useWorkbenchStore((s) => s.createModelProvider);
+  const updateModelProvider = useWorkbenchStore((s) => s.updateModelProvider);
+  const deleteModelProvider = useWorkbenchStore((s) => s.deleteModelProvider);
+  const testModelProvider = useWorkbenchStore((s) => s.testModelProvider);
+  const testDraftModelProvider = useWorkbenchStore((s) => s.testDraftModelProvider);
+  const discoverProviderModels = useWorkbenchStore((s) => s.discoverProviderModels);
+  const updateDecisionConfig = useWorkbenchStore((s) => s.updateDecisionConfig);
+  const testDecisionConfig = useWorkbenchStore((s) => s.testDecisionConfig);
+
+  useEffect(() => {
+    void fetchState(false);
+  }, [fetchState]);
+
+  useEffect(() => {
+    if (!currentUser || authRequired) return;
+    return connectRealtime();
+  }, [currentUser, authRequired, connectRealtime]);
+
+  const activeWorkspace = useMemo(
+    () => store?.workspaces.find((w) => w.id === activeWorkspaceId) ?? store?.workspaces[0],
+    [store, activeWorkspaceId]
+  );
+
+  const workspaceRooms = useMemo(
+    () =>
+      store && activeWorkspace
+        ? store.rooms.filter((room) => room.workspaceId === activeWorkspace.id)
+        : [],
+    [store, activeWorkspace]
+  );
+
+  const roomsById = useMemo(() => {
+    const map: Record<string, Room> = {};
+    for (const room of workspaceRooms) {
+      map[room.id] = room;
+    }
+    return map;
+  }, [workspaceRooms]);
+
+  const workspaceTasks = useMemo(
+    () =>
+      store && activeWorkspace
+        ? store.tasks.filter((task) => task.workspaceId === activeWorkspace.id)
+        : [],
+    [store, activeWorkspace]
+  );
+
+  const tasksById = useMemo(() => {
+    const map: Record<string, TaskItem> = {};
+    for (const task of workspaceTasks) {
+      map[task.id] = task;
+    }
+    return map;
+  }, [workspaceTasks]);
+
+  const taskSessionsById = useMemo(() => {
+    const map: Record<string, TaskSession> = {};
+    for (const session of store?.taskSessions ?? []) {
+      map[session.id] = session;
+    }
+    return map;
+  }, [store]);
+
+  const unreadByRoom = useMemo(() => {
+    const result: Record<string, { count: number; hasMention: boolean }> = {};
+    if (!store) return result;
+    const readAtMap = store.roomReadAtByRoom ?? {};
+    const myHandle = currentUser?.handle?.toLowerCase();
+    for (const [roomId, list] of Object.entries(store.messagesByRoom)) {
+      const lastReadIso = readAtMap[roomId];
+      const lastReadMs = lastReadIso ? new Date(lastReadIso).getTime() : 0;
+      let count = 0;
+      let hasMention = false;
+      for (const msg of list) {
+        if (currentUser && msg.senderId === currentUser.id) continue;
+        const msgMs = new Date(msg.createdAt).getTime();
+        if (lastReadMs > 0 && msgMs <= lastReadMs) continue;
+        // If user has never opened this room before, only count messages from the last 24h or non-empty unread
+        if (lastReadMs === 0) continue;
+        count += 1;
+        if (
+          myHandle &&
+          Array.isArray(msg.mentions) &&
+          msg.mentions.some((m) => m.toLowerCase() === myHandle)
+        ) {
+          hasMention = true;
+        }
+      }
+      result[roomId] = { count, hasMention };
+    }
+    return result;
+  }, [store, currentUser]);
+
+  const workspaceRuntimeMachines = useMemo(
+    () =>
+      store && activeWorkspace
+        ? (store.runtimeMachines ?? []).filter((m) => m.workspaceId === activeWorkspace.id)
+        : [],
+    [store, activeWorkspace]
+  );
+
+  const workspaceCustomAgents = useMemo(
+    () =>
+      store && activeWorkspace
+        ? (store.agents ?? []).filter((a) => a.workspaceId === activeWorkspace.id)
+        : [],
+    [store, activeWorkspace]
+  );
+
+  const customAgentsById = useMemo(() => {
+    const map: Record<string, CustomAgentItem> = {};
+    for (const agent of workspaceCustomAgents) {
+      map[agent.id] = agent;
+    }
+    return map;
+  }, [workspaceCustomAgents]);
+
+  const { runtimesById, machineByRuntimeId } = useMemo(() => {
+    const rtMap: Record<string, AgentRuntimeItem> = {};
+    const machineMap: Record<string, RuntimeMachineItem> = {};
+    for (const machine of workspaceRuntimeMachines) {
+      for (const rt of machine.runtimes) {
+        rtMap[rt.id] = rt;
+        machineMap[rt.id] = machine;
+      }
+    }
+    return { runtimesById: rtMap, machineByRuntimeId: machineMap };
+  }, [workspaceRuntimeMachines]);
+
+  const workspaceRuntimeTokens = useMemo(
+    () =>
+      store && activeWorkspace
+        ? (store.runtimeTokens ?? []).filter((t) => t.workspaceId === activeWorkspace.id)
+        : [],
+    [store, activeWorkspace]
+  );
+
+  const workspaceProviders = useMemo(
+    () =>
+      store && activeWorkspace
+        ? (store.modelProviders ?? []).filter((p) => p.workspaceId === activeWorkspace.id)
+        : [],
+    [store, activeWorkspace]
+  );
+
+  const workspaceFiles = useMemo(
+    () =>
+      store && activeWorkspace
+        ? (store.files ?? []).filter((f) => f.workspaceId === activeWorkspace.id)
+        : [],
+    [store, activeWorkspace]
+  );
+
+  const workspacePiInfo = useMemo<PiRuntimeInfo | null>(() => {
+    const enabled = workspaceProviders.filter((p) => p.enabled && p.models.length > 0);
+    const chosen = enabled.find((p) => p.isDefault) ?? enabled[0] ?? null;
+    if (!chosen) {
+      return piInfo
+        ? {
+            ...piInfo,
+            provider: null,
+            providerId: null,
+            providerName: null,
+            model: null,
+            modelName: null,
+            configured: false,
+          }
+        : null;
+    }
+    const model =
+      chosen.models.find((m) => m.id === chosen.defaultModelId) ?? chosen.models[0] ?? null;
+    return {
+      provider: chosen.providerKey,
+      providerId: chosen.id,
+      providerName: chosen.name,
+      model: model?.id ?? null,
+      modelName: model?.name ?? model?.id ?? null,
+      configured: Boolean(model),
+      agentDir: piInfo?.agentDir ?? "",
+      storageBackend: "postgresql+redis",
+    };
+  }, [workspaceProviders, piInfo]);
+
+  const workspaceSecretaryMessages = useMemo(
+    () =>
+      store && activeWorkspace
+        ? (store.secretaryMessagesByWorkspace?.[activeWorkspace.id] ?? [])
+        : [],
+    [store, activeWorkspace]
+  );
+
+  const workspaceTaskSessions = useMemo(
+    () =>
+      store && activeWorkspace
+        ? (store.taskSessions ?? []).filter((s) => s.workspaceId === activeWorkspace.id)
+        : [],
+    [store, activeWorkspace]
+  );
+
+  const streamingRoomIds = useMemo(() => new Set(Object.keys(streamingByRoom)), [streamingByRoom]);
+
+  const streamingTaskSessionIds = useMemo(
+    () => new Set(Object.keys(streamingByTaskSession)),
+    [streamingByTaskSession]
+  );
+
+  const streamingAgentChatKeys = useMemo(
+    () => new Set(Object.keys(streamingByAgentChat)),
+    [streamingByAgentChat]
+  );
+
+  const workspaceEnabledConnectors = useMemo(
+    () =>
+      activeWorkspace
+        ? (enabledConnectorsByWorkspace[activeWorkspace.id] ?? getDefaultWorkspaceConnectorIds())
+        : [],
+    [activeWorkspace, enabledConnectorsByWorkspace]
+  );
+
+  if (loading) {
+    return (
+      <div className="flex h-dvh w-full bg-background">
+        <div className="w-60 shrink-0 space-y-3 border-r bg-sidebar p-3">
+          <Skeleton className="h-7 w-full" />
+          <Skeleton className="h-7 w-full" />
+          <Skeleton className="h-7 w-full" />
+        </div>
+        <div className="flex min-w-0 flex-1 flex-col">
+          <div className="flex h-11 items-center gap-2 border-b bg-[#f3f3f5] px-3">
+            <Skeleton className="h-7 w-28 rounded-lg" />
+            <Skeleton className="h-7 w-24 rounded-lg" />
+          </div>
+          <div className="flex flex-1 flex-col gap-4 p-6">
+            <Skeleton className="h-8 w-48" />
+            <Skeleton className="mx-auto h-24 w-full max-w-3xl" />
+            <Skeleton className="mx-auto mt-auto h-14 w-full max-w-3xl" />
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  if (authRequired) {
+    return (
+      <AuthScreen
+        hasAnyRegisteredUser={hasAnyRegisteredUser}
+        onAuthenticated={() => {
+          void fetchState(true);
+        }}
+      />
+    );
+  }
+
+  const fallbackRoom = roomsById[lastActiveRoomId] ?? workspaceRooms[0];
+
+  if (loadError || !store || !activeWorkspace) {
+    return (
+      <div className="flex h-dvh w-full items-center justify-center bg-background p-6">
+        <div className="max-w-md rounded-xl border bg-card p-6 text-center shadow-xs">
+          <p className="text-sm font-medium text-foreground">{loadError ?? "工作台初始化失败"}</p>
+          <button
+            type="button"
+            onClick={() => void fetchState(true)}
+            className="mt-4 rounded-lg bg-primary px-4 py-2 text-xs text-primary-foreground"
+          >
+            重新加载
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
+  const activeChatRoom =
+    activeTab?.kind === "room" ? (roomsById[activeTab.roomId] ?? fallbackRoom) : fallbackRoom;
+  const activeTask = activeTab?.kind === "task" ? tasksById[activeTab.taskId] : undefined;
+  const activeSession =
+    activeTab?.kind === "task-session" ? taskSessionsById[activeTab.sessionId] : undefined;
+  const activeSessionTask =
+    activeTab?.kind === "task-session" ? tasksById[activeTab.taskId] : undefined;
+  const defaultHumanName =
+    currentUser?.name ?? fallbackRoom?.members.find((m) => m.kind === "human")?.name ?? "me";
+  const activeWorkspaceMembers = store.membersByWorkspace?.[activeWorkspace.id] ?? [];
+  const activeWorkspaceMemberCount = activeWorkspaceMembers.length;
+
+  const handleConvertMessageToTask = async (message: ChatMessageItem): Promise<void> => {
+    const title = deriveSnippetTitle(message.content, `${message.senderName} 的群聊消息`);
+    const created = await createTask({
+      roomId: message.roomId,
+      title,
+      description: `来源群聊消息（${message.senderName}）：\n\n${message.content}`,
+      status: "todo",
+      priority: "medium",
+    });
+    if (created) {
+      openTaskTab(created);
+    }
+  };
+
+  const handleSaveSnippetAsset = async (
+    task: TaskItem,
+    session: TaskSession,
+    message: ChatMessageItem
+  ): Promise<boolean> => {
+    const title = deriveSnippetTitle(message.content, `${session.title} 回复片段`);
+    const created = await addTaskAsset(task.id, {
+      sessionId: session.id,
+      kind: "snippet",
+      title,
+      content: message.content,
+    });
+    return Boolean(created);
+  };
+
+  const getSurfaceExecutionProps = (
+    scopeKey: string,
+    scopeType: ExecutionSurface,
+    scopeId: string
+  ) => ({
+    providers: workspaceProviders,
+    prefs: executionPrefsByScope[scopeKey],
+    enabledWorkspaceConnectorIds: workspaceEnabledConnectors,
+    contextUsage: contextUsageByScope[scopeKey] ?? null,
+    commandNotice: commandNoticeByScope[scopeKey] ?? null,
+    onSelectModelAndThinking: (patch: {
+      providerId: string | null;
+      modelId: string | null;
+      thinkingLevel?: ThinkingLevel;
+    }) => setScopeExecutionPrefs(scopeKey, patch),
+    onToggleConnector: (connectorId: string, enabled: boolean) =>
+      toggleScopeConnector(scopeKey, scopeType, activeWorkspace.id, connectorId, enabled),
+    onRunPiCommand: async (command: "compact" | "session", customInstructions?: string) => {
+      await runPiCommand({
+        command,
+        scopeType,
+        scopeId,
+        workspaceId: activeWorkspace.id,
+        customInstructions,
+      });
+    },
+    onDismissNotice: () => clearCommandNotice(scopeKey),
+    onOpenSettingsTab: openSettingsTab,
+  });
+
+  return (
+    <TooltipProvider delay={200}>
+      <main className="flex h-dvh w-full overflow-hidden bg-background text-foreground">
+        {/* Left Full-Height Sidebar: Workspace + kova + 功能区 + 群聊列表区 + 智能体 + 设置 */}
+        {sidebarOpen && (
+          <LeftNavSidebar
+            currentUser={currentUser}
+            workspaces={store.workspaces}
+            activeWorkspace={activeWorkspace}
+            workspaceMembers={activeWorkspaceMembers}
+            rooms={workspaceRooms}
+            customAgents={workspaceCustomAgents}
+            taskSessions={workspaceTaskSessions}
+            tasksById={tasksById}
+            runtimeMachines={workspaceRuntimeMachines}
+            activeTabId={activeTab?.id ?? ""}
+            taskCount={workspaceTasks.length}
+            fileCount={workspaceFiles.length}
+            unreadByRoom={unreadByRoom}
+            streamingRoomIds={streamingRoomIds}
+            streamingTaskSessionIds={streamingTaskSessionIds}
+            streamingAgentChatKeys={streamingAgentChatKeys}
+            secretaryStreaming={Boolean(streamingBySecretary[activeWorkspace.id])}
+            piInfo={workspacePiInfo}
+            onSelectWorkspace={selectWorkspace}
+            onCreateWorkspace={createWorkspace}
+            onOpenSecretaryTab={openSecretaryTab}
+            onOpenSettingsTab={openSettingsTab}
+            onOpenBoardTab={openBoardTab}
+            onOpenFilesTab={openFilesTab}
+            onOpenRoomTab={openRoomTab}
+            onOpenAgentTab={openAgentTab}
+            onOpenTaskSessionTab={openTaskSessionTab}
+            onCreateRoom={createRoom}
+            onCreateCustomAgent={createCustomAgent}
+            onLogout={logout}
+          />
+        )}
+
+        {/* Right Main Area: Browser-Style Tab Bar strictly above Right Canvas */}
+        <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-background">
+          <BrowserTabBar
+            tabs={tabs}
+            activeTabId={activeTab?.id ?? ""}
+            rooms={workspaceRooms}
+            roomsById={roomsById}
+            customAgentsById={customAgentsById}
+            runtimesById={runtimesById}
+            tasksById={tasksById}
+            taskSessionsById={taskSessionsById}
+            canGoBack={historyIndex > 0}
+            canGoForward={historyIndex < tabHistory.length - 1}
+            sidebarOpen={sidebarOpen}
+            onSelectTab={selectTab}
+            onCloseTab={closeTab}
+            onReorderTabs={reorderTabs}
+            onOpenSecretaryTab={openSecretaryTab}
+            onOpenSettingsTab={() => openSettingsTab("providers")}
+            onOpenBoardTab={openBoardTab}
+            onOpenFilesTab={openFilesTab}
+            onOpenRoomTab={openRoomTab}
+            onGoBack={goBack}
+            onGoForward={goForward}
+            onToggleSidebar={toggleSidebar}
+          />
+
+          <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
+            {!activeTab || activeTab.kind === "secretary" ? (
+              <SecretaryChatPanel
+                workspace={activeWorkspace}
+                messages={workspaceSecretaryMessages}
+                streaming={streamingBySecretary[activeWorkspace.id] ?? null}
+                errorBanner={errorBySecretary[activeWorkspace.id] ?? null}
+                {...getSurfaceExecutionProps(
+                  `secretary:${activeWorkspace.id}`,
+                  "secretary",
+                  activeWorkspace.id
+                )}
+                draft={draftsBySecretary[activeWorkspace.id] ?? []}
+                onDraftChange={(val) => setSecretaryDraft(activeWorkspace.id, val)}
+                onSendMessage={(content, attachmentFileIds) =>
+                  sendSecretaryMessage(activeWorkspace.id, content, attachmentFileIds)
+                }
+                onAbortStreaming={() => abortSecretaryStreaming(activeWorkspace.id)}
+                onResetConversation={() => resetSecretary(activeWorkspace.id)}
+              />
+            ) : activeTab.kind === "files" ? (
+              <WorkspaceFilesPanel
+                workspace={activeWorkspace}
+                files={workspaceFiles}
+                roomsById={roomsById}
+                tasksById={tasksById}
+                onRefresh={() => refreshFiles(activeWorkspace.id)}
+                onDeleteFile={deleteWorkspaceFile}
+                onOpenRoomTab={openRoomTab}
+                onOpenTaskTab={openTaskTab}
+              />
+            ) : activeTab.kind === "settings" ? (
+              <SettingsTab
+                workspace={activeWorkspace}
+                currentUser={currentUser}
+                memberCount={activeWorkspaceMemberCount}
+                activeSection={settingsSection}
+                providers={workspaceProviders}
+                decisionConfig={store.decisionConfigByWorkspace?.[activeWorkspace.id] ?? null}
+                machines={workspaceRuntimeMachines}
+                tokens={workspaceRuntimeTokens}
+                enabledConnectorIds={workspaceEnabledConnectors}
+                piInfo={workspacePiInfo}
+                onSelectSection={setSettingsSection}
+                onCreateProvider={createModelProvider}
+                onUpdateProvider={updateModelProvider}
+                onDeleteProvider={deleteModelProvider}
+                onTestProvider={testModelProvider}
+                onTestDraftProvider={testDraftModelProvider}
+                onDiscoverProviderModels={discoverProviderModels}
+                onUpdateDecisionConfig={updateDecisionConfig}
+                onTestDecisionConfig={testDecisionConfig}
+                onToggleWorkspaceConnector={toggleWorkspaceConnector}
+              />
+            ) : activeTab.kind === "agent" ? (
+              (() => {
+                const targetKey = `${activeTab.targetKind}:${activeTab.targetId}`;
+                const customAgent =
+                  activeTab.targetKind === "custom"
+                    ? customAgentsById[activeTab.targetId]
+                    : undefined;
+                const runtime =
+                  activeTab.targetKind === "runtime" ? runtimesById[activeTab.targetId] : undefined;
+                const machine =
+                  activeTab.targetKind === "runtime"
+                    ? machineByRuntimeId[activeTab.targetId]
+                    : undefined;
+                return (
+                  <AgentChatPanel
+                    key={targetKey}
+                    workspace={activeWorkspace}
+                    targetKey={targetKey}
+                    targetKind={activeTab.targetKind}
+                    customAgent={customAgent}
+                    runtime={runtime}
+                    machine={machine}
+                    messages={store.agentChatMessagesByTarget?.[targetKey] ?? []}
+                    streaming={streamingByAgentChat[targetKey] ?? null}
+                    errorBanner={errorByAgentChat[targetKey] ?? null}
+                    {...getSurfaceExecutionProps(
+                      `agent-chat:${targetKey}`,
+                      "agent_chat",
+                      targetKey
+                    )}
+                    draft={draftsByAgentChat[targetKey] ?? []}
+                    onDraftChange={(val) => setAgentChatDraft(targetKey, val)}
+                    onSendMessage={(content, attachmentFileIds) =>
+                      sendAgentChatMessage(
+                        activeWorkspace.id,
+                        targetKey,
+                        content,
+                        attachmentFileIds
+                      )
+                    }
+                    onAbortStreaming={() => abortAgentChatStreaming(activeWorkspace.id, targetKey)}
+                    onResetConversation={() => resetAgentChat(activeWorkspace.id, targetKey)}
+                    onDeleteCustomAgent={
+                      customAgent ? () => deleteCustomAgent(customAgent.id) : undefined
+                    }
+                  />
+                );
+              })()
+            ) : activeTab.kind === "board" ? (
+              <TaskBoardPanel
+                tasks={workspaceTasks}
+                roomsById={roomsById}
+                activeRoomId={fallbackRoom?.id ?? ""}
+                activeRoomName={fallbackRoom?.name ?? ""}
+                defaultAssigneeName={defaultHumanName}
+              />
+            ) : activeTab.kind === "task" && activeTask ? (
+              <TaskDetailTab
+                key={activeTask.id}
+                task={activeTask}
+                roomName={roomsById[activeTask.roomId]?.name ?? ""}
+                canSendToChat={workspaceRooms.length > 0}
+              />
+            ) : activeTab.kind === "task-session" && activeSession && activeSessionTask ? (
+              <TaskSessionTab
+                key={activeSession.id}
+                task={activeSessionTask}
+                session={activeSession}
+                streaming={streamingByTaskSession[activeSession.id] ?? null}
+                errorBanner={errorByTaskSession[activeSession.id] ?? null}
+                piInfo={workspacePiInfo}
+                runtimeMachines={workspaceRuntimeMachines}
+                {...getSurfaceExecutionProps(
+                  `task-session:${activeSession.id}`,
+                  "task_session",
+                  activeSession.id
+                )}
+                draft={draftsByTaskSession[activeSession.id] ?? []}
+                onDraftChange={(val) => setTaskSessionDraft(activeSession.id, val)}
+                onBackToTask={() => openTaskTab(activeSessionTask)}
+                onUpdateTask={(patch) => updateTask(activeSessionTask.id, patch)}
+                onChangeRuntime={(runtimeId) =>
+                  updateTaskSessionRuntime(activeSession.id, runtimeId)
+                }
+                onCreateNewSession={async () => {
+                  await createAndOpenTaskSession(activeSessionTask, {
+                    autoTransitionStatus: false,
+                  });
+                }}
+                onSendMessage={(content, attachmentFileIds) =>
+                  sendTaskSessionMessage(activeSession.id, content, attachmentFileIds)
+                }
+                onAbortStreaming={() => abortTaskSessionStreaming(activeSession.id)}
+                onSaveSnippetAsset={(msg) =>
+                  handleSaveSnippetAsset(activeSessionTask, activeSession, msg)
+                }
+              />
+            ) : activeChatRoom ? (
+              <GroupChatPanel
+                key={activeChatRoom.id}
+                room={activeChatRoom}
+                currentUserId={currentUser?.id}
+                canDeleteRoom
+                workspaceAgents={workspaceCustomAgents}
+                workspaceMachines={workspaceRuntimeMachines}
+                workspaceMembers={activeWorkspaceMembers}
+                tasks={workspaceTasks}
+                taskSessions={workspaceTaskSessions}
+                defaultAssigneeName={defaultHumanName}
+                messages={store.messagesByRoom[activeChatRoom.id] ?? []}
+                threads={store.threadsByRoom?.[activeChatRoom.id] ?? []}
+                threadMessagesByThread={store.threadMessagesByThread ?? {}}
+                streaming={streamingByRoom[activeChatRoom.id] ?? null}
+                streamingByThread={streamingByRoomThread}
+                errorBanner={errorByRoom[activeChatRoom.id] ?? null}
+                errorByThread={errorByRoomThread}
+                {...getSurfaceExecutionProps(
+                  `room:${activeChatRoom.id}`,
+                  "room",
+                  activeChatRoom.id
+                )}
+                draft={draftsByRoom[activeChatRoom.id] ?? []}
+                draftsByThread={draftsByRoomThread}
+                onDraftChange={(val) => setRoomDraft(activeChatRoom.id, val)}
+                onThreadDraftChange={setRoomThreadDraft}
+                getThreadExecutionProps={(threadId) =>
+                  getSurfaceExecutionProps(`room-thread:${threadId}`, "room_thread", threadId)
+                }
+                onLoadThreadMessages={(threadId) =>
+                  loadRoomThreadMessages(activeChatRoom.id, threadId)
+                }
+                onSendThreadMessage={(threadId, content, attachmentFileIds) =>
+                  sendRoomThreadMessage(activeChatRoom.id, threadId, content, attachmentFileIds)
+                }
+                onAbortThreadStreaming={abortRoomThreadStreaming}
+                onPromoteMessageToThread={(messageId) =>
+                  promoteRoomMessageToThread(activeChatRoom.id, messageId)
+                }
+                onPreviewThreadShare={(threadId) =>
+                  previewRoomThreadShare(activeChatRoom.id, threadId)
+                }
+                onPublishThreadShare={(threadId, content) =>
+                  publishRoomThreadShare(activeChatRoom.id, threadId, content)
+                }
+                onUpdateRoom={(patch) => updateRoom(activeChatRoom.id, patch)}
+                onDeleteRoom={() => deleteRoom(activeChatRoom.id)}
+                onAddRoomMember={(input) => addRoomMember(activeChatRoom.id, input)}
+                onRemoveRoomMember={(memberId) => removeRoomMember(activeChatRoom.id, memberId)}
+                onSendMessage={(payload) => sendMessage(activeChatRoom.id, payload)}
+                onDeleteMessage={(messageId) => deleteRoomMessage(activeChatRoom.id, messageId)}
+                onConvertMessageToTask={handleConvertMessageToTask}
+                onOpenTask={openTaskTab}
+                onCreateTask={createTask}
+                onUpdateTask={updateTask}
+                onAbortStreaming={() => abortStreaming(activeChatRoom.id)}
+                onResetRoom={() => resetRoom(activeChatRoom.id)}
+              />
+            ) : (
+              <SecretaryChatPanel
+                workspace={activeWorkspace}
+                messages={workspaceSecretaryMessages}
+                streaming={streamingBySecretary[activeWorkspace.id] ?? null}
+                errorBanner={errorBySecretary[activeWorkspace.id] ?? null}
+                {...getSurfaceExecutionProps(
+                  `secretary:${activeWorkspace.id}`,
+                  "secretary",
+                  activeWorkspace.id
+                )}
+                draft={draftsBySecretary[activeWorkspace.id] ?? []}
+                onDraftChange={(val) => setSecretaryDraft(activeWorkspace.id, val)}
+                onSendMessage={(content, attachmentFileIds) =>
+                  sendSecretaryMessage(activeWorkspace.id, content, attachmentFileIds)
+                }
+                onAbortStreaming={() => abortSecretaryStreaming(activeWorkspace.id)}
+                onResetConversation={() => resetSecretary(activeWorkspace.id)}
+              />
+            )}
+          </div>
+        </div>
+      </main>
+    </TooltipProvider>
+  );
+}

@@ -1,0 +1,362 @@
+import { NextResponse } from "next/server";
+import { updateHarnessSessionMeta } from "@/server/agent/sessions-repo";
+import { appendAgentChatMessage, getAgentRecord } from "@/server/domains/agents/repo";
+import { parseAgentChatTargetKey } from "@/server/domains/agents/service";
+import {
+  bindFilesToContext,
+  listWorkspaceFilesByRunId,
+  toMessageAttachment,
+} from "@/server/domains/files/service";
+import { appendRoomMessage, getRoomMessageRecord } from "@/server/domains/rooms/repo";
+import { dispatchQueuedRoomFollowUp } from "@/server/domains/rooms/service";
+import {
+  appendRoomThreadMessage,
+  getRoomThreadRecord,
+  updateRoomThreadRecord,
+} from "@/server/domains/rooms/threads-repo";
+import { finishAgentRun, getAgentRunById } from "@/server/domains/runtimes";
+import { touchCloudSandboxActivity } from "@/server/domains/sandboxes/service";
+import { appendSecretaryMessage } from "@/server/domains/secretary/repo";
+import { appendTaskSessionMessage } from "@/server/domains/tasks/repo";
+import { getDefaultMembers } from "@/server/domains/workbench/service";
+import { authenticateDaemonRequest } from "@/server/infra/daemon-auth";
+import {
+  makeAgentChatScopeKey,
+  makeRoomScopeKey,
+  makeRoomThreadScopeKey,
+  makeSecretaryScopeKey,
+  makeTaskSessionScopeKey,
+  publishWorkbenchEvent,
+  releaseAgentRunLock,
+} from "@/server/infra/realtime";
+import type { ToolCallTrace } from "@/types/workbench";
+
+export async function POST(
+  request: Request,
+  context: { params: Promise<{ runId: string }> }
+): Promise<NextResponse> {
+  const auth = await authenticateDaemonRequest(request);
+  if (!auth) {
+    return NextResponse.json({ error: "无效或已吊销的运行时凭证" }, { status: 401 });
+  }
+
+  const { runId } = await context.params;
+  const run = await getAgentRunById(runId);
+  if (!run || run.workspaceId !== auth.workspaceId) {
+    return NextResponse.json({ error: "执行记录不存在" }, { status: 404 });
+  }
+
+  try {
+    const body = (await request.json()) as {
+      status?: "completed" | "failed" | "cancelled";
+      content?: string;
+      thinking?: string;
+      toolCalls?: ToolCallTrace[];
+      modelLabel?: string;
+      agentName?: string;
+      externalSessionId?: string;
+      error?: string;
+    };
+
+    const finalStatus = body.status ?? "completed";
+    await finishAgentRun(runId, {
+      status: finalStatus,
+      externalSessionId: body.externalSessionId,
+      error: body.error,
+    });
+
+    void touchCloudSandboxActivity(run.machineId);
+
+    const scopeKey =
+      run.scopeType === "task_session"
+        ? makeTaskSessionScopeKey(run.scopeId)
+        : run.scopeType === "room_thread"
+          ? makeRoomThreadScopeKey(run.scopeId)
+          : run.scopeType === "secretary"
+            ? makeSecretaryScopeKey(run.scopeId, run.userId)
+            : run.scopeType === "agent_chat"
+              ? makeAgentChatScopeKey(run.workspaceId, run.userId || "user-me", run.scopeId)
+              : makeRoomScopeKey(run.scopeId);
+
+    await updateHarnessSessionMeta(scopeKey, {
+      externalSessionId: body.externalSessionId,
+      lastModelLabel: body.modelLabel,
+    });
+
+    const text = body.content?.trim();
+    const thinking = body.thinking?.trim() || undefined;
+    const toolCalls = Array.isArray(body.toolCalls) ? body.toolCalls : [];
+    const providerLabel =
+      body.agentName ??
+      (run.provider === "codex"
+        ? "Codex"
+        : run.provider === "claude"
+          ? "Claude Code"
+          : "云端 Harness");
+
+    const runArtifacts = await listWorkspaceFilesByRunId(run.workspaceId, run.id);
+    const artifactAttachments = runArtifacts.map(toMessageAttachment);
+
+    if (run.scopeType === "task_session") {
+      if (text || toolCalls.length > 0 || artifactAttachments.length > 0) {
+        const agentMessage = await appendTaskSessionMessage(run.scopeId, {
+          senderId: `runtime-${run.runtimeId}`,
+          senderName: providerLabel,
+          senderHandle: run.provider,
+          senderKind: "agent",
+          content: text || "已完成执行。",
+          thinking,
+          attachments: artifactAttachments.length > 0 ? artifactAttachments : undefined,
+          toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
+          modelLabel: body.modelLabel ?? run.provider,
+        });
+
+        if (runArtifacts.length > 0) {
+          await bindFilesToContext(
+            run.workspaceId,
+            runArtifacts.map((f) => f.id),
+            { messageId: agentMessage.id }
+          );
+        }
+
+        await publishWorkbenchEvent({
+          type: "task_session_message_added",
+          sessionId: run.scopeId,
+          message: agentMessage,
+        });
+      }
+
+      await releaseAgentRunLock(scopeKey);
+      await publishWorkbenchEvent({
+        type: "task_session_stream_end",
+        sessionId: run.scopeId,
+        error: finalStatus === "failed" ? body.error || "执行失败" : undefined,
+      });
+    } else if (run.scopeType === "secretary") {
+      if (text || toolCalls.length > 0 || artifactAttachments.length > 0) {
+        const saved = await appendSecretaryMessage(run.scopeId, {
+          userId: run.userId,
+          senderId: "member-agent-kova",
+          senderName: "kova",
+          senderHandle: "kova",
+          senderKind: "agent",
+          content: text || "已完成执行。",
+          thinking,
+          attachments: artifactAttachments.length > 0 ? artifactAttachments : undefined,
+          toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
+          modelLabel: body.modelLabel ?? "云端 Harness",
+        });
+
+        if (runArtifacts.length > 0) {
+          await bindFilesToContext(
+            run.workspaceId,
+            runArtifacts.map((f) => f.id),
+            { messageId: saved.id }
+          );
+        }
+
+        await publishWorkbenchEvent({
+          type: "secretary_message_added",
+          workspaceId: run.scopeId,
+          userId: run.userId,
+          message: saved,
+        });
+      }
+
+      await releaseAgentRunLock(scopeKey);
+      await publishWorkbenchEvent({
+        type: "secretary_stream_end",
+        workspaceId: run.scopeId,
+        userId: run.userId,
+        error: finalStatus === "failed" ? body.error || "执行失败" : undefined,
+      });
+    } else if (run.scopeType === "agent_chat") {
+      if (text || toolCalls.length > 0 || artifactAttachments.length > 0) {
+        const parsedTarget = parseAgentChatTargetKey(run.scopeId);
+        let senderId = `runtime-${run.runtimeId}`;
+        let senderName = providerLabel;
+        let senderHandle: string = run.provider;
+
+        if (parsedTarget?.targetKind === "custom") {
+          const customAgent = await getAgentRecord(parsedTarget.targetId);
+          if (customAgent) {
+            senderId = customAgent.id;
+            senderName = customAgent.name;
+            senderHandle = customAgent.handle;
+          }
+        }
+
+        const saved = await appendAgentChatMessage({
+          workspaceId: run.workspaceId,
+          userId: run.userId,
+          targetKey: run.scopeId,
+          senderId,
+          senderName,
+          senderHandle,
+          senderKind: "agent",
+          content: text || "已完成执行。",
+          thinking,
+          attachments: artifactAttachments.length > 0 ? artifactAttachments : undefined,
+          toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
+          modelLabel:
+            body.modelLabel ??
+            (parsedTarget?.targetKind === "runtime" ? run.provider : "云端 Harness"),
+        });
+
+        if (runArtifacts.length > 0) {
+          await bindFilesToContext(
+            run.workspaceId,
+            runArtifacts.map((f) => f.id),
+            { messageId: saved.id }
+          );
+        }
+
+        await publishWorkbenchEvent({
+          type: "agent_chat_message_added",
+          workspaceId: run.workspaceId,
+          userId: run.userId,
+          targetKey: run.scopeId,
+          message: saved,
+        });
+      }
+
+      await releaseAgentRunLock(scopeKey);
+      await publishWorkbenchEvent({
+        type: "agent_chat_stream_end",
+        workspaceId: run.workspaceId,
+        userId: run.userId,
+        targetKey: run.scopeId,
+        error: finalStatus === "failed" ? body.error || "执行失败" : undefined,
+      });
+    } else if (run.scopeType === "room_thread") {
+      const thread = await getRoomThreadRecord(run.scopeId);
+      if (thread) {
+        if (text || toolCalls.length > 0 || artifactAttachments.length > 0) {
+          const threadMessage = await appendRoomThreadMessage(thread.id, {
+            senderId: run.agentId || thread.agentMemberId,
+            senderName: run.agentName || thread.agentName,
+            senderHandle: run.agentHandle || thread.agentHandle,
+            senderKind: "agent",
+            content: text || "已完成执行。",
+            thinking,
+            attachments: artifactAttachments.length > 0 ? artifactAttachments : undefined,
+            toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
+            modelLabel: body.modelLabel ?? (run.provider !== "pi" ? run.provider : "云端 Harness"),
+          });
+
+          if (runArtifacts.length > 0) {
+            await bindFilesToContext(
+              run.workspaceId,
+              runArtifacts.map((f) => f.id),
+              { messageId: threadMessage.id }
+            );
+          }
+
+          await publishWorkbenchEvent({
+            type: "room_thread_message_added",
+            roomId: thread.roomId,
+            threadId: thread.id,
+            message: threadMessage,
+          });
+        }
+
+        const summaryLine =
+          finalStatus === "failed"
+            ? body.error || "执行失败"
+            : finalStatus === "cancelled"
+              ? "已停止执行"
+              : toolCalls.length > 0
+                ? `已完成处理 · 执行了 ${toolCalls.length} 个工具`
+                : "已完成处理";
+
+        const updatedThread = await updateRoomThreadRecord(thread.id, {
+          status: finalStatus,
+          statusSummary: summaryLine,
+          error: finalStatus === "failed" ? body.error || "执行失败" : null,
+          finishedAt: new Date(),
+        });
+
+        await releaseAgentRunLock(scopeKey);
+        if (updatedThread) {
+          await publishWorkbenchEvent({
+            type: "room_thread_updated",
+            roomId: thread.roomId,
+            thread: updatedThread,
+          });
+        }
+        await publishWorkbenchEvent({
+          type: "room_thread_stream_end",
+          roomId: thread.roomId,
+          threadId: thread.id,
+          error: finalStatus === "failed" ? body.error || "执行失败" : undefined,
+        });
+      } else {
+        await releaseAgentRunLock(scopeKey);
+      }
+    } else {
+      if (text || toolCalls.length > 0 || artifactAttachments.length > 0) {
+        const [, defaultAgent] = getDefaultMembers();
+        let replyTo: { id: string; senderName: string; content: string } | undefined;
+        if (run.triggerMessageId) {
+          const trigger = await getRoomMessageRecord(run.scopeId, run.triggerMessageId);
+          if (trigger) {
+            const snippet = trigger.content.replace(/\s+/g, " ").trim();
+            replyTo = {
+              id: trigger.id,
+              senderName: trigger.senderName,
+              content:
+                snippet.length > 120 ? `${snippet.slice(0, 120)}…` : snippet || "（附件消息）",
+            };
+          }
+        }
+        const agentMessage = await appendRoomMessage(run.scopeId, {
+          senderId: run.agentId || defaultAgent.id,
+          senderName: run.agentName || defaultAgent.name,
+          senderHandle: run.agentHandle || defaultAgent.handle,
+          senderKind: "agent",
+          content: text || "已完成执行。",
+          thinking,
+          attachments: artifactAttachments.length > 0 ? artifactAttachments : undefined,
+          toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
+          replyTo,
+          modelLabel: body.modelLabel ?? (run.provider !== "pi" ? run.provider : "云端 Harness"),
+        });
+
+        if (runArtifacts.length > 0) {
+          await bindFilesToContext(
+            run.workspaceId,
+            runArtifacts.map((f) => f.id),
+            { messageId: agentMessage.id }
+          );
+        }
+
+        await publishWorkbenchEvent({
+          type: "room_message_added",
+          roomId: run.scopeId,
+          message: agentMessage,
+        });
+      }
+
+      await releaseAgentRunLock(scopeKey);
+      await publishWorkbenchEvent({
+        type: "room_stream_end",
+        roomId: run.scopeId,
+        error: finalStatus === "failed" ? body.error || "执行失败" : undefined,
+      });
+
+      if (finalStatus !== "cancelled") {
+        void dispatchQueuedRoomFollowUp(run.scopeId).catch((err) => {
+          console.warn(
+            "[kova-room-queue] Failed to dispatch queued follow-up:",
+            err instanceof Error ? err.message : String(err)
+          );
+        });
+      }
+    }
+
+    return NextResponse.json({ ok: true });
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "完成执行上报失败";
+    return NextResponse.json({ error: message }, { status: 500 });
+  }
+}

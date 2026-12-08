@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "finalize",
+  "status": "pass",
+  "type": "workflow",
+  "quality": "showcase",
+  "specification": {
+    "path": "/Users/tangs/Projects/mizai/.archify/workflow-mizai-execution-flow-20261204-104700/candidate.json",
+    "sha256": "c207ba05ae95d50c44fc417aa2e0c8ff46e731f15cf6d1c58147fa88df7f7088",
+    "bytes": 6279
+  },
+  "artifact": {
+    "path": "/Users/tangs/Projects/mizai/.archify/workflow-mizai-execution-flow-20261204-104700/mizai-execution-flow.html",
+    "sha256": "ef20b46cc39238da41d0cb302ebea6d37b977a0d547f83d5f68238752e9fd0a1",
+    "bytes": 849340
+  },
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "pass"
+  },
+  "diagnostics": [],
+  "diagnosticSummary": {
+    "total": 0,
+    "shown": 0,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "/Users/tangs/Projects/mizai/.archify/workflow-mizai-execution-flow-20261204-104700/mizai-execution-flow.finalize.json",
+    "summaryReceipt": "/Users/tangs/Projects/mizai/.archify/workflow-mizai-execution-flow-20261204-104700/mizai-execution-flow.finalize-summary.json",
+    "browserCheckReceipt": "/Users/tangs/Projects/mizai/.archify/workflow-mizai-execution-flow-20261204-104700/mizai-execution-flow.browser-check.json"
+  },
+  "update": {
+    "status": "update_available",
+    "installedVersion": "3.2.0",
+    "availableVersion": "3.3.4",
+    "releaseNotes": "https://github.com/tt-a1i/archify/releases/tag/v3.3.4",
+    "severity": "normal",
+    "summary": "Defaults Explainer to lightweight offer mode with opt-in proactive and opt-out on-demand, and links contributor card replies to archify.si.",
+    "checkedAt": "2026-12-04T02:49:10.652Z",
+    "source": "cache",
+    "noticeRequired": true,
+    "noticeText": "Archify update: 3.2.0 → 3.3.4. A previous check at 2026-12-04T02:49:10.652Z found a newer release. Release notes: https://github.com/tt-a1i/archify/releases/tag/v3.3.4. Would you like me to update Archify?",
+    "eventKey": "archify@sha256:5fe3dc8ea44ba520fb85bdd7ab7f0ceff6ee8c8957eef91d6540dc947d8c5f99"
+  },
+  "visualReview": "not-requested",
+  "durationMs": 2093,
+  "browserCheck": {
+    "requested": true,
+    "ran": true
+  }
+}

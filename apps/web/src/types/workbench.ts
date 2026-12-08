@@ -1,0 +1,392 @@
+import {
+  TASK_PRIORITY_LABEL,
+  TASK_STATUS_LABEL,
+  type AuthUser,
+  type MessageAttachment,
+  type ModelProviderItem,
+  type TaskPriority,
+  type TaskStatus,
+  type WorkspaceDecisionConfigItem,
+  type WorkspaceFileItem,
+  type WorkspaceMemberItem,
+} from "@kova/protocol";
+
+export { TASK_PRIORITY_LABEL, TASK_STATUS_LABEL, type TaskPriority, type TaskStatus };
+
+export type MemberKind = "human" | "agent";
+
+export type RoomAiReplyMode = "mention" | "auto";
+export type RoomAgentSource = "default" | "custom" | "runtime";
+
+export interface RoomMember {
+  id: string;
+  handle: string;
+  name: string;
+  kind: MemberKind;
+  role?: string;
+  avatarText: string;
+  avatarTone: "neutral" | "blue" | "violet" | "emerald" | "amber";
+  agentSource?: RoomAgentSource;
+  agentId?: string;
+  runtimeId?: string;
+  machineName?: string;
+  brandHint?: string;
+}
+
+export interface Workspace {
+  id: string;
+  name: string;
+  keyPrefix: string;
+  description?: string;
+  createdAt: string;
+}
+
+export interface Room {
+  id: string;
+  workspaceId: string;
+  name: string;
+  description?: string;
+  announcement?: string;
+  aiReplyMode?: RoomAiReplyMode;
+  members: RoomMember[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ToolCallTrace {
+  id: string;
+  name: string;
+  status: "running" | "done" | "error";
+  durationMs?: number;
+}
+
+export interface MessageReplyPreview {
+  id: string;
+  senderName: string;
+  content: string;
+}
+
+export type RoomMessageType = "chat" | "thread_card" | "thread_summary";
+export type RoomThreadStatus = "running" | "completed" | "failed" | "cancelled";
+
+export interface RoomThreadItem {
+  id: string;
+  roomId: string;
+  workspaceId: string;
+  kind: "single" | "team";
+  title: string;
+  triggerMessageId: string;
+  createdByUserId: string;
+  createdByName: string;
+  agentMemberId: string;
+  agentName: string;
+  agentHandle: string;
+  agentSource?: RoomAgentSource;
+  brandHint?: string;
+  avatarText?: string;
+  avatarTone?: RoomMember["avatarTone"];
+  runtimeId?: string;
+  scopeKey: string;
+  status: RoomThreadStatus;
+  statusSummary?: string;
+  sharedMessageId?: string;
+  sharedAt?: string;
+  error?: string;
+  startedAt: string;
+  finishedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RoomThreadMessageItem {
+  id: string;
+  threadId: string;
+  senderId: string;
+  senderName: string;
+  senderHandle: string;
+  senderKind: MemberKind;
+  content: string;
+  thinking?: string;
+  attachments?: MessageAttachment[];
+  toolCalls?: ToolCallTrace[];
+  modelLabel?: string;
+  createdAt: string;
+}
+
+export interface ChatMessageItem {
+  id: string;
+  roomId: string;
+  senderId: string;
+  senderName: string;
+  senderHandle: string;
+  senderKind: MemberKind;
+  content: string;
+  thinking?: string;
+  mentions?: string[];
+  attachments?: MessageAttachment[];
+  toolCalls?: ToolCallTrace[];
+  replyTo?: MessageReplyPreview;
+  messageType?: RoomMessageType;
+  threadId?: string;
+  modelLabel?: string;
+  createdAt: string;
+}
+
+export interface SecretaryMessageItem {
+  id: string;
+  workspaceId: string;
+  senderId: string;
+  senderName: string;
+  senderHandle: string;
+  senderKind: MemberKind;
+  content: string;
+  thinking?: string;
+  attachments?: MessageAttachment[];
+  toolCalls?: ToolCallTrace[];
+  modelLabel?: string;
+  createdAt: string;
+}
+
+export type AgentChatTargetKind = "custom" | "runtime";
+
+export interface CustomAgentItem {
+  id: string;
+  workspaceId: string;
+  handle: string;
+  name: string;
+  role?: string;
+  systemPrompt?: string;
+  provider?: string;
+  model?: string;
+  avatarText: string;
+  avatarTone: "neutral" | "blue" | "violet" | "emerald" | "amber";
+  createdAt: string;
+}
+
+export interface AgentChatMessageItem {
+  id: string;
+  workspaceId: string;
+  targetKey: string;
+  senderId: string;
+  senderName: string;
+  senderHandle: string;
+  senderKind: MemberKind;
+  content: string;
+  thinking?: string;
+  attachments?: MessageAttachment[];
+  toolCalls?: ToolCallTrace[];
+  modelLabel?: string;
+  createdAt: string;
+}
+
+export interface SecretaryModelOverride {
+  providerId: string;
+  modelId: string;
+}
+
+export interface TaskColumnConfig {
+  status: TaskStatus;
+  label: string;
+}
+
+export const TASK_COLUMNS: readonly TaskColumnConfig[] = [
+  { status: "backlog", label: "待规划" },
+  { status: "todo", label: "待办" },
+  { status: "in_progress", label: "进行中" },
+  { status: "in_review", label: "审核中" },
+  { status: "blocked", label: "已阻塞" },
+] as const;
+
+export interface TaskPriorityConfig {
+  value: TaskPriority;
+  label: string;
+}
+
+export const TASK_PRIORITIES: readonly TaskPriorityConfig[] = [
+  { value: "urgent", label: "紧急" },
+  { value: "high", label: "高" },
+  { value: "medium", label: "中" },
+  { value: "low", label: "低" },
+] as const;
+
+export type TaskActivityAction =
+  | "created"
+  | "status_changed"
+  | "priority_changed"
+  | "assignee_changed"
+  | "due_date_changed"
+  | "session_created"
+  | "asset_added"
+  | "updated";
+
+export interface TaskActivity {
+  id: string;
+  actorName: string;
+  actorInitial: string;
+  action: TaskActivityAction;
+  summary: string;
+  createdAt: string;
+}
+
+export interface TaskComment {
+  id: string;
+  authorName: string;
+  authorInitial: string;
+  content: string;
+  createdAt: string;
+}
+
+export type TaskAssetKind = "file" | "snippet" | "note" | "link";
+
+export interface TaskAsset {
+  id: string;
+  taskId: string;
+  sessionId?: string;
+  kind: TaskAssetKind;
+  title: string;
+  pathOrUrl?: string;
+  content?: string;
+  sourceTool?: string;
+  createdAt: string;
+}
+
+export type RuntimeMachineKind = "cloud" | "local" | "cloud-sandbox";
+export type RuntimeProvider = "cloud-harness" | "codex" | "claude" | "pi";
+export type RuntimeStatus = "online" | "offline";
+export type SandboxLifecycleState = "standby" | "starting" | "running" | "paused" | "error";
+
+export interface RuntimeTokenItem {
+  id: string;
+  workspaceId: string;
+  name: string;
+  tokenPrefix: string;
+  lastUsedAt?: string;
+  revokedAt?: string;
+  createdAt: string;
+}
+
+export interface AgentRuntimeItem {
+  id: string;
+  machineId: string;
+  workspaceId: string;
+  provider: RuntimeProvider;
+  displayName: string;
+  binaryPath?: string;
+  version?: string;
+  defaultModel?: string;
+  status: RuntimeStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface RuntimeMachineItem {
+  id: string;
+  workspaceId: string;
+  tokenId?: string;
+  kind: RuntimeMachineKind;
+  name: string;
+  hostname?: string;
+  os?: string;
+  arch?: string;
+  cwd?: string;
+  cliVersion?: string;
+  status: RuntimeStatus;
+  runningCount: number;
+  lastSeenAt?: string;
+  createdAt: string;
+  updatedAt: string;
+  runtimes: AgentRuntimeItem[];
+  /** Cloud Harness sandbox lifecycle fields (present when `kind === "cloud-sandbox"`). */
+  sandboxState?: SandboxLifecycleState;
+  sandboxDriver?: "podman" | "cubesandbox";
+  idleTtlSeconds?: number;
+  lastActiveAt?: string;
+  sandboxError?: string;
+}
+
+export interface TaskSession {
+  id: string;
+  taskId: string;
+  workspaceId: string;
+  title: string;
+  agentName: string;
+  modelLabel?: string;
+  runtimeId?: string;
+  externalSessionId?: string;
+  messages: ChatMessageItem[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TaskItem {
+  id: string;
+  code: string;
+  workspaceId: string;
+  roomId: string;
+  title: string;
+  description?: string;
+  status: TaskStatus;
+  priority: TaskPriority;
+  dueDate?: string;
+  assigneeName: string;
+  assigneeInitial: string;
+  activities: TaskActivity[];
+  comments: TaskComment[];
+  assets: TaskAsset[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface LocalStoreData {
+  version: 1;
+  taskCounters: Record<string, number>;
+  workspaces: Workspace[];
+  rooms: Room[];
+  messagesByRoom: Record<string, ChatMessageItem[]>;
+  threadsByRoom?: Record<string, RoomThreadItem[]>;
+  threadMessagesByThread?: Record<string, RoomThreadMessageItem[]>;
+  roomReadAtByRoom?: Record<string, string>;
+  secretaryMessagesByWorkspace: Record<string, SecretaryMessageItem[]>;
+  modelProviders: ModelProviderItem[];
+  decisionConfigByWorkspace?: Record<string, WorkspaceDecisionConfigItem>;
+  tasks: TaskItem[];
+  taskSessions: TaskSession[];
+  runtimeMachines: RuntimeMachineItem[];
+  runtimeTokens: RuntimeTokenItem[];
+  agents?: CustomAgentItem[];
+  agentChatMessagesByTarget?: Record<string, AgentChatMessageItem[]>;
+  files?: WorkspaceFileItem[];
+  membersByWorkspace?: Record<string, WorkspaceMemberItem[]>;
+}
+
+export interface PiRuntimeInfo {
+  provider: string | null;
+  providerId: string | null;
+  providerName: string | null;
+  model: string | null;
+  modelName: string | null;
+  configured: boolean;
+  agentDir: string;
+  storageBackend: "postgresql+redis";
+}
+
+export interface WorkbenchStateResponse {
+  user: AuthUser;
+  store: LocalStoreData;
+  pi: PiRuntimeInfo;
+}
+
+export type SettingsSection = "providers" | "runtimes" | "connectors" | "members";
+
+export type WorkbenchTab =
+  | { id: "kova"; kind: "secretary" }
+  | { id: "settings"; kind: "settings" }
+  | { id: "files"; kind: "files" }
+  | { id: string; kind: "room"; roomId: string }
+  | { id: string; kind: "agent"; targetKind: AgentChatTargetKind; targetId: string }
+  | { id: "board"; kind: "board" }
+  | { id: string; kind: "task"; taskId: string }
+  | { id: string; kind: "task-session"; taskId: string; sessionId: string };
+
+export type TaskScope = "all" | "room";
+export type TaskViewMode = "kanban" | "table";

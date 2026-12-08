@@ -1,0 +1,11 @@
+# CubeSandbox `cube-volume-s3` plugin config backed by RustFS (`https://github.com/rustfs/rustfs`)
+# Place at:
+#   /etc/cube/CubeMaster/plugin/volume-s3.conf
+#   /etc/cube/Cubelet/plugin/volume-s3.conf
+
+endpoint = "http://127.0.0.1:9000"
+region = "us-east-1"
+bucket = "kova-volumes"
+access_key_id = "rustfsadmin"
+secret_access_key = "rustfsadmin"
+path_style = true

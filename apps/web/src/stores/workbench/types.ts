@@ -1,0 +1,338 @@
+import type { StoreApi } from "zustand";
+import type { ComposerValue } from "@/components/ui/composer";
+import type {
+  AuthUser,
+  ContextUsageSnapshot,
+  CreateModelProviderInput,
+  DecisionTestResult,
+  DiscoverProviderModelsInput,
+  DiscoverProviderModelsResult,
+  ExecutionSurface,
+  ModelProviderItem,
+  ProviderTestResult,
+  SessionExecutionPreferences,
+  TestDraftProviderInput,
+  TestWorkspaceDecisionConfigInput,
+  UpdateModelProviderInput,
+  UpdateWorkspaceDecisionConfigInput,
+  WorkspaceDecisionConfigItem,
+} from "@kova/protocol";
+import type {
+  AgentChatTargetKind,
+  CustomAgentItem,
+  LocalStoreData,
+  PiRuntimeInfo,
+  RoomAiReplyMode,
+  RoomThreadItem,
+  RuntimeTokenItem,
+  SecretaryModelOverride,
+  SettingsSection,
+  TaskAsset,
+  TaskAssetKind,
+  TaskComment,
+  TaskItem,
+  TaskPriority,
+  TaskScope,
+  TaskSession,
+  TaskStatus,
+  TaskViewMode,
+  ToolCallTrace,
+  WorkbenchTab,
+} from "@/types/workbench";
+
+export interface StreamingDraftState {
+  agentName: string;
+  agentHandle: string;
+  modelLabel?: string;
+  content: string;
+  thinking?: string;
+  toolCalls: ToolCallTrace[];
+}
+
+export interface CreateTaskInput {
+  roomId?: string;
+  title: string;
+  description?: string;
+  status: TaskStatus;
+  priority?: TaskPriority;
+  dueDate?: string;
+  assigneeName?: string;
+}
+
+export type UpdateTaskPatch = Partial<
+  Pick<TaskItem, "title" | "description" | "status" | "priority" | "dueDate" | "assigneeName">
+>;
+
+export function buildInitialTabs(): WorkbenchTab[] {
+  return [{ id: "kova", kind: "secretary" }];
+}
+
+export interface WorkbenchStoreState {
+  // Server-synced data, Auth & Realtime connection
+  currentUser: AuthUser | null;
+  authRequired: boolean;
+  hasAnyRegisteredUser: boolean;
+  store: LocalStoreData | null;
+  piInfo: PiRuntimeInfo | null;
+  loading: boolean;
+  loadError: string | null;
+  realtimeConnected: boolean;
+
+  // Navigation & Browser Tabs
+  activeWorkspaceId: string;
+  lastActiveRoomId: string;
+  tabs: WorkbenchTab[];
+  activeTabId: string;
+  tabHistory: string[];
+  historyIndex: number;
+  sidebarOpen: boolean;
+  settingsSection: SettingsSection;
+
+  // Task Board / Table UI Preferences (preserved across tab switches & reloads)
+  taskViewMode: TaskViewMode;
+  taskScope: TaskScope;
+  taskSearchQuery: string;
+  taskFilterOpen: boolean;
+  taskPriorityFilter: TaskPriority | "all";
+  createTaskOpen: boolean;
+  createTaskStatus: TaskStatus;
+
+  // Chat Runtime State
+  autoReplyAi: boolean;
+  draftsByRoom: Record<string, ComposerValue>;
+  streamingByRoom: Record<string, StreamingDraftState>;
+  errorByRoom: Record<string, string | null>;
+  draftsByRoomThread: Record<string, ComposerValue>;
+  streamingByRoomThread: Record<string, StreamingDraftState>;
+  errorByRoomThread: Record<string, string | null>;
+  draftsByTaskSession: Record<string, ComposerValue>;
+  streamingByTaskSession: Record<string, StreamingDraftState>;
+  errorByTaskSession: Record<string, string | null>;
+  draftsBySecretary: Record<string, ComposerValue>;
+  streamingBySecretary: Record<string, StreamingDraftState>;
+  errorBySecretary: Record<string, string | null>;
+  draftsByAgentChat: Record<string, ComposerValue>;
+  streamingByAgentChat: Record<string, StreamingDraftState>;
+  errorByAgentChat: Record<string, string | null>;
+  secretaryModelByWorkspace: Record<string, SecretaryModelOverride | null>;
+  executionPrefsByScope: Record<string, SessionExecutionPreferences>;
+  enabledConnectorsByWorkspace: Record<string, string[]>;
+  contextUsageByScope: Record<string, ContextUsageSnapshot | null>;
+  commandNoticeByScope: Record<string, { tone: "info" | "error"; text: string } | null>;
+
+  // Data, Auth & Realtime Actions
+  fetchState: (resetTabs?: boolean) => Promise<void>;
+  logout: () => Promise<void>;
+  connectRealtime: () => () => void;
+  createWorkspace: (input: { name: string; keyPrefix?: string }) => Promise<void>;
+  createRoom: (input: {
+    name: string;
+    description?: string;
+    memberUserIds?: string[];
+  }) => Promise<void>;
+  updateRoom: (
+    roomId: string,
+    patch: {
+      name?: string;
+      description?: string | null;
+      announcement?: string | null;
+      aiReplyMode?: RoomAiReplyMode;
+    }
+  ) => Promise<{ ok: boolean; error?: string }>;
+  deleteRoom: (roomId: string) => Promise<{ ok: boolean; error?: string }>;
+  addRoomMember: (
+    roomId: string,
+    input:
+      | { kind: "custom_agent"; agentId: string }
+      | { kind: "local_runtime"; runtimeId: string }
+      | { kind: "human"; userId: string }
+  ) => Promise<{ ok: boolean; error?: string }>;
+  removeRoomMember: (roomId: string, memberId: string) => Promise<{ ok: boolean; error?: string }>;
+  sendMessage: (
+    roomId: string,
+    payload: {
+      content: string;
+      mentions: string[];
+      attachmentFileIds?: string[];
+      replyToMessageId?: string;
+    }
+  ) => Promise<void>;
+  deleteRoomMessage: (roomId: string, messageId: string) => Promise<void>;
+  markRoomRead: (roomId: string) => Promise<void>;
+  abortStreaming: (roomId: string) => void;
+  resetRoom: (roomId: string) => Promise<void>;
+  loadRoomThreads: (roomId: string) => Promise<void>;
+  loadRoomThreadMessages: (roomId: string, threadId: string) => Promise<void>;
+  sendRoomThreadMessage: (
+    roomId: string,
+    threadId: string,
+    content: string,
+    attachmentFileIds?: string[]
+  ) => Promise<void>;
+  abortRoomThreadStreaming: (threadId: string) => void;
+  promoteRoomMessageToThread: (
+    roomId: string,
+    messageId: string
+  ) => Promise<{ ok: boolean; thread?: RoomThreadItem; error?: string }>;
+  previewRoomThreadShare: (
+    roomId: string,
+    threadId: string
+  ) => Promise<{ ok: boolean; summary?: string; error?: string }>;
+  publishRoomThreadShare: (
+    roomId: string,
+    threadId: string,
+    content: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  createTask: (input: CreateTaskInput) => Promise<TaskItem | null>;
+  updateTask: (taskId: string, patch: UpdateTaskPatch) => Promise<void>;
+  deleteTask: (taskId: string) => Promise<void>;
+  reorderTasks: (
+    sourceTaskId: string,
+    targetTaskId: string,
+    position: "before" | "after"
+  ) => Promise<void>;
+  addTaskComment: (taskId: string, content: string) => Promise<TaskComment | null>;
+  startTaskSession: (task: TaskItem) => Promise<void>;
+  createAndOpenTaskSession: (
+    task: TaskItem,
+    options?: { title?: string; autoTransitionStatus?: boolean }
+  ) => Promise<TaskSession | null>;
+  sendTaskSessionMessage: (
+    sessionId: string,
+    content: string,
+    attachmentFileIds?: string[]
+  ) => Promise<void>;
+  abortTaskSessionStreaming: (sessionId: string) => void;
+  addTaskAsset: (
+    taskId: string,
+    input: {
+      sessionId?: string;
+      kind: TaskAssetKind;
+      title: string;
+      pathOrUrl?: string;
+      content?: string;
+      sourceTool?: string;
+    }
+  ) => Promise<TaskAsset | null>;
+  deleteTaskAsset: (taskId: string, assetId: string) => Promise<void>;
+  refreshRuntimes: () => Promise<void>;
+  createRuntimeToken: (
+    name?: string
+  ) => Promise<{ rawToken: string; token: RuntimeTokenItem } | null>;
+  revokeRuntimeToken: (tokenId: string) => Promise<void>;
+  deleteRuntimeMachine: (machineId: string) => Promise<void>;
+  wakeCloudSandbox: (workspaceId: string) => Promise<{ ok: boolean; error?: string }>;
+  stopCloudSandbox: (workspaceId: string) => Promise<{ ok: boolean; error?: string }>;
+  updateTaskSessionRuntime: (sessionId: string, runtimeId: string | null) => Promise<void>;
+  sendSecretaryMessage: (
+    workspaceId: string,
+    content: string,
+    attachmentFileIds?: string[]
+  ) => Promise<void>;
+  abortSecretaryStreaming: (workspaceId: string) => void;
+  resetSecretary: (workspaceId: string) => Promise<void>;
+  createCustomAgent: (input: {
+    name: string;
+    handle?: string;
+    role?: string;
+    systemPrompt?: string;
+    avatarTone?: CustomAgentItem["avatarTone"];
+  }) => Promise<{ ok: boolean; agent?: CustomAgentItem; error?: string }>;
+  deleteCustomAgent: (agentId: string) => Promise<void>;
+  sendAgentChatMessage: (
+    workspaceId: string,
+    targetKey: string,
+    content: string,
+    attachmentFileIds?: string[]
+  ) => Promise<void>;
+  abortAgentChatStreaming: (workspaceId: string, targetKey: string) => void;
+  resetAgentChat: (workspaceId: string, targetKey: string) => Promise<void>;
+  refreshProviders: (workspaceId?: string) => Promise<void>;
+  createModelProvider: (
+    input: CreateModelProviderInput
+  ) => Promise<{ ok: boolean; error?: string; provider?: ModelProviderItem }>;
+  updateModelProvider: (
+    providerId: string,
+    input: UpdateModelProviderInput
+  ) => Promise<{ ok: boolean; error?: string; provider?: ModelProviderItem }>;
+  deleteModelProvider: (providerId: string) => Promise<{ ok: boolean; error?: string }>;
+  testModelProvider: (
+    providerId: string,
+    modelId?: string,
+    options?: { deepCheck?: boolean }
+  ) => Promise<{ ok: boolean; result?: ProviderTestResult; error?: string }>;
+  testDraftModelProvider: (
+    input: TestDraftProviderInput
+  ) => Promise<{ ok: boolean; result?: ProviderTestResult; error?: string }>;
+  discoverProviderModels: (
+    input: DiscoverProviderModelsInput
+  ) => Promise<DiscoverProviderModelsResult>;
+  refreshDecisionConfig: (workspaceId?: string) => Promise<void>;
+  updateDecisionConfig: (
+    input: UpdateWorkspaceDecisionConfigInput
+  ) => Promise<{ ok: boolean; error?: string; config?: WorkspaceDecisionConfigItem }>;
+  testDecisionConfig: (
+    input: TestWorkspaceDecisionConfigInput
+  ) => Promise<{ ok: boolean; result?: DecisionTestResult; error?: string }>;
+
+  // Navigation & Tab Actions
+  selectWorkspace: (workspaceId: string) => void;
+  selectTab: (tabId: string) => void;
+  openSecretaryTab: () => void;
+  openSettingsTab: (section?: SettingsSection) => void;
+  setSettingsSection: (section: SettingsSection) => void;
+  openRoomTab: (roomId: string) => void;
+  openAgentTab: (targetKind: AgentChatTargetKind, targetId: string) => void;
+  openBoardTab: () => void;
+  openFilesTab: () => void;
+  refreshFiles: (workspaceId?: string) => Promise<void>;
+  deleteWorkspaceFile: (fileId: string) => Promise<void>;
+  openRuntimesTab: () => void;
+  openTaskTab: (task: TaskItem) => void;
+  openTaskSessionTab: (task: TaskItem, sessionId: string) => void;
+  closeTab: (tabId: string, options?: { force?: boolean }) => void;
+  reorderTabs: (sourceTabId: string, targetTabId: string, position: "before" | "after") => void;
+  goBack: () => void;
+  goForward: () => void;
+  toggleSidebar: () => void;
+  sendTaskToChat: (task: TaskItem) => void;
+
+  // Prompt Bar, Execution Preferences, Connectors & Pi Commands
+  setScopeExecutionPrefs: (scopeKey: string, patch: Partial<SessionExecutionPreferences>) => void;
+  toggleScopeConnector: (
+    scopeKey: string,
+    surface: ExecutionSurface,
+    workspaceId: string,
+    connectorId: string,
+    enabled: boolean
+  ) => void;
+  toggleWorkspaceConnector: (workspaceId: string, connectorId: string, enabled: boolean) => void;
+  runPiCommand: (params: {
+    command: "compact" | "session";
+    scopeType: ExecutionSurface;
+    scopeId: string;
+    workspaceId: string;
+    customInstructions?: string;
+  }) => Promise<boolean>;
+  clearCommandNotice: (scopeKey: string) => void;
+
+  // Task UI & Chat Draft Actions
+  setTaskViewMode: (mode: TaskViewMode) => void;
+  setTaskScope: (scope: TaskScope) => void;
+  setTaskSearchQuery: (query: string) => void;
+  toggleTaskFilter: () => void;
+  setTaskPriorityFilter: (priority: TaskPriority | "all") => void;
+  openCreateTaskDialog: (status?: TaskStatus) => void;
+  setCreateTaskOpen: (open: boolean) => void;
+  setCreateTaskStatus: (status: TaskStatus) => void;
+  toggleAutoReplyAi: () => void;
+  setRoomDraft: (roomId: string, value: ComposerValue) => void;
+  setRoomThreadDraft: (threadId: string, value: ComposerValue) => void;
+  setTaskSessionDraft: (sessionId: string, value: ComposerValue) => void;
+  setSecretaryDraft: (workspaceId: string, value: ComposerValue) => void;
+  setAgentChatDraft: (targetKey: string, value: ComposerValue) => void;
+  setSecretaryModelOverride: (workspaceId: string, override: SecretaryModelOverride | null) => void;
+}
+
+export type WorkbenchSet = StoreApi<WorkbenchStoreState>["setState"];
+export type WorkbenchGet = StoreApi<WorkbenchStoreState>["getState"];

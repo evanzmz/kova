@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "finalize",
+  "status": "pass",
+  "type": "architecture",
+  "quality": "showcase",
+  "specification": {
+    "path": "/Users/tangs/Projects/mizai/.archify/architecture-mizai-system-20261204-104700/candidate.json",
+    "sha256": "77f6c3d1fb0e0fbaf6c25f9aabd75804013a5585dd283153cebe9ad9ad0e9e87",
+    "bytes": 6130
+  },
+  "artifact": {
+    "path": "/Users/tangs/Projects/mizai/.archify/architecture-mizai-system-20261204-104700/mizai-architecture.html",
+    "sha256": "7ff3e8a749aca3a8cb7234558f2c2d5721c506e13866493e97d567a6ccd2129c",
+    "bytes": 852551
+  },
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "pass"
+  },
+  "diagnostics": [],
+  "diagnosticSummary": {
+    "total": 0,
+    "shown": 0,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "/Users/tangs/Projects/mizai/.archify/architecture-mizai-system-20261204-104700/mizai-architecture.finalize.json",
+    "summaryReceipt": "/Users/tangs/Projects/mizai/.archify/architecture-mizai-system-20261204-104700/mizai-architecture.finalize-summary.json",
+    "browserCheckReceipt": "/Users/tangs/Projects/mizai/.archify/architecture-mizai-system-20261204-104700/mizai-architecture.browser-check.json"
+  },
+  "update": {
+    "status": "update_available",
+    "installedVersion": "3.2.0",
+    "availableVersion": "3.3.4",
+    "releaseNotes": "https://github.com/tt-a1i/archify/releases/tag/v3.3.4",
+    "severity": "normal",
+    "summary": "Defaults Explainer to lightweight offer mode with opt-in proactive and opt-out on-demand, and links contributor card replies to archify.si.",
+    "checkedAt": "2026-12-04T02:49:10.652Z",
+    "source": "network",
+    "noticeRequired": true,
+    "noticeText": "Archify update: 3.2.0 → 3.3.4. A newer release is available. Release notes: https://github.com/tt-a1i/archify/releases/tag/v3.3.4. Would you like me to update Archify?",
+    "eventKey": "archify@sha256:5fe3dc8ea44ba520fb85bdd7ab7f0ceff6ee8c8957eef91d6540dc947d8c5f99"
+  },
+  "visualReview": "not-requested",
+  "durationMs": 7674,
+  "browserCheck": {
+    "requested": true,
+    "ran": true
+  }
+}

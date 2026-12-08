@@ -1,0 +1,276 @@
+import { enqueueAgentRun, getAgentRuntimeWithMachine } from "@/server/domains/runtimes";
+import { getOrCreateHarnessSessionId } from "@/server/agent/sessions-repo";
+import {
+  resolveWorkspacePiExecutionConfig,
+  syncWorkspaceProvidersToPiAgentVolume,
+} from "@/server/domains/providers/service";
+import {
+  CLOUD_HARNESS_DISPLAY_NAME,
+  ensureTenantCloudSandbox,
+  touchCloudSandboxActivity,
+} from "@/server/domains/sandboxes/service";
+import type { AgentRunExecutionConfig } from "@kova/protocol";
+import {
+  AgentRouteError,
+  type AgentExecutionRequest,
+  type BridgedAgentExecutionResult,
+  type KovaAgentEventListener,
+} from "./types";
+
+export interface ResolvedLocalRuntimeTarget {
+  runtime: {
+    id: string;
+    provider: string;
+    displayName: string;
+  };
+  machine: {
+    id: string;
+    name: string;
+    kind: "local";
+    status: string;
+  };
+}
+
+/**
+ * Resolves an explicit local `@kova/runtime` machine target (never matches cloud sandboxes;
+ * cloud sandboxes are routed through on-demand Cloud Harness lifecycle automatically).
+ */
+export async function resolveLocalRuntimeTarget(
+  runtimeId?: string | null
+): Promise<ResolvedLocalRuntimeTarget | null> {
+  if (!runtimeId) return null;
+  const loaded = await getAgentRuntimeWithMachine(runtimeId);
+  if (!loaded || loaded.machine.kind !== "local") {
+    return null;
+  }
+  return {
+    runtime: {
+      id: loaded.runtime.id,
+      provider: loaded.runtime.provider,
+      displayName: loaded.runtime.displayName,
+    },
+    machine: {
+      id: loaded.machine.id,
+      name: loaded.machine.name,
+      kind: "local",
+      status: loaded.machine.status,
+    },
+  };
+}
+
+/**
+ * Dispatches an execution request to a local `@kova/runtime` daemon on the user's machine.
+ */
+export async function dispatchLocalBridgeAgent(
+  request: AgentExecutionRequest,
+  target: ResolvedLocalRuntimeTarget,
+  onEvent?: KovaAgentEventListener
+): Promise<BridgedAgentExecutionResult> {
+  if (target.machine.status !== "online") {
+    throw new AgentRouteError(
+      `本地机器「${target.machine.name}」当前离线，请运行 kova-runtime connect 或切换回云端 Harness`,
+      409,
+      "REMOTE_RUNTIME_OFFLINE"
+    );
+  }
+
+  const externalSessionId =
+    request.externalSessionId?.trim() ||
+    (await getOrCreateHarnessSessionId(
+      request.scopeKey,
+      request.surface,
+      request.tenant.workspaceId
+    ));
+
+  const executionConfig: AgentRunExecutionConfig = {
+    ...(request.context.systemPrompt ? { systemPrompt: request.context.systemPrompt } : {}),
+    ...(request.thinkingLevel ? { thinkingLevel: request.thinkingLevel } : {}),
+    ...(request.enabledConnectorIds ? { enabledConnectorIds: request.enabledConnectorIds } : {}),
+    agentId: request.agentIdentity.id,
+    agentName: request.agentIdentity.name,
+    agentHandle: request.agentIdentity.handle,
+  };
+
+  if (request.modelOverride?.modelId) {
+    const resolved = await resolveWorkspacePiExecutionConfig(
+      request.tenant.workspaceId,
+      request.modelOverride
+    );
+    if (resolved.selectedModel) {
+      executionConfig.modelProvider = resolved.selectedModel.providerKey;
+      executionConfig.modelId = resolved.selectedModel.modelId;
+    } else if (request.modelOverride.modelId) {
+      executionConfig.modelId = request.modelOverride.modelId;
+    }
+  }
+
+  const modelLabel = `${target.runtime.provider} · ${target.machine.name}`;
+  const queued = await enqueueAgentRun({
+    workspaceId: request.tenant.workspaceId,
+    userId: request.tenant.userId,
+    machineId: target.machine.id,
+    runtimeId: target.runtime.id,
+    scopeType: request.surface,
+    scopeId: request.scopeId,
+    taskId: request.taskId,
+    triggerMessageId: request.triggerMessageId,
+    prompt: request.context.prompt,
+    executionConfig,
+    externalSessionId,
+  });
+
+  onEvent?.({
+    type: "run_queued",
+    runId: queued.id,
+    mode: "local_bridge",
+    machineId: target.machine.id,
+    runtimeId: target.runtime.id,
+    agentName: target.runtime.displayName,
+    agentHandle: target.runtime.provider,
+    modelLabel,
+    externalSessionId,
+  });
+
+  onEvent?.({
+    type: "agent_start",
+    runId: queued.id,
+    mode: "local_bridge",
+    agentName: target.runtime.displayName,
+    agentHandle: target.runtime.provider,
+    modelLabel,
+  });
+
+  return {
+    mode: "local_bridge",
+    runId: queued.id,
+    machineId: target.machine.id,
+    runtimeId: target.runtime.id,
+    agentName: target.runtime.displayName,
+    agentHandle: target.runtime.provider,
+    modelLabel,
+    externalSessionId,
+  };
+}
+
+/**
+ * Dispatches an execution request to the tenant's Cloud Harness Sandbox (Podman / CubeSandbox):
+ * 1. Emits immediate waking status while ensuring the sandbox is up (0ms when already warm, ~1-3s cold start).
+ * 2. Resolves the lightweight PostgreSQL `harness_sessions` pointer (`externalSessionId`).
+ * 3. Enqueues the run for the sandbox's built-in `kova-runtime` daemon and refreshes idle TTL.
+ */
+export async function dispatchCloudSandboxAgent(
+  request: AgentExecutionRequest,
+  onEvent?: KovaAgentEventListener
+): Promise<BridgedAgentExecutionResult> {
+  onEvent?.({
+    type: "agent_start",
+    runId: "waking",
+    mode: "cloud_sandbox",
+    agentName: request.agentIdentity.name,
+    agentHandle: request.agentIdentity.handle,
+    modelLabel: "正在唤醒云端 Harness 沙箱…",
+  });
+
+  // Sync workspace model providers into `/kova/user/.pi-agent/` before waking/running Pi
+  await syncWorkspaceProvidersToPiAgentVolume(
+    request.tenant.workspaceId,
+    request.tenant.userId
+  ).catch((err) => {
+    console.warn(
+      "[kova-agent] Failed to sync model providers to sandbox volume:",
+      err instanceof Error ? err.message : String(err)
+    );
+  });
+
+  const resolvedPiConfig = await resolveWorkspacePiExecutionConfig(
+    request.tenant.workspaceId,
+    request.modelOverride
+  );
+
+  const ensured = await ensureTenantCloudSandbox({
+    tenant: request.tenant,
+    waitForDaemonMs: 15_000,
+  });
+
+  if (!ensured.daemonOnline) {
+    throw new AgentRouteError(
+      "云端 Harness 沙箱启动超时，请检查本地 Podman 或 CubeSandbox 运行状态",
+      503,
+      "CLOUD_SANDBOX_OFFLINE"
+    );
+  }
+
+  const externalSessionId =
+    request.externalSessionId?.trim() ||
+    (await getOrCreateHarnessSessionId(
+      request.scopeKey,
+      request.surface,
+      request.tenant.workspaceId
+    ));
+
+  const executionConfig: AgentRunExecutionConfig = {
+    ...(request.context.systemPrompt ? { systemPrompt: request.context.systemPrompt } : {}),
+    ...(resolvedPiConfig.selectedModel
+      ? {
+          modelProvider: resolvedPiConfig.selectedModel.providerKey,
+          modelId: resolvedPiConfig.selectedModel.modelId,
+        }
+      : {}),
+    ...(request.thinkingLevel ? { thinkingLevel: request.thinkingLevel } : {}),
+    ...(request.enabledConnectorIds ? { enabledConnectorIds: request.enabledConnectorIds } : {}),
+    agentId: request.agentIdentity.id,
+    agentName: request.agentIdentity.name,
+    agentHandle: request.agentIdentity.handle,
+  };
+
+  const modelLabel = resolvedPiConfig.selectedModel
+    ? `${resolvedPiConfig.selectedModel.providerKey}/${resolvedPiConfig.selectedModel.modelId}`
+    : `${CLOUD_HARNESS_DISPLAY_NAME} · Pi`;
+  const queued = await enqueueAgentRun({
+    workspaceId: request.tenant.workspaceId,
+    userId: request.tenant.userId,
+    machineId: ensured.machineId,
+    runtimeId: ensured.runtimeId,
+    scopeType: request.surface,
+    scopeId: request.scopeId,
+    taskId: request.taskId,
+    triggerMessageId: request.triggerMessageId,
+    prompt: request.context.prompt,
+    executionConfig,
+    externalSessionId,
+  });
+
+  await touchCloudSandboxActivity(ensured.machineId);
+
+  onEvent?.({
+    type: "run_queued",
+    runId: queued.id,
+    mode: "cloud_sandbox",
+    machineId: ensured.machineId,
+    runtimeId: ensured.runtimeId,
+    agentName: request.agentIdentity.name,
+    agentHandle: request.agentIdentity.handle,
+    modelLabel,
+    externalSessionId,
+  });
+
+  onEvent?.({
+    type: "agent_start",
+    runId: queued.id,
+    mode: "cloud_sandbox",
+    agentName: request.agentIdentity.name,
+    agentHandle: request.agentIdentity.handle,
+    modelLabel,
+  });
+
+  return {
+    mode: "cloud_sandbox",
+    runId: queued.id,
+    machineId: ensured.machineId,
+    runtimeId: ensured.runtimeId,
+    agentName: request.agentIdentity.name,
+    agentHandle: request.agentIdentity.handle,
+    modelLabel,
+    externalSessionId,
+  };
+}

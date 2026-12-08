@@ -1,0 +1,17 @@
+.next/
+apps/web/.next/
+out/
+apps/web/out/
+build/
+coverage/
+node_modules/
+pnpm-lock.yaml
+next-env.d.ts
+apps/web/next-env.d.ts
+drizzle/
+apps/web/drizzle/
+.agents/
+skills-lock.json
+.kova-data/
+.archify/
+packages/*/dist/

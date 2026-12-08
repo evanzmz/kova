@@ -1,0 +1,186 @@
+import type { ExecutionSurface } from "@kova/protocol";
+import { normalizeStorageKey } from "./drivers/local-fs";
+import {
+  StoragePathEscapeError,
+  type StorageAdapter,
+  type TenantFileScope,
+  type TenantStorageContext,
+} from "./types";
+
+export const DEFAULT_LOCAL_USER_ID = "user-me";
+
+const SAFE_SEGMENT_RE = /^[a-zA-Z0-9._-]{1,128}$/;
+
+export function sanitizeTenantSegment(raw: string, label: string): string {
+  const value = raw.trim();
+  if (!value || value === "." || value === ".." || !SAFE_SEGMENT_RE.test(value)) {
+    throw new StoragePathEscapeError(`无效的 ${label} 标识`);
+  }
+  return value;
+}
+
+export function sanitizeFilename(rawName: string): string {
+  const base = rawName
+    .trim()
+    .replace(/[\\/]+/g, "_")
+    .replace(/[^\w.\-\u4e00-\u9fa5]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 120);
+  return base || "file";
+}
+
+export function userRootPrefix(userId: string): string {
+  return `users/${sanitizeTenantSegment(userId, "userId")}`;
+}
+
+export function workspaceRootPrefix(workspaceId: string): string {
+  return `workspaces/${sanitizeTenantSegment(workspaceId, "workspaceId")}`;
+}
+
+export function userPiAgentPrefix(userId: string): string {
+  return `${userRootPrefix(userId)}/.pi-agent`;
+}
+
+export function userSessionsPrefix(userId: string): string {
+  return `${userRootPrefix(userId)}/sessions`;
+}
+
+export function userFilesPrefix(userId: string): string {
+  return `${userRootPrefix(userId)}/files`;
+}
+
+export function userAgentsPrefix(userId: string): string {
+  return `${userRootPrefix(userId)}/agents`;
+}
+
+export function userSkillsPrefix(userId: string): string {
+  return `${userRootPrefix(userId)}/skills`;
+}
+
+export function workspaceSessionsPrefix(workspaceId: string): string {
+  return `${workspaceRootPrefix(workspaceId)}/sessions`;
+}
+
+export function workspaceFilesPrefix(workspaceId: string): string {
+  return `${workspaceRootPrefix(workspaceId)}/files`;
+}
+
+export function workspaceUploadsPrefix(workspaceId: string): string {
+  return `${workspaceRootPrefix(workspaceId)}/uploads`;
+}
+
+export function workspaceArtifactsPrefix(workspaceId: string): string {
+  return `${workspaceRootPrefix(workspaceId)}/artifacts`;
+}
+
+export function workspaceAgentsPrefix(workspaceId: string): string {
+  return `${workspaceRootPrefix(workspaceId)}/agents`;
+}
+
+export function workspaceSkillsPrefix(workspaceId: string): string {
+  return `${workspaceRootPrefix(workspaceId)}/skills`;
+}
+
+/**
+ * Resolves a tenant-jailed storage key inside either:
+ * - `users/{userId}/files/...` (personal private files)
+ * - `workspaces/{workspaceId}/files/...` (shared workspace files)
+ */
+export function resolveTenantFileKey(
+  tenant: TenantStorageContext,
+  scope: TenantFileScope,
+  relativePath = "",
+  allowEmpty = false
+): string {
+  const basePrefix =
+    scope === "personal"
+      ? userFilesPrefix(tenant.userId)
+      : workspaceFilesPrefix(tenant.workspaceId);
+  const cleanRel = normalizeStorageKey(relativePath, allowEmpty);
+  const fullKey = cleanRel ? `${basePrefix}/${cleanRel}` : basePrefix;
+
+  if (fullKey !== basePrefix && !fullKey.startsWith(`${basePrefix}/`)) {
+    throw new StoragePathEscapeError("文件路径越出当前租户目录");
+  }
+  return fullKey;
+}
+
+/**
+ * Resolves the canonical key for a user-uploaded file in a workspace:
+ * `workspaces/{workspaceId}/uploads/{yyyy}/{mm}/{fileId}_{sanitizedFilename}`
+ */
+export function resolveWorkspaceUploadKey(params: {
+  workspaceId: string;
+  fileId: string;
+  filename: string;
+  date?: Date;
+}): string {
+  const now = params.date ?? new Date();
+  const yyyy = String(now.getUTCFullYear());
+  const mm = String(now.getUTCMonth() + 1).padStart(2, "0");
+  const safeId = sanitizeTenantSegment(params.fileId, "fileId");
+  const safeName = sanitizeFilename(params.filename);
+  return `${workspaceUploadsPrefix(params.workspaceId)}/${yyyy}/${mm}/${safeId}_${safeName}`;
+}
+
+/**
+ * Resolves the canonical key for an Agent-produced artifact:
+ * `workspaces/{workspaceId}/artifacts/{runId}/{sanitizedFilename}`
+ */
+export function resolveWorkspaceArtifactKey(params: {
+  workspaceId: string;
+  runId: string;
+  filename: string;
+}): string {
+  const safeRun = sanitizeTenantSegment(params.runId, "runId");
+  const safeName = sanitizeFilename(params.filename);
+  return `${workspaceArtifactsPrefix(params.workspaceId)}/${safeRun}/${safeName}`;
+}
+
+export function resolveSessionStorageKey(params: {
+  surface: ExecutionSurface;
+  tenant: TenantStorageContext;
+  scopeId: string;
+}): string {
+  const safeWs = sanitizeTenantSegment(params.tenant.workspaceId, "workspaceId");
+  const safeScope = sanitizeTenantSegment(params.scopeId, "scopeId");
+
+  if (params.surface === "secretary") {
+    return `${userSessionsPrefix(params.tenant.userId)}/secretary--${safeWs}.jsonl`;
+  }
+  if (params.surface === "room") {
+    return `${workspaceSessionsPrefix(safeWs)}/room--${safeScope}.jsonl`;
+  }
+  if (params.surface === "room_thread") {
+    return `${workspaceSessionsPrefix(safeWs)}/room-thread--${safeScope}.jsonl`;
+  }
+  return `${workspaceSessionsPrefix(safeWs)}/task-session--${safeScope}.jsonl`;
+}
+
+const initializedTenantKeys = new Set<string>();
+
+export async function ensureTenantDirectories(
+  storage: StorageAdapter,
+  tenant: TenantStorageContext
+): Promise<void> {
+  const cacheKey = `${storage.driver}:${tenant.userId}:${tenant.workspaceId}`;
+  if (initializedTenantKeys.has(cacheKey)) {
+    return;
+  }
+
+  await Promise.all([
+    storage.ensureDir(userPiAgentPrefix(tenant.userId)),
+    storage.ensureDir(userSessionsPrefix(tenant.userId)),
+    storage.ensureDir(userFilesPrefix(tenant.userId)),
+    storage.ensureDir(userAgentsPrefix(tenant.userId)),
+    storage.ensureDir(userSkillsPrefix(tenant.userId)),
+    storage.ensureDir(workspaceSessionsPrefix(tenant.workspaceId)),
+    storage.ensureDir(workspaceFilesPrefix(tenant.workspaceId)),
+    storage.ensureDir(workspaceUploadsPrefix(tenant.workspaceId)),
+    storage.ensureDir(workspaceArtifactsPrefix(tenant.workspaceId)),
+    storage.ensureDir(workspaceAgentsPrefix(tenant.workspaceId)),
+    storage.ensureDir(workspaceSkillsPrefix(tenant.workspaceId)),
+  ]);
+
+  initializedTenantKeys.add(cacheKey);
+}
