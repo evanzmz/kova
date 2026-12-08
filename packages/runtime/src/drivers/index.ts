@@ -1,31 +1,156 @@
 import { existsSync } from "node:fs";
 import { getLocalCliSpec } from "@kova/protocol";
-import type { ClaimedRun, DriverCallbacks, DriverResult, RuntimeBridgeContext } from "../types.js";
+import type {
+  ClaimedRun,
+  DriverCallbacks,
+  DriverResult,
+  RuntimeBridgeContext,
+  ToolCallTrace,
+} from "../types.js";
 import { runAcpDriver } from "./acp.js";
 import { runAgyDriver } from "./agy.js";
 import { runClaudeDriver } from "./claude.js";
 import { runCodexDriver } from "./codex.js";
 import { runPiDriver } from "./pi.js";
 import { redactAndSanitizeText } from "./redact.js";
+import {
+  TOOL_INPUT_PREVIEW_MAX_BYTES,
+  TOOL_OUTPUT_PREVIEW_MAX_BYTES,
+  truncateUtf8Preview,
+} from "./shared.js";
 import { runStreamJsonDriver } from "./stream-json.js";
 
-function wrapSanitizedCallbacks(callbacks: DriverCallbacks): DriverCallbacks {
+function sanitizeToolTrace(trace: ToolCallTrace): ToolCallTrace {
+  const safeInput = trace.input
+    ? truncateUtf8Preview(redactAndSanitizeText(trace.input), TOOL_INPUT_PREVIEW_MAX_BYTES).text
+    : undefined;
+  let safeOutput: string | undefined;
+  let outputTruncated = trace.outputTruncated;
+  if (trace.output) {
+    const res = truncateUtf8Preview(
+      redactAndSanitizeText(trace.output),
+      TOOL_OUTPUT_PREVIEW_MAX_BYTES
+    );
+    safeOutput = res.text;
+    if (res.truncated) outputTruncated = true;
+  }
+  const safeText = trace.text ? redactAndSanitizeText(trace.text) : undefined;
+
   return {
-    onDelta: (text) => callbacks.onDelta(redactAndSanitizeText(text)),
-    onThinking: callbacks.onThinking
-      ? (text) => callbacks.onThinking?.(redactAndSanitizeText(text))
-      : undefined,
-    onTool: (trace) => callbacks.onTool(trace),
-    onFileAsset: (filePath, sourceTool) => callbacks.onFileAsset(filePath, sourceTool),
-    onModelLabel: callbacks.onModelLabel,
+    ...trace,
+    ...(safeInput !== undefined ? { input: safeInput } : {}),
+    ...(safeOutput !== undefined ? { output: safeOutput } : {}),
+    ...(outputTruncated ? { outputTruncated: true } : {}),
+    ...(safeText !== undefined ? { text: safeText } : {}),
   };
 }
 
-function sanitizeDriverResult(result: DriverResult): DriverResult {
+/**
+ * Records an exact chronological timeline of interleaved `thinking` segments and
+ * `tool` calls (with redacted/bounded `input` & `output`) across every CLI driver.
+ */
+class ExecutionTraceRecorder {
+  private timeline: ToolCallTrace[] = [];
+  private thinkSeq = 0;
+
+  private sealOpenThinking(): void {
+    const last = this.timeline[this.timeline.length - 1];
+    if (last && last.kind === "thinking" && last.status === "running") {
+      last.status = "done";
+      last.text = last.text?.trim() ?? "";
+      if (!last.text) {
+        this.timeline.pop();
+      }
+    }
+  }
+
+  onThinking(delta: string): string {
+    const safeDelta = redactAndSanitizeText(delta);
+    if (!safeDelta) return "";
+
+    const last = this.timeline[this.timeline.length - 1];
+    if (last && last.kind === "thinking" && last.status === "running") {
+      last.text = `${last.text ?? ""}${safeDelta}`;
+    } else if (safeDelta.trim()) {
+      this.thinkSeq += 1;
+      this.timeline.push({
+        id: `think-${this.thinkSeq}`,
+        kind: "thinking",
+        name: "thinking",
+        status: "running",
+        text: safeDelta.replace(/^\n+/, ""),
+      });
+    }
+    return safeDelta;
+  }
+
+  onTool(trace: ToolCallTrace): ToolCallTrace {
+    this.sealOpenThinking();
+    const safe = sanitizeToolTrace({ ...trace, kind: trace.kind ?? "tool" });
+    const existingIdx = this.timeline.findIndex(
+      (item) => item.id === safe.id && item.kind !== "thinking"
+    );
+    if (existingIdx >= 0) {
+      const prev = this.timeline[existingIdx];
+      const merged: ToolCallTrace = {
+        ...prev,
+        ...safe,
+        input: safe.input ?? prev.input,
+        output: safe.output ?? prev.output,
+        outputTruncated: safe.outputTruncated ?? prev.outputTruncated,
+      };
+      this.timeline[existingIdx] = merged;
+      return merged;
+    }
+    this.timeline.push(safe);
+    return safe;
+  }
+
+  onDelta(delta: string): string {
+    const safeDelta = redactAndSanitizeText(delta);
+    if (safeDelta.trim()) {
+      this.sealOpenThinking();
+    }
+    return safeDelta;
+  }
+
+  finalize(driverToolCalls: ToolCallTrace[]): ToolCallTrace[] {
+    this.sealOpenThinking();
+
+    // Merge any final tool entries from driver that were not emitted via onTool
+    for (const raw of driverToolCalls) {
+      const safe = sanitizeToolTrace({ ...raw, kind: raw.kind ?? "tool" });
+      const idx = this.timeline.findIndex(
+        (item) => item.id === safe.id && item.kind !== "thinking"
+      );
+      if (idx >= 0) {
+        const prev = this.timeline[idx];
+        this.timeline[idx] = {
+          ...prev,
+          ...safe,
+          input: safe.input ?? prev.input,
+          output: safe.output ?? prev.output,
+          outputTruncated: safe.outputTruncated ?? prev.outputTruncated,
+        };
+      } else {
+        this.timeline.push(safe);
+      }
+    }
+
+    return this.timeline.filter((item) => item.kind !== "thinking" || Boolean(item.text?.trim()));
+  }
+}
+
+function sanitizeDriverResult(
+  result: DriverResult,
+  recorder: ExecutionTraceRecorder
+): DriverResult {
+  const finalTimeline = recorder.finalize(result.toolCalls);
   return {
     ...result,
     content: redactAndSanitizeText(result.content),
     ...(result.thinking ? { thinking: redactAndSanitizeText(result.thinking) } : {}),
+    toolCalls: finalTimeline,
     ...(result.error ? { error: redactAndSanitizeText(result.error) } : {}),
   };
 }
@@ -45,7 +170,26 @@ export async function runCliDriver(
     };
   }
 
-  const safeCallbacks = wrapSanitizedCallbacks(callbacks);
+  const recorder = new ExecutionTraceRecorder();
+  const safeCallbacks: DriverCallbacks = {
+    onDelta: (text) => {
+      const safe = recorder.onDelta(text);
+      if (safe) callbacks.onDelta(safe);
+    },
+    onThinking: callbacks.onThinking
+      ? (text) => {
+          const safe = recorder.onThinking(text);
+          if (safe) callbacks.onThinking?.(safe);
+        }
+      : undefined,
+    onTool: (trace) => {
+      const merged = recorder.onTool(trace);
+      callbacks.onTool(merged);
+    },
+    onFileAsset: (filePath, sourceTool) => callbacks.onFileAsset(filePath, sourceTool),
+    onModelLabel: callbacks.onModelLabel,
+  };
+
   const spec = getLocalCliSpec(run.provider);
   const protocol = spec?.protocol;
 
@@ -78,5 +222,5 @@ export async function runCliDriver(
       break;
   }
 
-  return sanitizeDriverResult(rawResult);
+  return sanitizeDriverResult(rawResult, recorder);
 }

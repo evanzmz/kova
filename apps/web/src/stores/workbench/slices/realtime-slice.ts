@@ -6,9 +6,11 @@ import {
   activeRoomThreadAbortControllers,
   activeSecretaryAbortControllers,
   activeTaskSessionAbortControllers,
+  appendThinkingToTrace,
   closeActiveEventSource,
   getActiveEventSource,
   hasRealtimeConnectedOnce,
+  sealOpenThinkingInTrace,
   setActiveEventSource,
   setRealtimeConnectedOnce,
   upsertToolCallTrace,
@@ -240,7 +242,13 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
           return {
             streamingByRoom: {
               ...state.streamingByRoom,
-              [event.roomId]: { ...current, content: current.content + event.text },
+              [event.roomId]: {
+                ...current,
+                content: current.content + event.text,
+                toolCalls: event.text.trim()
+                  ? sealOpenThinkingInTrace(current.toolCalls)
+                  : current.toolCalls,
+              },
             },
           };
         });
@@ -263,6 +271,7 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
               [event.roomId]: {
                 ...current,
                 thinking: (current.thinking ?? "") + event.text,
+                toolCalls: appendThinkingToTrace(current.toolCalls, event.text),
               },
             },
           };
@@ -407,7 +416,13 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
           return {
             streamingByRoomThread: {
               ...state.streamingByRoomThread,
-              [event.threadId]: { ...current, content: current.content + event.text },
+              [event.threadId]: {
+                ...current,
+                content: current.content + event.text,
+                toolCalls: event.text.trim()
+                  ? sealOpenThinkingInTrace(current.toolCalls)
+                  : current.toolCalls,
+              },
             },
           };
         });
@@ -430,6 +445,7 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
               [event.threadId]: {
                 ...current,
                 thinking: (current.thinking ?? "") + event.text,
+                toolCalls: appendThinkingToTrace(current.toolCalls, event.text),
               },
             },
           };
@@ -531,7 +547,13 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
           return {
             streamingByRoomTeamTask: {
               ...state.streamingByRoomTeamTask,
-              [event.taskId]: { ...current, content: current.content + event.text },
+              [event.taskId]: {
+                ...current,
+                content: current.content + event.text,
+                toolCalls: event.text.trim()
+                  ? sealOpenThinkingInTrace(current.toolCalls)
+                  : current.toolCalls,
+              },
             },
           };
         });
@@ -554,6 +576,7 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
               [event.taskId]: {
                 ...current,
                 thinking: (current.thinking ?? "") + event.text,
+                toolCalls: appendThinkingToTrace(current.toolCalls, event.text),
               },
             },
           };
@@ -735,7 +758,13 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
           return {
             streamingByTaskSession: {
               ...state.streamingByTaskSession,
-              [event.sessionId]: { ...current, content: current.content + event.text },
+              [event.sessionId]: {
+                ...current,
+                content: current.content + event.text,
+                toolCalls: event.text.trim()
+                  ? sealOpenThinkingInTrace(current.toolCalls)
+                  : current.toolCalls,
+              },
             },
           };
         });
@@ -757,6 +786,7 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
               [event.sessionId]: {
                 ...current,
                 thinking: (current.thinking ?? "") + event.text,
+                toolCalls: appendThinkingToTrace(current.toolCalls, event.text),
               },
             },
           };
@@ -903,7 +933,13 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
           return {
             streamingBySecretary: {
               ...state.streamingBySecretary,
-              [event.workspaceId]: { ...current, content: current.content + event.text },
+              [event.workspaceId]: {
+                ...current,
+                content: current.content + event.text,
+                toolCalls: event.text.trim()
+                  ? sealOpenThinkingInTrace(current.toolCalls)
+                  : current.toolCalls,
+              },
             },
           };
         });
@@ -925,6 +961,7 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
               [event.workspaceId]: {
                 ...current,
                 thinking: (current.thinking ?? "") + event.text,
+                toolCalls: appendThinkingToTrace(current.toolCalls, event.text),
               },
             },
           };
@@ -1058,7 +1095,13 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
           return {
             streamingByAgentChat: {
               ...state.streamingByAgentChat,
-              [event.targetKey]: { ...current, content: current.content + event.text },
+              [event.targetKey]: {
+                ...current,
+                content: current.content + event.text,
+                toolCalls: event.text.trim()
+                  ? sealOpenThinkingInTrace(current.toolCalls)
+                  : current.toolCalls,
+              },
             },
           };
         });
@@ -1080,6 +1123,7 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
               [event.targetKey]: {
                 ...current,
                 thinking: (current.thinking ?? "") + event.text,
+                toolCalls: appendThinkingToTrace(current.toolCalls, event.text),
               },
             },
           };

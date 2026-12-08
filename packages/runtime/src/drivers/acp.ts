@@ -8,7 +8,7 @@ import type {
   RuntimeBridgeContext,
   ToolCallTrace,
 } from "../types.js";
-import { killProcessTree } from "./shared.js";
+import { formatToolInputPreview, formatToolOutputPreview, killProcessTree } from "./shared.js";
 
 interface PendingRpc {
   resolve: (value: unknown) => void;
@@ -192,7 +192,25 @@ export async function runAcpDriver(
         deliverable = "";
       }
 
-      const trace: ToolCallTrace = { id: callId, name, status };
+      const input =
+        formatToolInputPreview(rawUpdate.rawInput ?? rawUpdate.input ?? rawUpdate.arguments) ??
+        existing?.input;
+      const { output, outputTruncated } = formatToolOutputPreview(
+        rawUpdate.rawOutput ?? rawUpdate.output ?? rawUpdate.content
+      );
+
+      const trace: ToolCallTrace = {
+        id: callId,
+        name,
+        status,
+        ...(input ? { input } : {}),
+        ...(output ? { output } : existing?.output ? { output: existing.output } : {}),
+        ...(outputTruncated
+          ? { outputTruncated: true }
+          : existing?.outputTruncated
+            ? { outputTruncated: true }
+            : {}),
+      };
       toolMap.set(callId, trace);
       callbacks.onTool(trace);
     }

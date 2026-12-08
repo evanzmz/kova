@@ -21,8 +21,7 @@ import { ChatConversation } from "@/components/chat/chat-conversation";
 import { ChatDatePill } from "@/components/chat/chat-date-pill";
 import { ChatMessage } from "@/components/chat/chat-message";
 import { ChatMessageText } from "@/components/chat/chat-message-text";
-import { ChatThinkingBlock } from "@/components/chat/chat-thinking-block";
-import { ChatToolTraceList } from "@/components/chat/chat-tool-trace";
+import { ChatExecutionTrace } from "@/components/chat/chat-execution-trace";
 import { ChatTypingIndicator } from "@/components/chat/chat-typing-indicator";
 import { useChatScroll } from "@/components/chat/hooks/use-chat-scroll";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
@@ -567,9 +566,13 @@ export function TaskSessionTab({
                     }
                   >
                     <div className="space-y-2">
-                      {message.thinking && <ChatThinkingBlock thinking={message.thinking} />}
-                      {message.toolCalls && message.toolCalls.length > 0 && (
-                        <ChatToolTraceList toolCalls={message.toolCalls} />
+                      {(message.thinking ||
+                        (message.toolCalls && message.toolCalls.length > 0)) && (
+                        <ChatExecutionTrace
+                          thinking={message.thinking}
+                          toolCalls={message.toolCalls}
+                          hasAnswer={Boolean(message.content)}
+                        />
                       )}
                       {message.content && <ChatMessageText text={message.content} />}
                       {message.attachments && message.attachments.length > 0 && (
@@ -603,23 +606,19 @@ export function TaskSessionTab({
                   avatar={
                     <Avatar aria-hidden="true" className="size-7">
                       <AvatarFallback className="bg-violet-500/15 text-[11px] font-semibold text-violet-700 dark:bg-violet-400/20 dark:text-violet-200">
-                        Pi
+                        Kv
                       </AvatarFallback>
                     </Avatar>
                   }
                 >
                   <div className="space-y-2">
-                    <ChatThinkingBlock
+                    <ChatExecutionTrace
                       thinking={streaming.thinking}
+                      toolCalls={streaming.toolCalls}
                       isStreaming
                       hasAnswer={Boolean(streaming.content)}
                     />
-                    <ChatToolTraceList toolCalls={streaming.toolCalls} />
-                    {streaming.content ? (
-                      <ChatMessageText text={streaming.content} />
-                    ) : streaming.toolCalls.length > 0 ? (
-                      <p className="m-0 text-sm text-muted-foreground">正在执行工具并整理回复...</p>
-                    ) : null}
+                    {streaming.content ? <ChatMessageText text={streaming.content} /> : null}
                   </div>
                 </ChatMessage>
               ) : (

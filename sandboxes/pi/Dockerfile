@@ -22,6 +22,8 @@ RUN npm install -g @earendil-works/pi-coding-agent
 WORKDIR /opt/kova-runtime
 COPY packages/runtime/package.json ./package.json
 COPY packages/runtime/dist ./dist
+COPY packages/protocol/package.json ./node_modules/@kova/protocol/package.json
+COPY packages/protocol/dist ./node_modules/@kova/protocol/dist
 RUN chmod +x ./dist/index.js && ln -sf /opt/kova-runtime/dist/index.js /usr/local/bin/kova-runtime
 
 # Install compiled `@kova/tools` (Native Pi Extension `/opt/kova-tools/dist/pi-extension.js` + hooks + CLI compat)

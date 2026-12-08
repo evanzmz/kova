@@ -7,7 +7,12 @@ import type {
   RuntimeBridgeContext,
   ToolCallTrace,
 } from "../types.js";
-import { extractFilePath, killProcessTree } from "./shared.js";
+import {
+  extractFilePath,
+  formatToolInputPreview,
+  formatToolOutputPreview,
+  killProcessTree,
+} from "./shared.js";
 
 const AGY_EFFORT_VALUES = new Set(["low", "medium", "high", "xhigh", "max"]);
 
@@ -126,6 +131,7 @@ export async function runAgyDriver(
         const toolInfo = step.tool_info as Record<string, unknown> | undefined;
         const toolName = String(step.tool_name ?? toolInfo?.name ?? "tool");
         const id = `agy-step-${stepIndex}`;
+        const existing = toolMap.get(id);
         const status: ToolCallTrace["status"] =
           state === "DONE"
             ? "done"
@@ -136,12 +142,30 @@ export async function runAgyDriver(
           typeof step.duration_seconds === "number"
             ? Math.round(step.duration_seconds * 1000)
             : undefined;
+        const input = formatToolInputPreview(toolInfo?.parameters) ?? existing?.input;
+
+        let rawOutput: unknown = toolInfo?.output;
+        const toolError = toolInfo?.error as { type?: unknown; message?: unknown } | undefined;
+        if (toolError && typeof toolError === "object") {
+          const errType = typeof toolError.type === "string" ? toolError.type : "";
+          const errMsg = typeof toolError.message === "string" ? toolError.message : "";
+          const detail = [errType, errMsg].filter(Boolean).join(": ");
+          const baseOut = formatToolOutputPreview(rawOutput).output ?? "";
+          rawOutput = detail ? `Tool error: ${detail}${baseOut ? `\n${baseOut}` : ""}` : rawOutput;
+        }
+        const { output, outputTruncated } =
+          status === "running"
+            ? { output: existing?.output, outputTruncated: existing?.outputTruncated }
+            : formatToolOutputPreview(rawOutput);
 
         const trace: ToolCallTrace = {
           id,
           name: toolName,
           status,
           ...(durationMs !== undefined ? { durationMs } : {}),
+          ...(input ? { input } : {}),
+          ...(output ? { output } : {}),
+          ...(outputTruncated ? { outputTruncated: true } : {}),
         };
         toolMap.set(id, trace);
         callbacks.onTool(trace);

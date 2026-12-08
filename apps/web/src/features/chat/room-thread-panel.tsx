@@ -18,8 +18,7 @@ import { type ReactElement, useEffect, useMemo, useState } from "react";
 import { ChatConversation } from "@/components/chat/chat-conversation";
 import { ChatMessage } from "@/components/chat/chat-message";
 import { ChatMessageText } from "@/components/chat/chat-message-text";
-import { ChatThinkingBlock } from "@/components/chat/chat-thinking-block";
-import { ChatToolTraceList } from "@/components/chat/chat-tool-trace";
+import { ChatExecutionTrace } from "@/components/chat/chat-execution-trace";
 import { ChatTypingIndicator } from "@/components/chat/chat-typing-indicator";
 import { useChatScroll } from "@/components/chat/hooks/use-chat-scroll";
 import { ProductBrandIcon } from "@/components/shared/brand-icons";
@@ -683,9 +682,12 @@ export function RoomThreadPanel({
                   }
                 >
                   <div className="space-y-2">
-                    {msg.thinking && <ChatThinkingBlock thinking={msg.thinking} />}
-                    {msg.toolCalls && msg.toolCalls.length > 0 && (
-                      <ChatToolTraceList toolCalls={msg.toolCalls} />
+                    {(msg.thinking || (msg.toolCalls && msg.toolCalls.length > 0)) && (
+                      <ChatExecutionTrace
+                        thinking={msg.thinking}
+                        toolCalls={msg.toolCalls}
+                        hasAnswer={Boolean(msg.content)}
+                      />
                     )}
                     {msg.content && <ChatMessageText text={msg.content} />}
                     {msg.attachments && msg.attachments.length > 0 && (
@@ -738,16 +740,14 @@ export function RoomThreadPanel({
                   }
                 >
                   <div className="space-y-2">
-                    <ChatThinkingBlock
+                    <ChatExecutionTrace
                       thinking={activeStreaming.thinking}
+                      toolCalls={activeStreaming.toolCalls}
                       isStreaming
                       hasAnswer={Boolean(activeStreaming.content)}
                     />
-                    <ChatToolTraceList toolCalls={activeStreaming.toolCalls} />
                     {activeStreaming.content ? (
                       <ChatMessageText text={activeStreaming.content} />
-                    ) : activeStreaming.toolCalls.length > 0 ? (
-                      <p className="m-0 text-xs text-muted-foreground">正在执行工具并整理回复…</p>
                     ) : null}
                   </div>
                 </ChatMessage>

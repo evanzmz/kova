@@ -8,7 +8,13 @@ import type {
   RuntimeBridgeContext,
   ToolCallTrace,
 } from "../types.js";
-import { extractFilePath, extractTextFromContent, killProcessTree } from "./shared.js";
+import {
+  extractFilePath,
+  extractTextFromContent,
+  formatToolInputPreview,
+  formatToolOutputPreview,
+  killProcessTree,
+} from "./shared.js";
 
 /**
  * Codex CLI Driver (`codex exec --json` / `codex exec resume --json`)
@@ -153,12 +159,31 @@ export async function runCodexDriver(
               ? "error"
               : "done"
             : "running";
-        const trace: ToolCallTrace = { id: itemId, name: "bash", status };
+        const rawCmd = Array.isArray(item.command) ? item.command.join(" ") : item.command;
+        const input = formatToolInputPreview(rawCmd) ?? toolMap.get(itemId)?.input;
+        const { output, outputTruncated } =
+          type === "item.completed"
+            ? formatToolOutputPreview(item.aggregated_output ?? item.output)
+            : {};
+        const trace: ToolCallTrace = {
+          id: itemId,
+          name: "bash",
+          status,
+          ...(input ? { input } : {}),
+          ...(output ? { output } : {}),
+          ...(outputTruncated ? { outputTruncated: true } : {}),
+        };
         toolMap.set(itemId, trace);
         callbacks.onTool(trace);
       } else if (itemType === "file_change" || itemType === "fileChange") {
         const status: ToolCallTrace["status"] = type === "item.completed" ? "done" : "running";
-        const trace: ToolCallTrace = { id: itemId, name: "edit", status };
+        const input = formatToolInputPreview(item.changes) ?? toolMap.get(itemId)?.input;
+        const trace: ToolCallTrace = {
+          id: itemId,
+          name: "edit",
+          status,
+          ...(input ? { input } : {}),
+        };
         toolMap.set(itemId, trace);
         callbacks.onTool(trace);
 
@@ -174,7 +199,18 @@ export async function runCodexDriver(
         const name = String(item.tool ?? item.name ?? "mcp");
         const status: ToolCallTrace["status"] =
           type === "item.completed" ? (item.error ? "error" : "done") : "running";
-        const trace: ToolCallTrace = { id: itemId, name, status };
+        const input =
+          formatToolInputPreview(item.arguments ?? item.input) ?? toolMap.get(itemId)?.input;
+        const { output, outputTruncated } =
+          type === "item.completed" ? formatToolOutputPreview(item.result ?? item.error) : {};
+        const trace: ToolCallTrace = {
+          id: itemId,
+          name,
+          status,
+          ...(input ? { input } : {}),
+          ...(output ? { output } : {}),
+          ...(outputTruncated ? { outputTruncated: true } : {}),
+        };
         toolMap.set(itemId, trace);
         callbacks.onTool(trace);
       }

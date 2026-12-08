@@ -11,6 +11,7 @@ import {
   type TaskStatus,
   type TeamMemberSnapshot,
   type TeamPhase,
+  type ToolCallTrace,
   type WorkspaceDecisionConfigItem,
   type WorkspaceFileItem,
   type WorkspaceMemberItem,
@@ -25,6 +26,7 @@ export {
   type TaskStatus,
   type TeamMemberSnapshot,
   type TeamPhase,
+  type ToolCallTrace,
 };
 
 export type MemberKind = "human" | "agent";
@@ -65,13 +67,6 @@ export interface Room {
   members: RoomMember[];
   createdAt: string;
   updatedAt: string;
-}
-
-export interface ToolCallTrace {
-  id: string;
-  name: string;
-  status: "running" | "done" | "error";
-  durationMs?: number;
 }
 
 export interface MessageReplyPreview {

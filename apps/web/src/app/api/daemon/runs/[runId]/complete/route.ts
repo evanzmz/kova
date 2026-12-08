@@ -372,13 +372,16 @@ export async function POST(
             );
           });
         } else {
+          const executedTools = toolCalls.filter(
+            (t) => t.kind !== "thinking" && t.kind !== "note"
+          ).length;
           const summaryLine =
             finalStatus === "failed"
               ? body.error || "执行失败"
               : finalStatus === "cancelled"
                 ? "已停止执行"
-                : toolCalls.length > 0
-                  ? `已完成处理 · 执行了 ${toolCalls.length} 个工具`
+                : executedTools > 0
+                  ? `已完成处理 · 执行了 ${executedTools} 个工具`
                   : "已完成处理";
 
           const updatedThread = await updateRoomThreadRecord(thread.id, {

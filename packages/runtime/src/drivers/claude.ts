@@ -8,7 +8,12 @@ import type {
   RuntimeBridgeContext,
   ToolCallTrace,
 } from "../types.js";
-import { extractFilePath, killProcessTree } from "./shared.js";
+import {
+  extractFilePath,
+  formatToolInputPreview,
+  formatToolOutputPreview,
+  killProcessTree,
+} from "./shared.js";
 
 /**
  * Claude Code Driver (`claude -p --output-format stream-json --verbose [--mcp-config ...]`)
@@ -105,7 +110,13 @@ export async function runClaudeDriver(
           } else if (b.type === "tool_use") {
             const id = String(b.id ?? `tool-${toolMap.size + 1}`);
             const name = String(b.name ?? "tool");
-            const trace: ToolCallTrace = { id, name, status: "running" };
+            const input = formatToolInputPreview(b.input);
+            const trace: ToolCallTrace = {
+              id,
+              name,
+              status: "running",
+              ...(input ? { input } : {}),
+            };
             toolMap.set(id, trace);
             toolInputMap.set(id, b.input);
             callbacks.onTool(trace);
@@ -124,9 +135,12 @@ export async function runClaudeDriver(
             const existing = toolMap.get(id);
             if (existing) {
               const isError = Boolean(b.is_error);
+              const { output, outputTruncated } = formatToolOutputPreview(b.content);
               const updated: ToolCallTrace = {
                 ...existing,
                 status: isError ? "error" : "done",
+                ...(output ? { output } : {}),
+                ...(outputTruncated ? { outputTruncated: true } : {}),
               };
               toolMap.set(id, updated);
               callbacks.onTool(updated);

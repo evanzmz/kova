@@ -12,6 +12,8 @@ import {
   extractFilePath,
   extractTextFromContent,
   extractThinkingFromContent,
+  formatToolInputPreview,
+  formatToolOutputPreview,
   killProcessTree,
 } from "./shared.js";
 
@@ -178,8 +180,14 @@ export async function runStreamJsonDriver(
               toolUses += 1;
               const id = String(b.id ?? `tool-${toolMap.size + 1}`);
               const name = String(b.name ?? "tool");
+              const input = formatToolInputPreview(b.input);
               toolInputMap.set(id, b.input);
-              const trace: ToolCallTrace = { id, name, status: "running" };
+              const trace: ToolCallTrace = {
+                id,
+                name,
+                status: "running",
+                ...(input ? { input } : {}),
+              };
               toolMap.set(id, trace);
               callbacks.onTool(trace);
             }
@@ -208,9 +216,12 @@ export async function runStreamJsonDriver(
               const id = String(b.tool_use_id ?? "");
               const existing = toolMap.get(id);
               if (existing) {
+                const { output, outputTruncated } = formatToolOutputPreview(b.content);
                 const updated: ToolCallTrace = {
                   ...existing,
                   status: b.is_error ? "error" : "done",
+                  ...(output ? { output } : {}),
+                  ...(outputTruncated ? { outputTruncated: true } : {}),
                 };
                 toolMap.set(id, updated);
                 callbacks.onTool(updated);

@@ -885,12 +885,15 @@ function RoomHistoryView({ messages, onJumpToMessage }: RoomHistoryViewProps): R
             const prevDay = idx > 0 ? getDayKey(filtered[idx - 1].createdAt) : null;
             const currentDay = getDayKey(msg.createdAt);
             const showDateHeader = currentDay !== prevDay;
+            const realToolCount = (msg.toolCalls ?? []).filter(
+              (t) => t.kind !== "thinking" && t.kind !== "note"
+            ).length;
             const summary =
               msg.content.trim() ||
               (msg.attachments && msg.attachments.length > 0
                 ? `[发送了 ${msg.attachments.length} 个附件]`
-                : msg.toolCalls && msg.toolCalls.length > 0
-                  ? `[执行了 ${msg.toolCalls.length} 个工具]`
+                : realToolCount > 0
+                  ? `[执行了 ${realToolCount} 个工具]`
                   : "[空白消息]");
 
             return (
@@ -934,10 +937,10 @@ function RoomHistoryView({ messages, onJumpToMessage }: RoomHistoryViewProps): R
                           含思考过程
                         </span>
                       )}
-                      {msg.toolCalls && msg.toolCalls.length > 0 && (
+                      {realToolCount > 0 && (
                         <span className="inline-flex items-center gap-1 rounded bg-sky-500/10 px-1.5 py-0.5 text-sky-600 dark:text-sky-300">
                           <WrenchIcon aria-hidden="true" className="size-2.5" />
-                          {msg.toolCalls.length} 次工具调用
+                          {realToolCount} 次工具调用
                         </span>
                       )}
                       {msg.attachments && msg.attachments.length > 0 && (

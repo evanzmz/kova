@@ -12,6 +12,8 @@ import {
   extractFilePath,
   extractTextFromContent,
   extractThinkingFromContent,
+  formatToolInputPreview,
+  formatToolOutputPreview,
   killProcessTree,
 } from "./shared.js";
 
@@ -108,20 +110,31 @@ export async function runPiDriver(
     } else if (type === "tool_execution_start") {
       const id = String(parsed.toolCallId ?? `tool-${toolMap.size + 1}`);
       const name = String(parsed.toolName ?? "tool");
-      const trace: ToolCallTrace = { id, name, status: "running" };
+      const input = formatToolInputPreview(parsed.args);
+      const trace: ToolCallTrace = {
+        id,
+        name,
+        status: "running",
+        ...(input ? { input } : {}),
+      };
       toolMap.set(id, trace);
       toolArgsMap.set(id, parsed.args);
       callbacks.onTool(trace);
     } else if (type === "tool_execution_end") {
       const id = String(parsed.toolCallId ?? "");
-      const name = String(parsed.toolName ?? toolMap.get(id)?.name ?? "tool");
+      const existing = toolMap.get(id);
+      const name = String(parsed.toolName ?? existing?.name ?? "tool");
       const isError = Boolean(parsed.isError);
       const durationMs = typeof parsed.durationMs === "number" ? parsed.durationMs : undefined;
+      const { output, outputTruncated } = formatToolOutputPreview(parsed.result);
       const trace: ToolCallTrace = {
         id: id || `tool-${toolMap.size + 1}`,
         name,
         status: isError ? "error" : "done",
         durationMs,
+        ...(existing?.input ? { input: existing.input } : {}),
+        ...(output ? { output } : {}),
+        ...(outputTruncated ? { outputTruncated: true } : {}),
       };
       toolMap.set(trace.id, trace);
       callbacks.onTool(trace);

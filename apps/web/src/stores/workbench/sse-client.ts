@@ -93,16 +93,58 @@ export async function consumeSseResponse(
   }
 }
 
+export function sealOpenThinkingInTrace(existing: ToolCallTrace[]): ToolCallTrace[] {
+  if (existing.length === 0) return existing;
+  const last = existing[existing.length - 1];
+  if (last.kind !== "thinking" || last.status !== "running") return existing;
+  const next = [...existing];
+  next[next.length - 1] = { ...last, status: "done" };
+  return next;
+}
+
+export function appendThinkingToTrace(existing: ToolCallTrace[], delta: string): ToolCallTrace[] {
+  if (!delta) return existing;
+  const last = existing[existing.length - 1];
+  if (last && last.kind === "thinking" && last.status === "running") {
+    const next = [...existing];
+    next[next.length - 1] = {
+      ...last,
+      text: `${last.text ?? ""}${delta}`,
+    };
+    return next;
+  }
+  if (!delta.trim()) return existing;
+  const thinkingCount = existing.filter((item) => item.kind === "thinking").length;
+  return [
+    ...existing,
+    {
+      id: `think-${thinkingCount + 1}`,
+      kind: "thinking",
+      name: "thinking",
+      status: "running",
+      text: delta.replace(/^\n+/, ""),
+    },
+  ];
+}
+
 export function upsertToolCallTrace(
   existing: ToolCallTrace[],
   trace: ToolCallTrace
 ): ToolCallTrace[] {
-  const next = [...existing];
-  const idx = next.findIndex((item) => item.id === trace.id);
+  const next = sealOpenThinkingInTrace(existing);
+  const idx = next.findIndex((item) => item.id === trace.id && item.kind !== "thinking");
   if (idx >= 0) {
-    next[idx] = trace;
-  } else {
-    next.push(trace);
+    const prev = next[idx];
+    const updated = [...next];
+    updated[idx] = {
+      ...prev,
+      ...trace,
+      kind: trace.kind ?? prev.kind ?? "tool",
+      input: trace.input ?? prev.input,
+      output: trace.output ?? prev.output,
+      outputTruncated: trace.outputTruncated ?? prev.outputTruncated,
+    };
+    return updated;
   }
-  return next;
+  return [...next, { ...trace, kind: trace.kind ?? "tool" }];
 }

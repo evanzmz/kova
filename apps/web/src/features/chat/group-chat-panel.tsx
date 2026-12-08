@@ -27,8 +27,7 @@ import { ChatConversation } from "@/components/chat/chat-conversation";
 import { ChatDatePill } from "@/components/chat/chat-date-pill";
 import { ChatMessage } from "@/components/chat/chat-message";
 import { ChatMessageText } from "@/components/chat/chat-message-text";
-import { ChatThinkingBlock } from "@/components/chat/chat-thinking-block";
-import { ChatToolTraceList } from "@/components/chat/chat-tool-trace";
+import { ChatExecutionTrace } from "@/components/chat/chat-execution-trace";
 import { ChatTypingIndicator } from "@/components/chat/chat-typing-indicator";
 import { useChatScroll } from "@/components/chat/hooks/use-chat-scroll";
 import { ProductBrandIcon } from "@/components/shared/brand-icons";
@@ -1048,9 +1047,13 @@ export function GroupChatPanel({
                               </div>
                             </button>
                           )}
-                          {message.thinking && <ChatThinkingBlock thinking={message.thinking} />}
-                          {message.toolCalls && message.toolCalls.length > 0 && (
-                            <ChatToolTraceList toolCalls={message.toolCalls} />
+                          {(message.thinking ||
+                            (message.toolCalls && message.toolCalls.length > 0)) && (
+                            <ChatExecutionTrace
+                              thinking={message.thinking}
+                              toolCalls={message.toolCalls}
+                              hasAnswer={Boolean(message.content)}
+                            />
                           )}
                           {message.content && (
                             <ChatMessageText text={message.content} mentions={memberHandles} />
@@ -1107,18 +1110,14 @@ export function GroupChatPanel({
                       }
                     >
                       <div className="space-y-2">
-                        <ChatThinkingBlock
+                        <ChatExecutionTrace
                           thinking={streaming.thinking}
+                          toolCalls={streaming.toolCalls}
                           isStreaming
                           hasAnswer={Boolean(streaming.content)}
                         />
-                        <ChatToolTraceList toolCalls={streaming.toolCalls} />
                         {streaming.content ? (
                           <ChatMessageText text={streaming.content} mentions={memberHandles} />
-                        ) : streaming.toolCalls.length > 0 ? (
-                          <p className="m-0 text-sm text-muted-foreground">
-                            正在执行工具并整理回复...
-                          </p>
                         ) : null}
                       </div>
                     </ChatMessage>

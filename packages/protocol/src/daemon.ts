@@ -13,6 +13,20 @@ export interface ToolCallTrace {
   name: string;
   status: "running" | "done" | "error";
   durationMs?: number;
+  /** Formatted tool input/arguments preview (redacted & bounded) */
+  input?: string;
+  /** Tool execution output/result preview (redacted & bounded) */
+  output?: string;
+  /** True when output preview was truncated to fit the transport budget */
+  outputTruncated?: boolean;
+  /**
+   * Optional timeline entry kind (defaults to `"tool"`).
+   * `"thinking"` / `"note"` allow storing interleaved reasoning & operations
+   * in exact chronological order alongside tool calls.
+   */
+  kind?: "tool" | "thinking" | "note";
+  /** Text content for `"thinking"` or `"note"` timeline steps */
+  text?: string;
 }
 
 export interface ProbedCli {

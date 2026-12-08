@@ -169,7 +169,7 @@ async function countMessagesForSurface(
     if (row.senderKind === "human") userMessages += 1;
     else assistantMessages += 1;
     if (Array.isArray(row.toolCalls)) {
-      toolCalls += row.toolCalls.length;
+      toolCalls += row.toolCalls.filter((t) => t.kind !== "thinking" && t.kind !== "note").length;
     }
   }
   return { userMessages, assistantMessages, toolCalls };

@@ -1,5 +1,8 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 
+export const TOOL_INPUT_PREVIEW_MAX_BYTES = 4096;
+export const TOOL_OUTPUT_PREVIEW_MAX_BYTES = 8192;
+
 export function killProcessTree(child: ChildProcessWithoutNullStreams): void {
   if (child.killed || child.exitCode !== null) return;
   try {
@@ -53,4 +56,93 @@ export function extractFilePath(obj: unknown): string | null {
   const rec = obj as Record<string, unknown>;
   const candidate = rec.path ?? rec.file_path ?? rec.filePath ?? rec.targetFile;
   return typeof candidate === "string" && candidate.trim() ? candidate.trim() : null;
+}
+
+/**
+ * Truncates a string to fit within `maxBytes` UTF-8 bytes without splitting
+ * multi-byte characters or surrogate pairs (mirrors Multica's `toolOutputPreview`).
+ */
+export function truncateUtf8Preview(
+  raw: string,
+  maxBytes: number
+): { text: string; truncated: boolean } {
+  if (!raw) return { text: "", truncated: false };
+  if (Buffer.byteLength(raw, "utf8") <= maxBytes) {
+    return { text: raw, truncated: false };
+  }
+  const buf = Buffer.from(raw, "utf8");
+  let end = maxBytes;
+  // Walk back past UTF-8 continuation bytes (10xxxxxx)
+  while (end > 0 && (buf[end] & 0xc0) === 0x80) {
+    end -= 1;
+  }
+  return {
+    text: buf.subarray(0, end).toString("utf8"),
+    truncated: true,
+  };
+}
+
+export function formatToolInputPreview(raw: unknown): string | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  let formatted = "";
+  if (typeof raw === "string") {
+    formatted = raw.trim();
+  } else if (typeof raw === "object") {
+    if (!Array.isArray(raw) && Object.keys(raw as Record<string, unknown>).length === 0) {
+      return undefined;
+    }
+    try {
+      formatted = JSON.stringify(raw, null, 2);
+    } catch {
+      formatted = String(raw);
+    }
+  } else {
+    formatted = String(raw);
+  }
+  if (!formatted) return undefined;
+  const { text, truncated } = truncateUtf8Preview(formatted, TOOL_INPUT_PREVIEW_MAX_BYTES);
+  return truncated ? `${text}\n…(输入已截断)` : text;
+}
+
+function extractReadableToolResult(raw: unknown): string {
+  if (raw === undefined || raw === null) return "";
+  if (typeof raw === "string") return raw;
+  if (Array.isArray(raw)) {
+    const text = extractTextFromContent(raw);
+    if (text.trim()) return text;
+    try {
+      return JSON.stringify(raw, null, 2);
+    } catch {
+      return String(raw);
+    }
+  }
+  if (typeof raw === "object") {
+    const rec = raw as Record<string, unknown>;
+    // Pi / MCP tool result shape: { content: [{ type: "text", text: "..." }], details?: ... }
+    if (Array.isArray(rec.content)) {
+      const text = extractTextFromContent(rec.content);
+      if (text.trim()) return text;
+    }
+    if (typeof rec.output === "string" && rec.output.trim()) return rec.output;
+    if (typeof rec.text === "string" && rec.text.trim()) return rec.text;
+    try {
+      return JSON.stringify(raw, null, 2);
+    } catch {
+      return String(raw);
+    }
+  }
+  return String(raw);
+}
+
+export function formatToolOutputPreview(raw: unknown): {
+  output?: string;
+  outputTruncated?: boolean;
+} {
+  const readable = extractReadableToolResult(raw).trim();
+  if (!readable) return {};
+  const { text, truncated } = truncateUtf8Preview(readable, TOOL_OUTPUT_PREVIEW_MAX_BYTES);
+  return {
+    output: text,
+    ...(truncated ? { outputTruncated: true } : {}),
+  };
 }
