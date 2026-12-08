@@ -1,18 +1,21 @@
 "use client";
 
 import {
+  ArrowUpDownIcon,
   CheckIcon,
   CopyIcon,
   LinkIcon,
   Loader2Icon,
+  LogOutIcon,
   PlusIcon,
   RefreshCwIcon,
   ShieldCheckIcon,
   Trash2Icon,
+  UserMinusIcon,
   UsersIcon,
 } from "lucide-react";
 import { type ReactElement, useCallback, useEffect, useState } from "react";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { UserAvatar } from "@/components/shared/user-avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -24,11 +27,13 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { cn } from "@/lib/utils";
-import type {
-  AuthUser,
-  WorkspaceInviteItem,
-  WorkspaceMemberItem,
-  WorkspaceRole,
+import { useWorkbenchStore } from "@/stores/workbench";
+import {
+  hasWorkspacePermission,
+  type AuthUser,
+  type WorkspaceInviteItem,
+  type WorkspaceMemberItem,
+  type WorkspaceRole,
 } from "@kova/protocol";
 
 interface MembersSectionProps {
@@ -89,8 +94,12 @@ export function MembersSection({
   const [maxUsesInput, setMaxUsesInput] = useState<string>("");
   const [creating, setCreating] = useState(false);
   const [revokingId, setRevokingId] = useState<string | null>(null);
+  const [busyMemberId, setBusyMemberId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+
+  const updateWorkspaceMemberRole = useWorkbenchStore((s) => s.updateWorkspaceMemberRole);
+  const removeWorkspaceMember = useWorkbenchStore((s) => s.removeWorkspaceMember);
 
   const loadMembers = useCallback(async (wsId: string): Promise<void> => {
     try {
@@ -174,7 +183,46 @@ export function MembersSection({
   }, [workspaceId]);
 
   const loading = data.loadedForWorkspaceId !== workspaceId;
-  const canManageInvites = data.currentRole === "owner" || data.currentRole === "admin";
+  const canManageInvites = hasWorkspacePermission(data.currentRole, "member:invite_member");
+  const canInviteAdmin = hasWorkspacePermission(data.currentRole, "member:invite_admin");
+  const availableInviteRoleItems = canInviteAdmin
+    ? INVITE_ROLE_ITEMS
+    : INVITE_ROLE_ITEMS.filter((item) => item.value === "member");
+  const effectiveInviteRole: "member" | "admin" =
+    canInviteAdmin && inviteRole === "admin" ? "admin" : "member";
+
+  const handleToggleMemberRole = async (member: WorkspaceMemberItem): Promise<void> => {
+    if (busyMemberId || member.role === "owner") return;
+    const nextRole = member.role === "admin" ? "member" : "admin";
+    setBusyMemberId(member.userId);
+    setActionError(null);
+    try {
+      const res = await updateWorkspaceMemberRole(workspaceId, member.userId, nextRole);
+      if (!res.ok) {
+        setActionError(res.error ?? "变更成员角色失败");
+      } else {
+        await loadMembers(workspaceId);
+      }
+    } finally {
+      setBusyMemberId(null);
+    }
+  };
+
+  const handleRemoveOrLeaveMember = async (member: WorkspaceMemberItem): Promise<void> => {
+    if (busyMemberId || member.role === "owner") return;
+    setBusyMemberId(member.userId);
+    setActionError(null);
+    try {
+      const res = await removeWorkspaceMember(workspaceId, member.userId);
+      if (!res.ok) {
+        setActionError(res.error ?? "操作失败");
+      } else if (member.userId !== currentUser?.id) {
+        await loadMembers(workspaceId);
+      }
+    } finally {
+      setBusyMemberId(null);
+    }
+  };
 
   const buildInviteUrl = (code: string): string => {
     if (typeof window === "undefined") return `/invite/${code}`;
@@ -337,11 +385,15 @@ export function MembersSection({
                     className="flex items-center justify-between gap-3 px-4 py-3"
                   >
                     <div className="flex min-w-0 items-center gap-3">
-                      <Avatar className="size-8 shrink-0">
-                        <AvatarFallback className="bg-muted text-xs font-semibold text-foreground">
-                          {member.avatarText}
-                        </AvatarFallback>
-                      </Avatar>
+                      <UserAvatar
+                        name={member.name}
+                        avatar={member.avatar}
+                        avatarText={member.avatarText}
+                        avatarTone={member.avatarTone}
+                        decorative
+                        className="size-8 shrink-0"
+                        fallbackClassName="text-xs"
+                      />
                       <div className="min-w-0">
                         <div className="flex items-center gap-1.5">
                           <span className="truncate text-sm font-medium text-foreground">
@@ -356,11 +408,13 @@ export function MembersSection({
                             </Badge>
                           )}
                         </div>
-                        <p className="truncate text-xs text-muted-foreground">{member.email}</p>
+                        <p className="truncate text-xs text-muted-foreground">
+                          {member.email || `@${member.handle}`}
+                        </p>
                       </div>
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-2.5">
+                    <div className="flex shrink-0 items-center gap-2">
                       <span className="hidden text-[11px] text-muted-foreground sm:inline">
                         加入于 {formatShortDate(member.joinedAt)}
                       </span>
@@ -376,6 +430,67 @@ export function MembersSection({
                       >
                         {ROLE_LABELS[member.role]}
                       </Badge>
+                      {!isMe &&
+                        member.role === "member" &&
+                        hasWorkspacePermission(data.currentRole, "member:promote_admin") && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            disabled={busyMemberId === member.userId}
+                            onClick={() => void handleToggleMemberRole(member)}
+                            className="gap-1"
+                          >
+                            <ArrowUpDownIcon aria-hidden="true" className="size-3" />
+                            <span>设为管理员</span>
+                          </Button>
+                        )}
+                      {!isMe &&
+                        member.role === "admin" &&
+                        hasWorkspacePermission(data.currentRole, "member:demote_admin") && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            disabled={busyMemberId === member.userId}
+                            onClick={() => void handleToggleMemberRole(member)}
+                            className="gap-1"
+                          >
+                            <ArrowUpDownIcon aria-hidden="true" className="size-3" />
+                            <span>降为成员</span>
+                          </Button>
+                        )}
+                      {!isMe &&
+                        member.role !== "owner" &&
+                        hasWorkspacePermission(
+                          data.currentRole,
+                          member.role === "admin" ? "member:remove_admin" : "member:remove_member"
+                        ) && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="xs"
+                            disabled={busyMemberId === member.userId}
+                            onClick={() => void handleRemoveOrLeaveMember(member)}
+                            className="gap-1 text-muted-foreground hover:text-destructive"
+                          >
+                            <UserMinusIcon aria-hidden="true" className="size-3" />
+                            <span>移除</span>
+                          </Button>
+                        )}
+                      {isMe && member.role !== "owner" && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="xs"
+                          disabled={busyMemberId === member.userId}
+                          onClick={() => void handleRemoveOrLeaveMember(member)}
+                          className="gap-1 text-muted-foreground hover:text-destructive"
+                        >
+                          <LogOutIcon aria-hidden="true" className="size-3" />
+                          <span>退出工作区</span>
+                        </Button>
+                      )}
                     </div>
                   </div>
                 );
@@ -404,17 +519,20 @@ export function MembersSection({
               <div className="w-36 space-y-1">
                 <label className="text-[11px] font-medium text-muted-foreground">受邀角色</label>
                 <Select
-                  items={INVITE_ROLE_ITEMS}
-                  value={inviteRole}
+                  items={availableInviteRoleItems}
+                  value={effectiveInviteRole}
+                  disabled={!canInviteAdmin}
                   onValueChange={(val) => {
-                    if (val === "member" || val === "admin") setInviteRole(val);
+                    if (val === "member" || (val === "admin" && canInviteAdmin)) {
+                      setInviteRole(val);
+                    }
                   }}
                 >
                   <SelectTrigger size="sm">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectPopup>
-                    {INVITE_ROLE_ITEMS.map((item) => (
+                    {availableInviteRoleItems.map((item) => (
                       <SelectItem key={item.value} value={item.value}>
                         {item.label}
                       </SelectItem>

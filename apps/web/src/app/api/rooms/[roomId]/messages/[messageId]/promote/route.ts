@@ -1,31 +1,21 @@
 import { NextResponse } from "next/server";
-import {
-  authErrorResponse,
-  requireAuthUser,
-  requireRoomMember,
-  requireWorkspaceMember,
-} from "@/server/domains/auth/session";
-import { getRoomRecord } from "@/server/domains/rooms/repo";
+import { requireAuthContext, requireRoomAccess } from "@/server/domains/auth/guard";
+import { authErrorResponse } from "@/server/domains/auth/session";
 import { promoteRoomMessageToThread } from "@/server/domains/rooms/threads-service";
 
 export async function POST(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ roomId: string; messageId: string }> }
 ): Promise<NextResponse> {
   try {
-    const user = await requireAuthUser();
+    const ctx = await requireAuthContext(request);
     const { roomId, messageId } = await context.params;
-    const room = await getRoomRecord(roomId);
-    if (!room) {
-      return NextResponse.json({ error: "群聊不存在" }, { status: 404 });
-    }
-    await requireWorkspaceMember(user.id, room.workspaceId);
-    requireRoomMember(room, user.id);
+    const { room } = await requireRoomAccess(ctx, roomId);
 
     const thread = await promoteRoomMessageToThread({
       roomId: room.id,
       messageId,
-      user,
+      user: ctx.user,
     });
     return NextResponse.json({ thread });
   } catch (error) {

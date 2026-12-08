@@ -16,6 +16,7 @@ export interface KovaToolInputSchema {
 export interface KovaToolContext {
   serverUrl?: string;
   runtimeToken?: string;
+  runToken?: string;
   workspaceId?: string;
   scopeType?: string;
   scopeId?: string;

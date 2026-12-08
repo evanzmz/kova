@@ -68,7 +68,9 @@ interface TaskTableViewProps {
   sessionCountByTaskId: Record<string, number>;
   onOpenTask: (task: TaskItem) => void;
   onStartTaskSession: (task: TaskItem) => void;
+  canEditTask?: (task: TaskItem) => boolean;
   onUpdateTask: (taskId: string, patch: { status?: TaskStatus; priority?: TaskPriority }) => void;
+  canDeleteTask?: (task: TaskItem) => boolean;
   onDeleteTask: (taskId: string) => void;
   onReorderTasks: (
     sourceTaskId: string,
@@ -83,7 +85,9 @@ export function TaskTableView({
   sessionCountByTaskId,
   onOpenTask,
   onStartTaskSession,
+  canEditTask,
   onUpdateTask,
+  canDeleteTask,
   onDeleteTask,
   onReorderTasks,
 }: TaskTableViewProps): ReactElement {
@@ -93,11 +97,15 @@ export function TaskTableView({
     position: "before" | "after";
   } | null>(null);
 
-  const handleRowDragStart = (event: DragEvent<HTMLTableRowElement>, taskId: string): void => {
-    event.dataTransfer.setData(TABLE_ROW_DRAG_MIME, taskId);
-    event.dataTransfer.setData("text/plain", taskId);
+  const handleRowDragStart = (event: DragEvent<HTMLTableRowElement>, task: TaskItem): void => {
+    if (canEditTask && !canEditTask(task)) {
+      event.preventDefault();
+      return;
+    }
+    event.dataTransfer.setData(TABLE_ROW_DRAG_MIME, task.id);
+    event.dataTransfer.setData("text/plain", task.id);
     event.dataTransfer.effectAllowed = "move";
-    setDraggingRowId(taskId);
+    setDraggingRowId(task.id);
   };
 
   const handleRowDragOver = (event: DragEvent<HTMLTableRowElement>, targetTaskId: string): void => {
@@ -166,6 +174,7 @@ export function TaskTableView({
                 const sessionsCount = sessionCountByTaskId[task.id] ?? 0;
                 const assetsCount = task.assets?.length ?? 0;
                 const isDragging = draggingRowId === task.id;
+                const editable = canEditTask ? canEditTask(task) : true;
                 const showDropBefore =
                   rowDropIndicator?.taskId === task.id && rowDropIndicator.position === "before";
                 const showDropAfter =
@@ -174,8 +183,8 @@ export function TaskTableView({
                 return (
                   <TableRow
                     key={task.id}
-                    draggable
-                    onDragStart={(event) => handleRowDragStart(event, task.id)}
+                    draggable={editable}
+                    onDragStart={(event) => handleRowDragStart(event, task)}
                     onDragOver={(event) => handleRowDragOver(event, task.id)}
                     onDragLeave={(event) => {
                       if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
@@ -193,11 +202,15 @@ export function TaskTableView({
                     )}
                   >
                     <TableCell
-                      className="w-[34px] cursor-grab px-2 text-muted-foreground/50 group-hover:text-muted-foreground active:cursor-grabbing"
-                      title="拖拽调整任务上下顺序"
+                      className={cn(
+                        "w-[34px] px-2 text-muted-foreground/50",
+                        editable &&
+                          "cursor-grab group-hover:text-muted-foreground active:cursor-grabbing"
+                      )}
+                      title={editable ? "拖拽调整任务上下顺序" : "仅创建人、负责人或管理员可调整"}
                       onClick={(e) => e.stopPropagation()}
                     >
-                      <GripVerticalIcon aria-hidden="true" className="size-3.5" />
+                      {editable && <GripVerticalIcon aria-hidden="true" className="size-3.5" />}
                     </TableCell>
                     <TableCell className="font-mono text-xs text-muted-foreground">
                       {task.code}
@@ -253,106 +266,132 @@ export function TaskTableView({
                       )}
                     </TableCell>
                     <TableCell onClick={(e) => e.stopPropagation()}>
-                      <Menu>
-                        <MenuTrigger
-                          render={
-                            <button
-                              type="button"
-                              aria-label={`状态：${TASK_STATUS_LABEL[task.status]}`}
-                              title="点击切换状态"
-                              onClick={(e) => e.stopPropagation()}
-                              className={cn(
-                                "group/pill inline-flex h-6.5 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
-                                STATUS_PILL_STYLE[task.status]
-                              )}
+                      {editable ? (
+                        <Menu>
+                          <MenuTrigger
+                            render={
+                              <button
+                                type="button"
+                                aria-label={`状态：${TASK_STATUS_LABEL[task.status]}`}
+                                title="点击切换状态"
+                                onClick={(e) => e.stopPropagation()}
+                                className={cn(
+                                  "group/pill inline-flex h-6.5 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                                  STATUS_PILL_STYLE[task.status]
+                                )}
+                              />
+                            }
+                          >
+                            <TaskStatusIcon status={task.status} className="size-3.5" />
+                            <span>{TASK_STATUS_LABEL[task.status]}</span>
+                            <ChevronDownIcon
+                              aria-hidden="true"
+                              className="size-3 opacity-45 transition-opacity group-hover/pill:opacity-85"
                             />
-                          }
+                          </MenuTrigger>
+                          <MenuPopup
+                            align="start"
+                            className="w-36"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            {TASK_COLUMNS.map((col) => (
+                              <MenuItem
+                                key={col.status}
+                                closeOnClick
+                                onClick={() => {
+                                  if (col.status !== task.status) {
+                                    onUpdateTask(task.id, { status: col.status });
+                                  }
+                                }}
+                              >
+                                <TaskStatusIcon status={col.status} className="size-3.5" />
+                                <span className="flex-1">{col.label}</span>
+                                {task.status === col.status && (
+                                  <CheckIcon
+                                    aria-hidden="true"
+                                    className="size-3.5 text-foreground"
+                                  />
+                                )}
+                              </MenuItem>
+                            ))}
+                          </MenuPopup>
+                        </Menu>
+                      ) : (
+                        <span
+                          title="仅创建人、负责人或管理员可修改状态"
+                          className={cn(
+                            "inline-flex h-6.5 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium opacity-85",
+                            STATUS_PILL_STYLE[task.status]
+                          )}
                         >
                           <TaskStatusIcon status={task.status} className="size-3.5" />
                           <span>{TASK_STATUS_LABEL[task.status]}</span>
-                          <ChevronDownIcon
-                            aria-hidden="true"
-                            className="size-3 opacity-45 transition-opacity group-hover/pill:opacity-85"
-                          />
-                        </MenuTrigger>
-                        <MenuPopup
-                          align="start"
-                          className="w-36"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          {TASK_COLUMNS.map((col) => (
-                            <MenuItem
-                              key={col.status}
-                              closeOnClick
-                              onClick={() => {
-                                if (col.status !== task.status) {
-                                  onUpdateTask(task.id, { status: col.status });
-                                }
-                              }}
-                            >
-                              <TaskStatusIcon status={col.status} className="size-3.5" />
-                              <span className="flex-1">{col.label}</span>
-                              {task.status === col.status && (
-                                <CheckIcon
-                                  aria-hidden="true"
-                                  className="size-3.5 text-foreground"
-                                />
-                              )}
-                            </MenuItem>
-                          ))}
-                        </MenuPopup>
-                      </Menu>
+                        </span>
+                      )}
                     </TableCell>
                     <TableCell onClick={(e) => e.stopPropagation()}>
-                      <Menu>
-                        <MenuTrigger
-                          render={
-                            <button
-                              type="button"
-                              aria-label={`优先级：${TASK_PRIORITY_LABEL[priority]}`}
-                              title="点击切换优先级"
-                              onClick={(e) => e.stopPropagation()}
-                              className={cn(
-                                "group/pill inline-flex h-6.5 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
-                                PRIORITY_PILL_STYLE[priority]
-                              )}
+                      {editable ? (
+                        <Menu>
+                          <MenuTrigger
+                            render={
+                              <button
+                                type="button"
+                                aria-label={`优先级：${TASK_PRIORITY_LABEL[priority]}`}
+                                title="点击切换优先级"
+                                onClick={(e) => e.stopPropagation()}
+                                className={cn(
+                                  "group/pill inline-flex h-6.5 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
+                                  PRIORITY_PILL_STYLE[priority]
+                                )}
+                              />
+                            }
+                          >
+                            <TaskPriorityIcon priority={priority} className="size-3.5" />
+                            <span>{TASK_PRIORITY_LABEL[priority]}</span>
+                            <ChevronDownIcon
+                              aria-hidden="true"
+                              className="size-3 opacity-45 transition-opacity group-hover/pill:opacity-85"
                             />
-                          }
+                          </MenuTrigger>
+                          <MenuPopup
+                            align="start"
+                            className="w-32"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            {TASK_PRIORITIES.map((item) => (
+                              <MenuItem
+                                key={item.value}
+                                closeOnClick
+                                onClick={() => {
+                                  if (item.value !== priority) {
+                                    onUpdateTask(task.id, { priority: item.value });
+                                  }
+                                }}
+                              >
+                                <TaskPriorityIcon priority={item.value} className="size-3.5" />
+                                <span className="flex-1">{item.label}</span>
+                                {priority === item.value && (
+                                  <CheckIcon
+                                    aria-hidden="true"
+                                    className="size-3.5 text-foreground"
+                                  />
+                                )}
+                              </MenuItem>
+                            ))}
+                          </MenuPopup>
+                        </Menu>
+                      ) : (
+                        <span
+                          title="仅创建人、负责人或管理员可修改优先级"
+                          className={cn(
+                            "inline-flex h-6.5 items-center gap-1.5 rounded-full border px-2.5 text-xs font-medium opacity-85",
+                            PRIORITY_PILL_STYLE[priority]
+                          )}
                         >
                           <TaskPriorityIcon priority={priority} className="size-3.5" />
                           <span>{TASK_PRIORITY_LABEL[priority]}</span>
-                          <ChevronDownIcon
-                            aria-hidden="true"
-                            className="size-3 opacity-45 transition-opacity group-hover/pill:opacity-85"
-                          />
-                        </MenuTrigger>
-                        <MenuPopup
-                          align="start"
-                          className="w-32"
-                          onClick={(e) => e.stopPropagation()}
-                        >
-                          {TASK_PRIORITIES.map((item) => (
-                            <MenuItem
-                              key={item.value}
-                              closeOnClick
-                              onClick={() => {
-                                if (item.value !== priority) {
-                                  onUpdateTask(task.id, { priority: item.value });
-                                }
-                              }}
-                            >
-                              <TaskPriorityIcon priority={item.value} className="size-3.5" />
-                              <span className="flex-1">{item.label}</span>
-                              {priority === item.value && (
-                                <CheckIcon
-                                  aria-hidden="true"
-                                  className="size-3.5 text-foreground"
-                                />
-                              )}
-                            </MenuItem>
-                          ))}
-                        </MenuPopup>
-                      </Menu>
+                        </span>
+                      )}
                     </TableCell>
                     <TableCell>
                       <div className="flex items-center gap-1.5">
@@ -395,32 +434,34 @@ export function TaskTableView({
                             <span>执行</span>
                           </button>
                         )}
-                        <Menu>
-                          <MenuTrigger
-                            render={
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon-xs"
-                                aria-label="更多操作"
-                                draggable={false}
-                                className="size-6 text-muted-foreground"
-                              />
-                            }
-                          >
-                            <EllipsisIcon aria-hidden="true" className="size-3.5" />
-                          </MenuTrigger>
-                          <MenuPopup align="end" className="w-32">
-                            <MenuItem
-                              closeOnClick
-                              variant="destructive"
-                              onClick={() => onDeleteTask(task.id)}
+                        {(canDeleteTask ? canDeleteTask(task) : true) && (
+                          <Menu>
+                            <MenuTrigger
+                              render={
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon-xs"
+                                  aria-label="更多操作"
+                                  draggable={false}
+                                  className="size-6 text-muted-foreground"
+                                />
+                              }
                             >
-                              <Trash2Icon aria-hidden="true" className="size-3.5" />
-                              删除任务
-                            </MenuItem>
-                          </MenuPopup>
-                        </Menu>
+                              <EllipsisIcon aria-hidden="true" className="size-3.5" />
+                            </MenuTrigger>
+                            <MenuPopup align="end" className="w-32">
+                              <MenuItem
+                                closeOnClick
+                                variant="destructive"
+                                onClick={() => onDeleteTask(task.id)}
+                              >
+                                <Trash2Icon aria-hidden="true" className="size-3.5" />
+                                删除任务
+                              </MenuItem>
+                            </MenuPopup>
+                          </Menu>
+                        )}
                       </div>
                     </TableCell>
                   </TableRow>

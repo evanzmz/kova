@@ -1,10 +1,5 @@
-import { getRoomRecord } from "@/server/domains/rooms/repo";
-import {
-  authErrorResponse,
-  requireAuthUser,
-  requireRoomMember,
-  requireWorkspaceMember,
-} from "@/server/domains/auth/session";
+import { requireAuthContext, requireRoomAccess } from "@/server/domains/auth/guard";
+import { authErrorResponse } from "@/server/domains/auth/session";
 import { createRoomMessageStreamResponse } from "@/server/domains/rooms/service";
 import type { ThinkingLevel } from "@kova/protocol";
 
@@ -25,14 +20,9 @@ export async function POST(
   context: { params: Promise<{ roomId: string }> }
 ): Promise<Response> {
   try {
-    const user = await requireAuthUser();
+    const ctx = await requireAuthContext(request);
     const { roomId } = await context.params;
-    const room = await getRoomRecord(roomId);
-    if (!room) {
-      return Response.json({ error: "群聊不存在" }, { status: 404 });
-    }
-    await requireWorkspaceMember(user.id, room.workspaceId);
-    requireRoomMember(room, user.id);
+    await requireRoomAccess(ctx, roomId);
 
     let body: SendMessageBody;
     try {
@@ -41,10 +31,10 @@ export async function POST(
       return Response.json({ error: "请求体格式无效" }, { status: 400 });
     }
 
-    return createRoomMessageStreamResponse({
+    return await createRoomMessageStreamResponse({
       roomId,
-      user,
-      userId: user.id,
+      user: ctx.user,
+      userId: ctx.user.id,
       content: body.content ?? "",
       mentions: body.mentions,
       attachmentFileIds: body.attachmentFileIds,

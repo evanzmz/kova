@@ -19,6 +19,7 @@ import {
 } from "lucide-react";
 import { type FormEvent, type KeyboardEvent, type ReactElement, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { MarkdownContent } from "@/components/shared/markdown-content";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -30,6 +31,7 @@ import {
 import { Separator } from "@/components/ui/separator";
 import { Textarea } from "@/components/ui/textarea";
 import { formatRelativeUpdate } from "@/lib/time-utils";
+import { canDeleteTask, canDeleteTaskAsset, canEditTask } from "@kova/protocol";
 import { useWorkbenchStore } from "@/stores/workbench-store";
 import {
   TASK_COLUMNS,
@@ -65,6 +67,11 @@ export function TaskDetailTab({
   roomName,
   canSendToChat = true,
 }: TaskDetailTabProps): ReactElement {
+  const currentUser = useWorkbenchStore((s) => s.currentUser);
+  const rolesByWorkspace = useWorkbenchStore((s) => s.store?.rolesByWorkspace);
+  const currentRole = rolesByWorkspace?.[task.workspaceId] ?? "member";
+  const canEditCurrentTask = canEditTask(currentRole, task, currentUser);
+  const canDeleteCurrentTask = canDeleteTask(currentRole, task, currentUser?.id);
   const piInfo = useWorkbenchStore((s) => s.piInfo);
   const allTaskSessions = useWorkbenchStore((s) => s.store?.taskSessions);
   const streamingByTaskSession = useWorkbenchStore((s) => s.streamingByTaskSession);
@@ -100,11 +107,15 @@ export function TaskDetailTab({
   const assets = task.assets ?? [];
 
   const taskSessions = useMemo(() => {
-    const list = (allTaskSessions ?? []).filter((session) => session.taskId === task.id);
+    const list = (allTaskSessions ?? []).filter(
+      (session) =>
+        session.taskId === task.id &&
+        (!currentUser || !session.createdByUserId || session.createdByUserId === currentUser.id)
+    );
     return [...list].sort(
       (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
     );
-  }, [allTaskSessions, task.id]);
+  }, [allTaskSessions, task.id, currentUser]);
 
   const sessionTitleById = useMemo(() => {
     const map: Record<string, string> = {};
@@ -114,13 +125,24 @@ export function TaskDetailTab({
     return map;
   }, [taskSessions]);
 
+  const canDeleteAsset = (asset: TaskAsset): boolean =>
+    canDeleteTaskAsset(
+      currentRole,
+      {
+        taskCreatedByUserId: task.createdByUserId,
+        assetSessionOwnerUserId:
+          asset.sessionId && asset.sessionId in sessionTitleById ? currentUser?.id : null,
+      },
+      currentUser?.id
+    );
+
   const isContentDirty =
     title.trim() !== task.title ||
     description.trim() !== (task.description ?? "") ||
     assignee.trim() !== task.assigneeName;
 
   const handleSaveContent = async (): Promise<void> => {
-    if (!title.trim() || saving) return;
+    if (!canEditCurrentTask || !title.trim() || saving) return;
     setSaving(true);
     try {
       await updateTask(task.id, {
@@ -258,17 +280,19 @@ export function TaskDetailTab({
             <span className="hidden sm:inline">发送到群聊讨论</span>
           </Button>
 
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            aria-label="删除任务"
-            title="删除任务"
-            className="size-7 text-muted-foreground hover:text-destructive"
-            onClick={() => void deleteTask(task.id)}
-          >
-            <Trash2Icon aria-hidden="true" className="size-3.5" />
-          </Button>
+          {canDeleteCurrentTask && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label="删除任务"
+              title="删除任务"
+              className="size-7 text-muted-foreground hover:text-destructive"
+              onClick={() => void deleteTask(task.id)}
+            >
+              <Trash2Icon aria-hidden="true" className="size-3.5" />
+            </Button>
+          )}
         </div>
       </div>
 
@@ -282,14 +306,15 @@ export function TaskDetailTab({
                 <input
                   type="text"
                   value={title}
+                  readOnly={!canEditCurrentTask}
                   onChange={(e) => setTitle(e.target.value)}
                   onBlur={() => {
-                    if (title.trim() && title.trim() !== task.title) {
+                    if (canEditCurrentTask && title.trim() && title.trim() !== task.title) {
                       void handleSaveContent();
                     }
                   }}
                   aria-label="任务标题"
-                  className="w-full border-0 bg-transparent text-2xl font-semibold tracking-tight text-foreground outline-none placeholder:text-muted-foreground/60"
+                  className="w-full border-0 bg-transparent text-2xl font-semibold tracking-tight text-foreground outline-none placeholder:text-muted-foreground/60 read-only:cursor-default"
                   placeholder="输入任务标题..."
                 />
                 <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-muted-foreground">
@@ -298,6 +323,11 @@ export function TaskDetailTab({
                     创建于 {new Date(task.createdAt).toLocaleString("zh-CN")}
                   </span>
                   <span>{formatRelativeUpdate(task.updatedAt)}</span>
+                  {!canEditCurrentTask && (
+                    <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
+                      只读 · 仅创建人/负责人/管理员可编辑
+                    </span>
+                  )}
                 </div>
               </div>
 
@@ -310,8 +340,9 @@ export function TaskDetailTab({
                     <Select
                       items={STATUS_ITEMS}
                       value={task.status}
+                      disabled={!canEditCurrentTask}
                       onValueChange={(value) => {
-                        if (value && value !== task.status) {
+                        if (canEditCurrentTask && value && value !== task.status) {
                           void updateTask(task.id, { status: value as TaskStatus });
                         }
                       }}
@@ -345,8 +376,9 @@ export function TaskDetailTab({
                     <Select
                       items={PRIORITY_ITEMS}
                       value={priority}
+                      disabled={!canEditCurrentTask}
                       onValueChange={(value) => {
-                        if (value && value !== priority) {
+                        if (canEditCurrentTask && value && value !== priority) {
                           void updateTask(task.id, { priority: value as TaskPriority });
                         }
                       }}
@@ -382,9 +414,14 @@ export function TaskDetailTab({
                     <Input
                       size="sm"
                       value={assignee}
+                      disabled={!canEditCurrentTask}
                       onChange={(e) => setAssignee(e.target.value)}
                       onBlur={() => {
-                        if (assignee.trim() && assignee.trim() !== task.assigneeName) {
+                        if (
+                          canEditCurrentTask &&
+                          assignee.trim() &&
+                          assignee.trim() !== task.assigneeName
+                        ) {
                           void handleSaveContent();
                         }
                       }}
@@ -407,12 +444,17 @@ export function TaskDetailTab({
                       <input
                         type="date"
                         aria-label="截止时间"
+                        disabled={!canEditCurrentTask}
                         value={task.dueDate ?? ""}
-                        onChange={(e) => void updateTask(task.id, { dueDate: e.target.value })}
-                        className="h-7 w-full rounded-lg border border-input bg-background pr-2 pl-7 text-xs text-foreground transition-shadow outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25"
+                        onChange={(e) => {
+                          if (canEditCurrentTask) {
+                            void updateTask(task.id, { dueDate: e.target.value });
+                          }
+                        }}
+                        className="h-7 w-full rounded-lg border border-input bg-background pr-2 pl-7 text-xs text-foreground transition-shadow outline-none focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25 disabled:cursor-not-allowed disabled:opacity-60"
                       />
                     </div>
-                    {task.dueDate && (
+                    {canEditCurrentTask && task.dueDate && (
                       <Button
                         type="button"
                         variant="ghost"
@@ -444,7 +486,7 @@ export function TaskDetailTab({
                         已保存
                       </span>
                     )}
-                    {isContentDirty && (
+                    {canEditCurrentTask && isContentDirty && (
                       <Button
                         type="button"
                         size="xs"
@@ -459,10 +501,11 @@ export function TaskDetailTab({
                 <Textarea
                   id={`task-desc-${task.id}`}
                   value={description}
+                  readOnly={!canEditCurrentTask}
                   onChange={(e) => setDescription(e.target.value)}
                   placeholder="记录任务目标、验收标准、技术上下文或需要让 AI 协助处理的事项..."
                   rows={5}
-                  className="resize-y bg-card text-sm leading-relaxed"
+                  className="resize-y bg-card text-sm leading-relaxed read-only:cursor-default read-only:opacity-85"
                 />
               </div>
 
@@ -546,9 +589,11 @@ export function TaskDetailTab({
                             {new Date(comment.createdAt).toLocaleString("zh-CN")}
                           </span>
                         </div>
-                        <p className="text-sm leading-relaxed whitespace-pre-wrap text-foreground/90">
-                          {comment.content}
-                        </p>
+                        <MarkdownContent
+                          content={comment.content}
+                          variant="compact"
+                          className="text-foreground/90"
+                        />
                       </div>
                     ))}
                   </div>
@@ -595,6 +640,7 @@ export function TaskDetailTab({
           creatingSession={executingTask}
           onOpenAddAsset={() => setAddAssetOpen(true)}
           onPreviewAsset={setPreviewAsset}
+          canDeleteAsset={canDeleteAsset}
           onDeleteAsset={(assetId) => void deleteTaskAsset(task.id, assetId)}
         />
       </div>

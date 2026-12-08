@@ -1,4 +1,4 @@
-import { asc, desc, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, or } from "drizzle-orm";
 import { db } from "@/db";
 import {
   roomMessages,
@@ -15,13 +15,17 @@ import {
 import { listAllAgentChatMessagesByTarget, listCustomAgents } from "@/server/domains/agents/repo";
 import { isUserRoomMember } from "@/server/domains/auth/session";
 import { mapWorkspaceFileRow } from "@/server/domains/files/repo";
-import { listModelProviders } from "@/server/domains/providers/repo";
+import { listModelProvidersForViewer } from "@/server/domains/providers/repo";
 import { listWorkspaceDecisionConfigs } from "@/server/domains/providers/decision-repo";
 import { getWorkspacePiRuntimeInfo } from "@/server/domains/providers/service";
+import { isWorkspaceAdminRole, type WorkspaceRole } from "@kova/protocol";
 import { listRoomReadStatesForUser } from "@/server/domains/rooms/repo";
 import {
   listRoomTeamTasksGroupedByThreads,
+  listRoomThreadMessagesGroupedByThreads,
   listRoomThreadsGroupedByRooms,
+  sanitizeRoomTeamTaskForViewer,
+  sanitizeRoomThreadForViewer,
 } from "@/server/domains/rooms/threads-repo";
 import { listAllRuntimeMachinesAndTokens } from "@/server/domains/runtimes";
 import { listAllSecretaryMessagesByWorkspace } from "@/server/domains/secretary/repo";
@@ -91,19 +95,22 @@ function emptyStore(): LocalStoreData {
     agentChatMessagesByTarget: {},
     files: [],
     membersByWorkspace: {},
+    rolesByWorkspace: {},
   };
 }
 
 /**
- * Loads the complete workbench state scoped strictly to the authorized `workspaceIds`
- * and authenticated `userId` (isolated private secretary + per-user Cloud Harness sandbox).
+ * Loads the complete workbench state scoped strictly to the authorized `workspaceIds`,
+ * RBAC `rolesByWorkspace`, and authenticated `userId`.
  */
 export async function readWorkbenchStore(options?: {
   userId?: string;
   workspaceIds?: string[];
+  rolesByWorkspace?: Record<string, WorkspaceRole>;
 }): Promise<LocalStoreData> {
   const userId = options?.userId?.trim() || DEFAULT_LOCAL_USER_ID;
   const wsFilter = options?.workspaceIds;
+  const rolesByWorkspace = options?.rolesByWorkspace ?? {};
 
   if (wsFilter && wsFilter.length === 0) {
     return emptyStore();
@@ -136,7 +143,14 @@ export async function readWorkbenchStore(options?: {
     db
       .select()
       .from(taskSessions)
-      .where(inArray(taskSessions.workspaceId, authorizedWsIds))
+      .where(
+        userId
+          ? and(
+              inArray(taskSessions.workspaceId, authorizedWsIds),
+              or(eq(taskSessions.createdByUserId, userId), isNull(taskSessions.createdByUserId))
+            )
+          : inArray(taskSessions.workspaceId, authorizedWsIds)
+      )
       .orderBy(desc(taskSessions.updatedAt)),
     db
       .select()
@@ -147,12 +161,37 @@ export async function readWorkbenchStore(options?: {
     listWorkspaceMembersGrouped(authorizedWsIds),
   ]);
 
+  const allRoomIdSet = new Set(roomRows.map((r) => r.id));
   const visibleRoomRows = roomRows.filter((r) => isUserRoomMember(r, userId));
   const roomIds = visibleRoomRows.map((r) => r.id);
   const visibleRoomIdSet = new Set(roomIds);
-  const visibleFileRows = fileRows.filter((f) => !f.roomId || visibleRoomIdSet.has(f.roomId));
-  const taskIds = taskRows.map((t) => t.id);
-  const sessionIds = sessionRows.map((s) => s.id);
+  const visibleTaskRows = taskRows.filter(
+    (t) => !t.roomId || !allRoomIdSet.has(t.roomId) || visibleRoomIdSet.has(t.roomId)
+  );
+  const visibleTaskIdSet = new Set(visibleTaskRows.map((t) => t.id));
+  const taskIds = visibleTaskRows.map((t) => t.id);
+  const visibleSessionRows = sessionRows.filter(
+    (s) => visibleTaskIdSet.has(s.taskId) && (!s.createdByUserId || s.createdByUserId === userId)
+  );
+  const sessionIds = visibleSessionRows.map((s) => s.id);
+  const visibleSessionIdSet = new Set(sessionIds);
+  const visibleFileRows = fileRows.filter((f) => {
+    if (userId && f.storageKey.startsWith("users/") && f.userId !== userId) return false;
+    if (f.roomId && allRoomIdSet.has(f.roomId) && !visibleRoomIdSet.has(f.roomId)) return false;
+    if (f.taskId && !visibleTaskIdSet.has(f.taskId)) return false;
+    if (f.sessionId && !visibleSessionIdSet.has(f.sessionId)) return false;
+    if (
+      userId &&
+      f.messageId &&
+      (f.messageId.startsWith("sec-") ||
+        f.messageId.startsWith("acm-") ||
+        f.messageId.startsWith("rtm-")) &&
+      f.userId !== userId
+    ) {
+      return false;
+    }
+    return true;
+  });
 
   const [roomMsgRows, activityRows, commentRows, assetRows, sessionMsgRows] = await Promise.all([
     roomIds.length > 0
@@ -200,6 +239,7 @@ export async function readWorkbenchStore(options?: {
       name: w.name,
       keyPrefix: w.keyPrefix,
       description: w.description ?? undefined,
+      enabledConnectorIds: Array.isArray(w.enabledConnectorIds) ? w.enabledConnectorIds : undefined,
       createdAt: toIso(w.createdAt),
     };
   });
@@ -207,6 +247,8 @@ export async function readWorkbenchStore(options?: {
   const mappedRooms: Room[] = visibleRoomRows.map((r) => ({
     id: r.id,
     workspaceId: r.workspaceId,
+    createdByUserId: r.createdByUserId ?? undefined,
+    isDefault: r.isDefault,
     name: r.name,
     description: r.description ?? undefined,
     announcement: r.announcement ?? undefined,
@@ -289,16 +331,18 @@ export async function readWorkbenchStore(options?: {
     assetsByTask.set(asset.taskId, list);
   }
 
-  const mappedTasks: TaskItem[] = taskRows.map((row) => ({
+  const mappedTasks: TaskItem[] = visibleTaskRows.map((row) => ({
     id: row.id,
     code: row.code,
     workspaceId: row.workspaceId,
     roomId: row.roomId,
+    createdByUserId: row.createdByUserId ?? undefined,
     title: row.title,
     description: row.description ?? undefined,
     status: row.status as TaskStatus,
     priority: (row.priority as TaskPriority) ?? "medium",
     dueDate: row.dueDate ?? undefined,
+    assigneeUserId: row.assigneeUserId ?? undefined,
     assigneeName: row.assigneeName,
     assigneeInitial: row.assigneeInitial,
     activities: activitiesByTask.get(row.id) ?? [],
@@ -329,48 +373,99 @@ export async function readWorkbenchStore(options?: {
     msgsBySession.set(msg.sessionId, list);
   }
 
-  const mappedSessions: TaskSession[] = sessionRows.map((row) => ({
-    id: row.id,
-    taskId: row.taskId,
-    workspaceId: row.workspaceId,
-    title: row.title,
-    agentName: row.agentName,
-    modelLabel: row.modelLabel ?? undefined,
-    runtimeId: row.runtimeId ?? undefined,
-    externalSessionId: row.externalSessionId ?? undefined,
-    messages: msgsBySession.get(row.id) ?? [],
-    createdAt: toIso(row.createdAt),
-    updatedAt: toIso(row.updatedAt),
-  }));
+  const mappedSessions: TaskSession[] = visibleSessionRows
+    .map((row) => {
+      const messages = msgsBySession.get(row.id) ?? [];
+      const inferredOwner =
+        row.createdByUserId ??
+        messages.find((msg) => msg.senderKind === "human")?.senderId ??
+        undefined;
+      return {
+        id: row.id,
+        taskId: row.taskId,
+        workspaceId: row.workspaceId,
+        createdByUserId: inferredOwner,
+        title: row.title,
+        agentName: row.agentName,
+        modelLabel: row.modelLabel ?? undefined,
+        runtimeId: row.runtimeId ?? undefined,
+        externalSessionId: row.externalSessionId ?? undefined,
+        messages,
+        createdAt: toIso(row.createdAt),
+        updatedAt: toIso(row.updatedAt),
+      };
+    })
+    .filter((session) => session.createdByUserId === userId);
+
+  const adminWsIds = authorizedWsIds.filter((wsId) => isWorkspaceAdminRole(rolesByWorkspace[wsId]));
 
   const [
     { machines: runtimeMachines, tokens: runtimeTokens },
     secretaryMessagesByWorkspace,
-    allProviders,
+    modelProvidersList,
     customAgents,
     agentChatMessagesByTarget,
     roomReadAtByRoom,
-    threadsByRoom,
+    rawThreadsByRoom,
     decisionConfigByWorkspace,
   ] = await Promise.all([
-    listAllRuntimeMachinesAndTokens({ userId, workspaceIds: authorizedWsIds }),
+    listAllRuntimeMachinesAndTokens({
+      userId,
+      workspaceIds: authorizedWsIds,
+      rolesByWorkspace,
+    }),
     listAllSecretaryMessagesByWorkspace(userId, authorizedWsIds),
-    listModelProviders(),
-    listCustomAgents(authorizedWsIds),
+    listModelProvidersForViewer({
+      workspaceIds: authorizedWsIds,
+      rolesByWorkspace,
+      userId,
+    }),
+    listCustomAgents(authorizedWsIds, { userId, rolesByWorkspace }),
     listAllAgentChatMessagesByTarget(userId, authorizedWsIds),
     listRoomReadStatesForUser(userId, roomIds),
     listRoomThreadsGroupedByRooms(roomIds),
-    listWorkspaceDecisionConfigs(authorizedWsIds),
+    adminWsIds.length > 0 ? listWorkspaceDecisionConfigs(adminWsIds) : Promise.resolve({}),
   ]);
 
-  const allTeamThreadIds = Object.values(threadsByRoom)
-    .flat()
-    .filter((t) => t.kind === "team")
-    .map((t) => t.id);
-  const teamTasksByThread = await listRoomTeamTasksGroupedByThreads(allTeamThreadIds);
+  const sanitizedMembersByWorkspace = Object.fromEntries(
+    Object.entries(membersByWorkspace).map(([wsId, list]) => {
+      if (isWorkspaceAdminRole(rolesByWorkspace[wsId])) {
+        return [wsId, list];
+      }
+      return [
+        wsId,
+        list.map((m) => ({
+          ...m,
+          email: m.userId === userId ? m.email : undefined,
+        })),
+      ];
+    })
+  );
 
-  const authorizedWsSet = new Set(authorizedWsIds);
-  const modelProvidersList = allProviders.filter((p) => authorizedWsSet.has(p.workspaceId));
+  const ownerByThreadId = new Map<string, string>();
+  const threadsByRoom = Object.fromEntries(
+    Object.entries(rawThreadsByRoom).map(([rid, list]) => [
+      rid,
+      list.map((thread) => {
+        ownerByThreadId.set(thread.id, thread.createdByUserId);
+        return sanitizeRoomThreadForViewer(thread, userId);
+      }),
+    ])
+  );
+
+  const allThreads = Object.values(rawThreadsByRoom).flat();
+  const ownedThreadIds = allThreads.filter((t) => t.createdByUserId === userId).map((t) => t.id);
+  const allTeamThreadIds = allThreads.filter((t) => t.kind === "team").map((t) => t.id);
+  const [rawTeamTasksByThread, threadMessagesByThread] = await Promise.all([
+    listRoomTeamTasksGroupedByThreads(allTeamThreadIds),
+    listRoomThreadMessagesGroupedByThreads(ownedThreadIds),
+  ]);
+  const teamTasksByThread = Object.fromEntries(
+    Object.entries(rawTeamTasksByThread).map(([tid, tasks]) => {
+      const ownerUserId = ownerByThreadId.get(tid);
+      return [tid, tasks.map((task) => sanitizeRoomTeamTaskForViewer(task, ownerUserId, userId))];
+    })
+  );
 
   return {
     version: 1,
@@ -380,7 +475,7 @@ export async function readWorkbenchStore(options?: {
     messagesByRoom,
     threadsByRoom,
     teamTasksByThread,
-    threadMessagesByThread: {},
+    threadMessagesByThread,
     roomReadAtByRoom,
     secretaryMessagesByWorkspace,
     modelProviders: modelProvidersList,
@@ -392,10 +487,14 @@ export async function readWorkbenchStore(options?: {
     agents: customAgents,
     agentChatMessagesByTarget,
     files: visibleFileRows.map(mapWorkspaceFileRow),
-    membersByWorkspace,
+    membersByWorkspace: sanitizedMembersByWorkspace,
+    rolesByWorkspace,
   };
 }
 
-export async function readPiRuntimeInfo(workspaceId?: string): Promise<PiRuntimeInfo> {
-  return getWorkspacePiRuntimeInfo(workspaceId);
+export async function readPiRuntimeInfo(
+  workspaceId?: string,
+  userId?: string
+): Promise<PiRuntimeInfo> {
+  return getWorkspacePiRuntimeInfo(workspaceId, userId);
 }

@@ -42,6 +42,7 @@ export type KovaAgentEvent =
       toolCallId: string;
       toolName: string;
       args: unknown;
+      input?: string;
     }
   | {
       type: "tool_execution_update";
@@ -57,6 +58,9 @@ export type KovaAgentEvent =
       result: unknown;
       isError: boolean;
       durationMs?: number;
+      input?: string;
+      output?: string;
+      outputTruncated?: boolean;
     }
   | {
       type: "agent_end";
@@ -110,16 +114,20 @@ export function fromDaemonRunEvent(
         type: "tool_execution_start",
         toolCallId: payload.trace.id,
         toolName: payload.trace.name,
-        args: undefined,
+        args: payload.trace.input,
+        ...(payload.trace.input !== undefined ? { input: payload.trace.input } : {}),
       };
     }
     return {
       type: "tool_execution_end",
       toolCallId: payload.trace.id,
       toolName: payload.trace.name,
-      result: undefined,
+      result: payload.trace.output,
       isError: payload.trace.status === "error",
       durationMs: payload.trace.durationMs,
+      ...(payload.trace.input !== undefined ? { input: payload.trace.input } : {}),
+      ...(payload.trace.output !== undefined ? { output: payload.trace.output } : {}),
+      ...(payload.trace.outputTruncated ? { outputTruncated: true } : {}),
     };
   }
 
@@ -152,16 +160,22 @@ export function extractToolTrace(event: KovaAgentEvent): ToolCallTrace | null {
   if (event.type === "tool_execution_start") {
     return {
       id: event.toolCallId,
+      kind: "tool",
       name: event.toolName,
       status: "running",
+      ...(event.input !== undefined ? { input: event.input } : {}),
     };
   }
   if (event.type === "tool_execution_end") {
     return {
       id: event.toolCallId,
+      kind: "tool",
       name: event.toolName,
       status: event.isError ? "error" : "done",
       durationMs: event.durationMs,
+      ...(event.input !== undefined ? { input: event.input } : {}),
+      ...(event.output !== undefined ? { output: event.output } : {}),
+      ...(event.outputTruncated ? { outputTruncated: true } : {}),
     };
   }
   return null;

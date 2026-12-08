@@ -8,6 +8,7 @@ import {
   taskComments,
   tasks,
   taskSessions,
+  users,
   workspaces,
 } from "@/db/schema";
 import { isUserRoomMember } from "@/server/domains/auth/session";
@@ -19,7 +20,13 @@ import {
   updateTaskRecord,
 } from "@/server/domains/tasks/repo";
 import { publishWorkbenchEvent } from "@/server/infra/realtime";
-import type { TaskPriority, TaskStatus } from "@kova/protocol";
+import {
+  canEditTask,
+  hasWorkspacePermission,
+  type TaskPriority,
+  type TaskStatus,
+  type WorkspaceRole,
+} from "@kova/protocol";
 import {
   DEFAULT_LOCAL_USER_ID,
   ensureTenantDirectories,
@@ -72,6 +79,7 @@ export async function getInternalWorkspaceOverview(workspaceId: string, userId?:
       .select({
         id: tasks.id,
         code: tasks.code,
+        roomId: tasks.roomId,
         title: tasks.title,
         status: tasks.status,
         priority: tasks.priority,
@@ -81,18 +89,25 @@ export async function getInternalWorkspaceOverview(workspaceId: string, userId?:
       .from(tasks)
       .where(eq(tasks.workspaceId, workspaceId))
       .orderBy(asc(tasks.sortOrder), desc(tasks.updatedAt)),
-    listAllRuntimeMachinesAndTokens(),
+    listAllRuntimeMachinesAndTokens({ userId, workspaceIds: [workspaceId] }),
   ]);
 
+  const visibleRooms = userId ? wsRooms.filter((r) => isUserRoomMember(r, userId)) : wsRooms;
+  const allRoomIds = new Set(wsRooms.map((r) => r.id));
+  const visibleRoomIds = new Set(visibleRooms.map((r) => r.id));
+  const visibleTasks = userId
+    ? wsTasks.filter((t) => !t.roomId || !allRoomIds.has(t.roomId) || visibleRoomIds.has(t.roomId))
+    : wsTasks;
+
   const taskCounts: Record<TaskStatus, number> & { total: number } = {
-    total: wsTasks.length,
+    total: visibleTasks.length,
     backlog: 0,
     todo: 0,
     in_progress: 0,
     in_review: 0,
     blocked: 0,
   };
-  for (const t of wsTasks) {
+  for (const t of visibleTasks) {
     if (t.status in taskCounts) {
       taskCounts[t.status as TaskStatus] += 1;
     }
@@ -114,8 +129,6 @@ export async function getInternalWorkspaceOverview(workspaceId: string, userId?:
       })),
     }));
 
-  const visibleRooms = userId ? wsRooms.filter((r) => isUserRoomMember(r, userId)) : wsRooms;
-
   return {
     workspace: {
       id: ws.id,
@@ -130,7 +143,7 @@ export async function getInternalWorkspaceOverview(workspaceId: string, userId?:
       updatedAt: r.updatedAt.toISOString(),
     })),
     taskCounts,
-    recentTasks: wsTasks.slice(0, 12),
+    recentTasks: visibleTasks.slice(0, 12),
     runtimes: wsMachines,
   };
 }
@@ -255,6 +268,24 @@ export async function postInternalRoomMessage(
   };
 }
 
+async function filterRowsByAccessibleRoom<T extends { roomId: string }>(
+  workspaceId: string,
+  rows: T[],
+  userId?: string
+): Promise<T[]> {
+  if (!userId || rows.length === 0) return rows;
+  const wsRooms = await db
+    .select({ id: rooms.id, members: rooms.members })
+    .from(rooms)
+    .where(eq(rooms.workspaceId, workspaceId));
+  const roomMap = new Map(wsRooms.map((r) => [r.id, r]));
+  return rows.filter((row) => {
+    if (!row.roomId) return true;
+    const room = roomMap.get(row.roomId);
+    return !room || isUserRoomMember(room, userId);
+  });
+}
+
 export async function listInternalTasks(
   workspaceId: string,
   filters?: {
@@ -262,7 +293,8 @@ export async function listInternalTasks(
     priority?: string;
     query?: string;
     limit?: number;
-  }
+  },
+  userId?: string
 ) {
   const conditions = [eq(tasks.workspaceId, workspaceId)];
 
@@ -290,9 +322,11 @@ export async function listInternalTasks(
     .from(tasks)
     .where(and(...conditions))
     .orderBy(asc(tasks.sortOrder), desc(tasks.updatedAt))
-    .limit(limit);
+    .limit(limit * 2);
 
-  return rows.map((t) => ({
+  const visibleRows = (await filterRowsByAccessibleRoom(workspaceId, rows, userId)).slice(0, limit);
+
+  return visibleRows.map((t) => ({
     id: t.id,
     code: t.code,
     roomId: t.roomId,
@@ -307,7 +341,7 @@ export async function listInternalTasks(
   }));
 }
 
-async function resolveWorkspaceTaskRow(workspaceId: string, taskIdOrCode: string) {
+async function resolveWorkspaceTaskRow(workspaceId: string, taskIdOrCode: string, userId?: string) {
   const key = taskIdOrCode.trim();
   if (!key) {
     throw new InternalToolError("缺少 taskId 或任务编号", 400);
@@ -322,11 +356,27 @@ async function resolveWorkspaceTaskRow(workspaceId: string, taskIdOrCode: string
   if (!row) {
     throw new InternalToolError(`未在当前工作区找到任务: ${key}`, 404);
   }
+
+  if (userId && row.roomId) {
+    const [room] = await db
+      .select({ id: rooms.id, members: rooms.members })
+      .from(rooms)
+      .where(and(eq(rooms.id, row.roomId), eq(rooms.workspaceId, workspaceId)))
+      .limit(1);
+    if (room && !isUserRoomMember(room, userId)) {
+      throw new InternalToolError("无权访问属于其他私密群聊的任务", 403);
+    }
+  }
+
   return row;
 }
 
-export async function getInternalTaskDetail(workspaceId: string, taskIdOrCode: string) {
-  const row = await resolveWorkspaceTaskRow(workspaceId, taskIdOrCode);
+export async function getInternalTaskDetail(
+  workspaceId: string,
+  taskIdOrCode: string,
+  userId?: string
+) {
+  const row = await resolveWorkspaceTaskRow(workspaceId, taskIdOrCode, userId);
 
   const [activities, comments, assets, sessions] = await Promise.all([
     db
@@ -353,7 +403,11 @@ export async function getInternalTaskDetail(workspaceId: string, taskIdOrCode: s
         updatedAt: taskSessions.updatedAt,
       })
       .from(taskSessions)
-      .where(eq(taskSessions.taskId, row.id))
+      .where(
+        userId
+          ? and(eq(taskSessions.taskId, row.id), eq(taskSessions.createdByUserId, userId))
+          : eq(taskSessions.taskId, row.id)
+      )
       .orderBy(desc(taskSessions.updatedAt)),
   ]);
 
@@ -422,14 +476,6 @@ export async function createInternalTask(
   if (resolvedRoomId) {
     const room = await resolveWorkspaceRoom(workspaceId, resolvedRoomId, userId);
     resolvedRoomId = room.id;
-  } else {
-    const wsRooms = await db
-      .select({ id: rooms.id, members: rooms.members })
-      .from(rooms)
-      .where(eq(rooms.workspaceId, workspaceId))
-      .orderBy(asc(rooms.createdAt));
-    const visibleRoom = userId ? wsRooms.find((r) => isUserRoomMember(r, userId)) : wsRooms[0];
-    resolvedRoomId = visibleRoom?.id ?? "";
   }
 
   const status =
@@ -444,6 +490,7 @@ export async function createInternalTask(
   const task = await createTaskRecord({
     workspaceId,
     roomId: resolvedRoomId,
+    createdByUserId: userId,
     title,
     description: input.description,
     status,
@@ -466,9 +513,24 @@ export async function updateInternalTask(
     priority?: string;
     dueDate?: string;
     assigneeName?: string;
-  }
+  },
+  actor?: { userId?: string; role?: WorkspaceRole } | string
 ) {
-  const existing = await resolveWorkspaceTaskRow(workspaceId, taskIdOrCode);
+  const userId = typeof actor === "string" ? actor : actor?.userId;
+  const role: WorkspaceRole = typeof actor === "string" ? "member" : (actor?.role ?? "member");
+  const existing = await resolveWorkspaceTaskRow(workspaceId, taskIdOrCode, userId);
+
+  if (userId && !hasWorkspacePermission(role, "task:update_any")) {
+    const [userRow] = await db
+      .select({ id: users.id, name: users.name, handle: users.handle })
+      .from(users)
+      .where(eq(users.id, userId))
+      .limit(1);
+    const taskActor = userRow ?? { id: userId };
+    if (!canEditTask(role, existing, taskActor)) {
+      throw new InternalToolError("仅任务创建人、负责人或工作区管理员可编辑此任务", 403);
+    }
+  }
 
   if (patch.status !== undefined && !VALID_TASK_STATUSES.has(patch.status as TaskStatus)) {
     throw new InternalToolError(
@@ -502,14 +564,15 @@ export async function addInternalTaskComment(
   input: {
     content: string;
     authorName?: string;
-  }
+  },
+  userId?: string
 ) {
   const content = input.content?.trim();
   if (!content) {
     throw new InternalToolError("评论内容不能为空", 400);
   }
 
-  const existing = await resolveWorkspaceTaskRow(workspaceId, taskIdOrCode);
+  const existing = await resolveWorkspaceTaskRow(workspaceId, taskIdOrCode, userId);
   const result = await addTaskCommentRecord(existing.id, {
     content,
     authorName: input.authorName?.trim() || "kova",

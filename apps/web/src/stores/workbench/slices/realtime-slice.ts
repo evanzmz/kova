@@ -21,6 +21,27 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
   const removeRoomFromLocalState = (roomId: string): void => {
     activeRoomAbortControllers.get(roomId)?.abort();
     activeRoomAbortControllers.delete(roomId);
+    const currentStore = get().store;
+    const removedTaskIds = new Set(
+      (currentStore?.tasks ?? []).filter((t) => t.roomId === roomId).map((t) => t.id)
+    );
+    const removedSessionIds = (currentStore?.taskSessions ?? [])
+      .filter((s) => removedTaskIds.has(s.taskId))
+      .map((s) => s.id);
+    for (const sessionId of removedSessionIds) {
+      activeTaskSessionAbortControllers.get(sessionId)?.abort();
+      activeTaskSessionAbortControllers.delete(sessionId);
+      get().closeTab(`task-session:${sessionId}`, { force: true });
+    }
+    for (const taskId of removedTaskIds) {
+      get().closeTab(`task:${taskId}`, { force: true });
+    }
+    const threadTabsToClose = get().tabs.filter(
+      (t) => t.kind === "room-thread" && t.roomId === roomId
+    );
+    for (const tab of threadTabsToClose) {
+      get().closeTab(tab.id, { force: true });
+    }
     get().closeTab(`room:${roomId}`, { force: true });
     set((state) => {
       if (!state.store) return state;
@@ -29,23 +50,39 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
       delete nextMsgs[roomId];
       const nextReadAt = { ...(state.store.roomReadAtByRoom ?? {}) };
       delete nextReadAt[roomId];
+      const nextThreadsByRoom = { ...(state.store.threadsByRoom ?? {}) };
+      delete nextThreadsByRoom[roomId];
+      const nextRoomRightPanel = { ...state.roomRightPanelByRoom };
+      delete nextRoomRightPanel[roomId];
       const nextStreaming = { ...state.streamingByRoom };
       delete nextStreaming[roomId];
       const nextErrors = { ...state.errorByRoom };
       delete nextErrors[roomId];
+      const nextTasks = state.store.tasks.filter((t) => !removedTaskIds.has(t.id));
+      const nextTaskSessions = (state.store.taskSessions ?? []).filter(
+        (s) => !removedTaskIds.has(s.taskId)
+      );
+      const nextFiles = (state.store.files ?? []).filter(
+        (f) => f.roomId !== roomId && (!f.taskId || !removedTaskIds.has(f.taskId))
+      );
       const nextLastActiveRoomId =
         state.lastActiveRoomId === roomId
           ? (nextRooms.find((r) => r.workspaceId === state.activeWorkspaceId)?.id ?? "")
           : state.lastActiveRoomId;
       return {
         lastActiveRoomId: nextLastActiveRoomId,
+        roomRightPanelByRoom: nextRoomRightPanel,
         streamingByRoom: nextStreaming,
         errorByRoom: nextErrors,
         store: {
           ...state.store,
           rooms: nextRooms,
           messagesByRoom: nextMsgs,
+          threadsByRoom: nextThreadsByRoom,
           roomReadAtByRoom: nextReadAt,
+          tasks: nextTasks,
+          taskSessions: nextTaskSessions,
+          files: nextFiles,
         },
       };
     });
@@ -79,6 +116,62 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
             },
           };
         });
+        break;
+
+      case "workspace_updated":
+        set((state) => {
+          if (!state.store) return state;
+          const nextConnectors = Array.isArray(event.workspace.enabledConnectorIds)
+            ? {
+                ...state.enabledConnectorsByWorkspace,
+                [event.workspace.id]: event.workspace.enabledConnectorIds,
+              }
+            : state.enabledConnectorsByWorkspace;
+          return {
+            enabledConnectorsByWorkspace: nextConnectors,
+            store: {
+              ...state.store,
+              workspaces: state.store.workspaces.map((w) =>
+                w.id === event.workspace.id ? event.workspace : w
+              ),
+            },
+          };
+        });
+        break;
+
+      case "workspace_deleted":
+        void get().fetchState(get().activeWorkspaceId === event.workspaceId);
+        break;
+
+      case "workspace_member_removed": {
+        const currentUser = get().currentUser;
+        if (currentUser && event.userId === currentUser.id) {
+          void get().fetchState(get().activeWorkspaceId === event.workspaceId);
+        } else {
+          void get().fetchState(false);
+        }
+        break;
+      }
+
+      case "connectors_changed":
+        set((state) => ({
+          enabledConnectorsByWorkspace: {
+            ...state.enabledConnectorsByWorkspace,
+            [event.workspaceId]: event.enabledConnectorIds,
+          },
+          ...(state.store
+            ? {
+                store: {
+                  ...state.store,
+                  workspaces: state.store.workspaces.map((w) =>
+                    w.id === event.workspaceId
+                      ? { ...w, enabledConnectorIds: event.enabledConnectorIds }
+                      : w
+                  ),
+                },
+              }
+            : {}),
+        }));
         break;
 
       case "room_created": {
@@ -144,10 +237,21 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
         removeRoomFromLocalState(event.roomId);
         break;
 
-      case "room_reset":
+      case "room_reset": {
+        const resetThreadTabs = get().tabs.filter(
+          (t) => t.kind === "room-thread" && t.roomId === event.roomId
+        );
+        for (const tab of resetThreadTabs) {
+          get().closeTab(tab.id, { force: true });
+        }
         set((state) => {
           if (!state.store || !state.store.rooms.some((r) => r.id === event.roomId)) return state;
+          const nextRoomRightPanel = { ...state.roomRightPanelByRoom };
+          if (nextRoomRightPanel[event.roomId]?.kind === "thread") {
+            delete nextRoomRightPanel[event.roomId];
+          }
           return {
+            roomRightPanelByRoom: nextRoomRightPanel,
             store: {
               ...state.store,
               messagesByRoom: { ...state.store.messagesByRoom, [event.roomId]: [] },
@@ -157,6 +261,7 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
           };
         });
         break;
+      }
 
       case "room_message_added":
         set((state) => {
@@ -654,9 +759,11 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
           (s) => s.taskId === event.taskId
         );
         for (const s of sessionsToClose) {
-          get().closeTab(`task-session:${s.id}`);
+          activeTaskSessionAbortControllers.get(s.id)?.abort();
+          activeTaskSessionAbortControllers.delete(s.id);
+          get().closeTab(`task-session:${s.id}`, { force: true });
         }
-        get().closeTab(`task:${event.taskId}`);
+        get().closeTab(`task:${event.taskId}`, { force: true });
         set((state) => {
           if (!state.store) return state;
           return {
@@ -695,12 +802,16 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
         set((state) => {
           if (!state.store) return state;
           const prevSessions = state.store.taskSessions ?? [];
+          const isOwn =
+            !state.currentUser ||
+            !event.session.createdByUserId ||
+            event.session.createdByUserId === state.currentUser.id;
           const hasSession = prevSessions.some((s) => s.id === event.session.id);
           return {
             store: {
               ...state.store,
               tasks: state.store.tasks.map((t) => (t.id === event.task.id ? event.task : t)),
-              taskSessions: hasSession ? prevSessions : [event.session, ...prevSessions],
+              taskSessions: !isOwn || hasSession ? prevSessions : [event.session, ...prevSessions],
             },
           };
         });
@@ -1014,6 +1125,46 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
           };
         });
         break;
+
+      case "agent_updated": {
+        const currentUser = get().currentUser;
+        const role = get().store?.rolesByWorkspace?.[event.agent.workspaceId];
+        const isAdmin = role === "owner" || role === "admin";
+        const isCreator = Boolean(
+          currentUser?.id && event.agent.createdByUserId === currentUser.id
+        );
+        const visibleToMe =
+          event.agent.shareStatus === "approved" ||
+          isCreator ||
+          (isAdmin && event.agent.shareStatus === "pending");
+
+        if (!visibleToMe) {
+          get().closeTab(`agent:custom:${event.agent.id}`);
+        }
+
+        set((state) => {
+          if (!state.store) return state;
+          const existing = state.store.agents ?? [];
+          if (!visibleToMe) {
+            return {
+              store: {
+                ...state.store,
+                agents: existing.filter((a) => a.id !== event.agent.id),
+              },
+            };
+          }
+          const hasAgent = existing.some((a) => a.id === event.agent.id);
+          return {
+            store: {
+              ...state.store,
+              agents: hasAgent
+                ? existing.map((a) => (a.id === event.agent.id ? event.agent : a))
+                : [...existing, event.agent],
+            },
+          };
+        });
+        break;
+      }
 
       case "agent_deleted":
         get().closeTab(`agent:custom:${event.agentId}`);

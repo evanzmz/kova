@@ -113,7 +113,7 @@ export const LOCAL_CLI_CATALOG: readonly LocalCliSpec[] = [
     modelEnv: "KOVA_COPILOT_MODEL",
     minVersion: "1.0.0",
     protocol: "external",
-    brandHint: "github",
+    brandHint: "copilot",
   },
   {
     provider: "cursor",
@@ -151,7 +151,7 @@ export const LOCAL_CLI_CATALOG: readonly LocalCliSpec[] = [
     minVersion: "0.2.89",
     protocol: "acp",
     acpArgs: ["agent", "--always-approve", "stdio"],
-    brandHint: "xai",
+    brandHint: "grok",
   },
   {
     provider: "hermes",

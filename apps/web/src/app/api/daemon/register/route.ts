@@ -1,9 +1,9 @@
 import { NextResponse } from "next/server";
-import { authenticateDaemonRequest } from "@/server/infra/daemon-auth";
+import { authenticateMachineDaemonRequest } from "@/server/infra/daemon-auth";
 import { registerDaemonMachine, type ProbedCliPayload } from "@/server/domains/runtimes";
 
 export async function POST(request: Request): Promise<NextResponse> {
-  const auth = await authenticateDaemonRequest(request);
+  const auth = await authenticateMachineDaemonRequest(request);
   if (!auth) {
     return NextResponse.json({ error: "无效或已吊销的运行时凭证" }, { status: 401 });
   }
@@ -27,6 +27,7 @@ export async function POST(request: Request): Promise<NextResponse> {
     const result = await registerDaemonMachine({
       workspaceId: auth.workspaceId,
       tokenId: auth.tokenId,
+      ownerUserId: auth.userId,
       machineId: body.machineId,
       kind,
       sandboxId: body.sandboxId?.trim() || undefined,

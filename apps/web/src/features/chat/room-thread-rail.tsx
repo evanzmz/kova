@@ -1,19 +1,33 @@
 "use client";
 
-import { AlertCircleIcon, CheckIcon, CircleIcon, Loader2Icon, UsersIcon } from "lucide-react";
+import {
+  AlertCircleIcon,
+  CheckIcon,
+  CircleIcon,
+  Loader2Icon,
+  UsersIcon,
+  XIcon,
+} from "lucide-react";
 import { type ReactElement, useEffect, useMemo, useState } from "react";
 import { ProductBrandIcon } from "@/components/shared/brand-icons";
+import { isKovaAgentIdentity, KovaAvatar } from "@/components/shared/kova-mascot";
 import { cn } from "@/lib/utils";
 import type { StreamingDraftState } from "@/stores/workbench/types";
 import type { RoomTeamTaskItem, RoomThreadItem } from "@/types/workbench";
 
+const RAIL_TTL_MS = 24 * 60 * 60 * 1000;
+const RAIL_MAX_VISIBLE = 8;
+const DISMISSED_STORAGE_KEY = "kova.dismissedRailThreads";
+
 interface RoomThreadRailProps {
   threads: RoomThreadItem[];
+  currentUserId?: string;
   teamTasksByThread: Record<string, RoomTeamTaskItem[]>;
   activeThreadId: string | null;
   streamingByThread: Record<string, StreamingDraftState>;
   streamingByTeamTask: Record<string, StreamingDraftState>;
   onSelectThread: (threadId: string) => void;
+  onDismissThread?: (threadId: string) => void;
 }
 
 function getToneClass(tone?: string): string {
@@ -42,14 +56,59 @@ function formatElapsed(startedAt: string, finishedAt: string | undefined, nowMs:
   return `${min}m${rem > 0 ? `${rem}s` : ""}`;
 }
 
+function getThreadLatestMs(thread: RoomThreadItem): number {
+  const updated = new Date(thread.updatedAt).getTime();
+  const created = new Date(thread.createdAt).getTime();
+  return Math.max(Number.isNaN(updated) ? 0 : updated, Number.isNaN(created) ? 0 : created);
+}
+
+function readDismissedMap(): Record<string, string> {
+  if (typeof window === "undefined") return {};
+  try {
+    const raw = window.localStorage.getItem(DISMISSED_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    return parsed as Record<string, string>;
+  } catch {
+    return {};
+  }
+}
+
+function writeDismissedMap(map: Record<string, string>): void {
+  if (typeof window === "undefined") return;
+  try {
+    // Keep map compact by keeping the 120 most recent dismissals
+    const entries = Object.entries(map)
+      .sort((a, b) => new Date(b[1]).getTime() - new Date(a[1]).getTime())
+      .slice(0, 120);
+    window.localStorage.setItem(DISMISSED_STORAGE_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
 export function RoomThreadRail({
   threads,
+  currentUserId,
   teamTasksByThread,
   activeThreadId,
   streamingByThread,
   streamingByTeamTask,
   onSelectThread,
+  onDismissThread,
 }: RoomThreadRailProps): ReactElement | null {
+  const [dismissedMap, setDismissedMap] = useState<Record<string, string>>(readDismissedMap);
+  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+
+  const ownedThreads = useMemo(
+    () =>
+      currentUserId
+        ? threads.filter((thread) => thread.createdByUserId === currentUserId)
+        : threads,
+    [threads, currentUserId]
+  );
+
   const isThreadEffectivelyRunning = (thread: RoomThreadItem): boolean => {
     if (thread.status === "running" || Boolean(streamingByThread[thread.id])) return true;
     if (thread.kind === "team") {
@@ -61,8 +120,7 @@ export function RoomThreadRail({
     return false;
   };
 
-  const hasRunning = threads.some(isThreadEffectivelyRunning);
-  const [nowMs, setNowMs] = useState<number>(() => Date.now());
+  const hasRunning = ownedThreads.some(isThreadEffectivelyRunning);
 
   useEffect(() => {
     if (!hasRunning) return;
@@ -71,14 +129,66 @@ export function RoomThreadRail({
   }, [hasRunning]);
 
   const sortedThreads = useMemo(() => {
-    return [...threads].sort((a, b) => {
-      const aRunning = isThreadEffectivelyRunning(a) ? 1 : 0;
-      const bRunning = isThreadEffectivelyRunning(b) ? 1 : 0;
-      if (aRunning !== bRunning) return bRunning - aRunning;
-      return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
+    const eligible = ownedThreads.filter((thread) => {
+      if (activeThreadId === thread.id) return true;
+
+      const isRunning = isThreadEffectivelyRunning(thread);
+      if (isRunning) return true;
+
+      const latestMs = getThreadLatestMs(thread);
+      const dismissedAtIso = dismissedMap[thread.id];
+      if (dismissedAtIso) {
+        const dismissedMs = new Date(dismissedAtIso).getTime();
+        if (!Number.isNaN(dismissedMs) && latestMs <= dismissedMs) {
+          return false;
+        }
+      }
+
+      // Option A exit rules:
+      // - Once shared back to room, exit the active rail (still accessible in left "最近会话" & main chat card)
+      if (thread.sharedMessageId) return false;
+
+      // - Keep failed / waiting_human threads visible until handled or manually dismissed
+      const isFailed = thread.status === "failed" || thread.teamPhase === "waiting_human";
+      if (isFailed) return true;
+
+      // - Keep unshared completed threads for 24h
+      return nowMs - latestMs <= RAIL_TTL_MS;
     });
+
+    // Strict newest-on-top order
+    const ordered = [...eligible].sort((a, b) => getThreadLatestMs(b) - getThreadLatestMs(a));
+    if (ordered.length <= RAIL_MAX_VISIBLE) return ordered;
+
+    const top = ordered.slice(0, RAIL_MAX_VISIBLE);
+    const includedIds = new Set(top.map((t) => t.id));
+    for (const thread of ordered.slice(RAIL_MAX_VISIBLE)) {
+      if (
+        (thread.id === activeThreadId || isThreadEffectivelyRunning(thread)) &&
+        !includedIds.has(thread.id)
+      ) {
+        top.push(thread);
+        includedIds.add(thread.id);
+      }
+    }
+    return top;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [threads, streamingByThread, teamTasksByThread, streamingByTeamTask]);
+  }, [
+    ownedThreads,
+    activeThreadId,
+    dismissedMap,
+    nowMs,
+    streamingByThread,
+    teamTasksByThread,
+    streamingByTeamTask,
+  ]);
+
+  const handleDismiss = (threadId: string): void => {
+    const nextMap = { ...dismissedMap, [threadId]: new Date().toISOString() };
+    setDismissedMap(nextMap);
+    writeDismissedMap(nextMap);
+    onDismissThread?.(threadId);
+  };
 
   if (sortedThreads.length === 0) return null;
 
@@ -170,6 +280,13 @@ export function RoomThreadRail({
                 <span className="relative flex size-7.5 items-center justify-center rounded-full bg-background shadow-2xs">
                   <ProductBrandIcon hint={thread.brandHint} className="size-4" />
                 </span>
+              ) : isKovaAgentIdentity({
+                  id: thread.agentMemberId,
+                  handle: thread.agentHandle,
+                  name: thread.agentName,
+                  agentSource: thread.agentSource,
+                }) ? (
+                <KovaAvatar className="relative size-7.5 shadow-2xs" />
               ) : (
                 <span
                   className={cn(
@@ -206,6 +323,22 @@ export function RoomThreadRail({
                 )}
               </span>
             </button>
+
+            {/* Manual Dismiss Micro-Button (shown on hover when idle) */}
+            {!isRunning && (
+              <button
+                type="button"
+                aria-label={`从导轨收起 ${thread.title}`}
+                title="从导轨收起（可在左侧「最近会话」找回）"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  handleDismiss(thread.id);
+                }}
+                className="absolute -top-1 right-1 z-20 flex size-4 items-center justify-center rounded-full border bg-popover text-muted-foreground opacity-0 shadow-xs transition-opacity group-hover/rail:opacity-100 hover:bg-muted hover:text-foreground focus-visible:opacity-100"
+              >
+                <XIcon aria-hidden="true" className="size-2.5" />
+              </button>
+            )}
 
             {/* Hover Preview Card (to the left of the rail) */}
             <div

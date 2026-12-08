@@ -22,9 +22,10 @@ import { ChatDatePill } from "@/components/chat/chat-date-pill";
 import { ChatMessage } from "@/components/chat/chat-message";
 import { ChatMessageText } from "@/components/chat/chat-message-text";
 import { ChatExecutionTrace } from "@/components/chat/chat-execution-trace";
+import { ChatResponseActions } from "@/components/chat/chat-response-actions";
 import { ChatTypingIndicator } from "@/components/chat/chat-typing-indicator";
 import { useChatScroll } from "@/components/chat/hooks/use-chat-scroll";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { KovaAvatar } from "@/components/shared/kova-mascot";
 import { Button } from "@/components/ui/button";
 import type { ComposerValue } from "@/components/ui/composer";
 import { Select, SelectItem, SelectPopup, SelectTrigger } from "@/components/ui/select";
@@ -52,6 +53,7 @@ import {
   type TaskStatus,
 } from "@/types/workbench";
 import { ProductBrandIcon } from "@/components/shared/brand-icons";
+import { MarkdownContent } from "@/components/shared/markdown-content";
 import { TaskPriorityTooltipIcon } from "./task-priority-badge";
 import { TaskStatusIcon } from "./task-status-icon";
 import { formatDatePillLabel, formatMessageTime, getDayKey } from "@/lib/time-utils";
@@ -143,7 +145,12 @@ export function TaskSessionTab({
   const assetsCount = (task.assets ?? []).length;
 
   const runtimeOptions = useMemo(() => {
-    const cloudHarness = runtimeMachines.find((m) => m.kind === "cloud-sandbox");
+    const ownerId = session.createdByUserId;
+    const cloudHarness =
+      runtimeMachines.find(
+        (m) =>
+          m.kind === "cloud-sandbox" && (!ownerId || !m.ownerUserId || m.ownerUserId === ownerId)
+      ) ?? runtimeMachines.find((m) => m.kind === "cloud-sandbox");
     const cloudState =
       cloudHarness?.sandboxState ?? (cloudHarness?.status === "online" ? "running" : "standby");
     const options: Array<{
@@ -183,7 +190,7 @@ export function TaskSessionTab({
       }
     }
     return options;
-  }, [runtimeMachines]);
+  }, [runtimeMachines, session.createdByUserId]);
 
   const selectedRuntimeValue = useMemo(() => {
     if (!session.runtimeId) return "__cloud__";
@@ -521,15 +528,7 @@ export function TaskSessionTab({
                         </span>
                       ) : undefined
                     }
-                    avatar={
-                      !isOutgoing ? (
-                        <Avatar aria-hidden="true" className="size-7">
-                          <AvatarFallback className="bg-violet-500/15 text-[11px] font-semibold text-violet-700 dark:bg-violet-400/20 dark:text-violet-200">
-                            Pi
-                          </AvatarFallback>
-                        </Avatar>
-                      ) : undefined
-                    }
+                    avatar={!isOutgoing ? <KovaAvatar className="size-7" /> : undefined}
                     footer={
                       !isOutgoing ? (
                         <div className="mt-1 flex items-center gap-2.5 text-[11px] text-muted-foreground">
@@ -565,7 +564,7 @@ export function TaskSessionTab({
                       ) : undefined
                     }
                   >
-                    <div className="space-y-2">
+                    <div className="min-w-0 space-y-2">
                       {(message.thinking ||
                         (message.toolCalls && message.toolCalls.length > 0)) && (
                         <ChatExecutionTrace
@@ -574,7 +573,15 @@ export function TaskSessionTab({
                           hasAnswer={Boolean(message.content)}
                         />
                       )}
-                      {message.content && <ChatMessageText text={message.content} />}
+                      {message.content &&
+                        (message.senderKind === "agent" ? (
+                          <>
+                            <MarkdownContent content={message.content} />
+                            <ChatResponseActions content={message.content} />
+                          </>
+                        ) : (
+                          <ChatMessageText text={message.content} />
+                        ))}
                       {message.attachments && message.attachments.length > 0 && (
                         <MessageAttachments
                           attachments={message.attachments}
@@ -603,22 +610,18 @@ export function TaskSessionTab({
                       )}
                     </span>
                   }
-                  avatar={
-                    <Avatar aria-hidden="true" className="size-7">
-                      <AvatarFallback className="bg-violet-500/15 text-[11px] font-semibold text-violet-700 dark:bg-violet-400/20 dark:text-violet-200">
-                        Kv
-                      </AvatarFallback>
-                    </Avatar>
-                  }
+                  avatar={<KovaAvatar className="size-7" />}
                 >
-                  <div className="space-y-2">
+                  <div className="min-w-0 space-y-2">
                     <ChatExecutionTrace
                       thinking={streaming.thinking}
                       toolCalls={streaming.toolCalls}
                       isStreaming
                       hasAnswer={Boolean(streaming.content)}
                     />
-                    {streaming.content ? <ChatMessageText text={streaming.content} /> : null}
+                    {streaming.content ? (
+                      <MarkdownContent content={streaming.content} isStreaming />
+                    ) : null}
                   </div>
                 </ChatMessage>
               ) : (

@@ -71,9 +71,14 @@ export interface ProviderStoredCompatConfig {
   compat?: ProviderCompatConfig;
 }
 
+export type ProviderScope = "workspace" | "user";
+
 export interface ModelProviderItem {
   id: string;
   workspaceId: string;
+  scope: ProviderScope;
+  ownerUserId?: string | null;
+  redacted?: boolean;
   providerKey: string;
   preset: ProviderPresetKey;
   name: string;
@@ -107,6 +112,7 @@ export interface ModelSelectionRef {
 
 export interface CreateModelProviderInput {
   workspaceId: string;
+  scope?: ProviderScope;
   preset: ProviderPresetKey;
   providerKey?: string;
   name: string;

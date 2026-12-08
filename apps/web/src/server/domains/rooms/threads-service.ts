@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { runAgent } from "@/server/agent";
-import { resolveAndBindMessageAttachments } from "@/server/domains/files/service";
+import { AuthError, requireRoomThreadOwner } from "@/server/domains/auth/session";
+import {
+  assertAttachableWorkspaceFiles,
+  resolveAndBindMessageAttachments,
+} from "@/server/domains/files/service";
 import {
   extractQuickThreadTitle,
   summarizeThreadForRoomShare,
@@ -145,6 +149,7 @@ export async function spawnRoomThreadAndDispatch(params: {
     type: "room_thread_message_added",
     roomId: room.id,
     threadId: thread.id,
+    userId: thread.createdByUserId,
     message: initialThreadMsg,
   });
   await publishWorkbenchEvent({
@@ -159,6 +164,7 @@ export async function spawnRoomThreadAndDispatch(params: {
     scopeKey: thread.scopeKey,
     scopeType: "room_thread",
     targetId: thread.id,
+    ownerUserId: thread.createdByUserId,
     agentName: profile.member.name,
     agentHandle: profile.member.handle,
     modelLabel: profile.initialModelLabel,
@@ -221,6 +227,7 @@ export async function spawnRoomThreadAndDispatch(params: {
             scopeKey: thread.scopeKey,
             scopeType: "room_thread",
             targetId: thread.id,
+            ownerUserId: thread.createdByUserId,
             agentName: event.agentName,
             agentHandle: event.agentHandle,
             modelLabel: event.modelLabel,
@@ -230,6 +237,7 @@ export async function spawnRoomThreadAndDispatch(params: {
             type: "room_thread_stream_start",
             roomId: room.id,
             threadId: thread.id,
+            userId: thread.createdByUserId,
             agentName: event.agentName,
             agentHandle: event.agentHandle,
             modelLabel: event.modelLabel,
@@ -257,6 +265,7 @@ export async function spawnRoomThreadAndDispatch(params: {
       type: "room_thread_stream_end",
       roomId: room.id,
       threadId: thread.id,
+      userId: thread.createdByUserId,
       error: errMsg,
     });
   } finally {
@@ -298,6 +307,9 @@ export async function createRoomThreadMessageStreamResponse(params: {
   ]);
   if (!room) return Response.json({ error: "群聊不存在" }, { status: 404 });
   if (!thread) return Response.json({ error: "二级会话不存在" }, { status: 404 });
+  if (thread.createdByUserId !== params.user.id) {
+    return Response.json({ error: "仅该二级会话的发起人可查看和操作" }, { status: 403 });
+  }
 
   const isTeam = thread.kind === "team";
   const targetMember = isTeam
@@ -311,7 +323,17 @@ export async function createRoomThreadMessageStreamResponse(params: {
         agentRole: KOVA_CAPTAIN_MEMBER.role,
         initialModelLabel: "正在唤醒云端 Harness 沙箱…",
       }
-    : await resolveAgentExecutionProfile(targetMember, thread.runtimeId);
+    : await resolveAgentExecutionProfile(targetMember, thread.runtimeId, {
+        actorUserId: params.user.id,
+        workspaceId: room.workspaceId,
+      });
+
+  await assertAttachableWorkspaceFiles({
+    workspaceId: room.workspaceId,
+    userId: params.user.id,
+    fileIds: attachmentFileIds,
+    roomId: room.id,
+  });
 
   const runId = randomUUID();
   const startedAt = new Date().toISOString();
@@ -319,6 +341,7 @@ export async function createRoomThreadMessageStreamResponse(params: {
     scopeKey: thread.scopeKey,
     scopeType: "room_thread",
     targetId: thread.id,
+    ownerUserId: thread.createdByUserId,
     agentName: profile.member.name,
     agentHandle: profile.member.handle,
     modelLabel: profile.initialModelLabel,
@@ -334,6 +357,7 @@ export async function createRoomThreadMessageStreamResponse(params: {
   const messageId = `rtm-${randomUUID().slice(0, 8)}`;
   const attachments = await resolveAndBindMessageAttachments({
     workspaceId: room.workspaceId,
+    userId: params.user.id,
     fileIds: attachmentFileIds,
     roomId: room.id,
     messageId,
@@ -362,6 +386,7 @@ export async function createRoomThreadMessageStreamResponse(params: {
     type: "room_thread_message_added",
     roomId: room.id,
     threadId: thread.id,
+    userId: thread.createdByUserId,
     message: userMsg,
   });
   if (runningThread) {
@@ -444,6 +469,7 @@ export async function createRoomThreadMessageStreamResponse(params: {
               scopeKey: thread.scopeKey,
               scopeType: "room_thread",
               targetId: thread.id,
+              ownerUserId: thread.createdByUserId,
               agentName: event.agentName,
               agentHandle: event.agentHandle,
               modelLabel: event.modelLabel,
@@ -453,6 +479,7 @@ export async function createRoomThreadMessageStreamResponse(params: {
               type: "room_thread_stream_start",
               roomId: room.id,
               threadId: thread.id,
+              userId: thread.createdByUserId,
               agentName: event.agentName,
               agentHandle: event.agentHandle,
               modelLabel: event.modelLabel,
@@ -491,6 +518,7 @@ export async function createRoomThreadMessageStreamResponse(params: {
         type: "room_thread_stream_end",
         roomId: room.id,
         threadId: thread.id,
+        userId: thread.createdByUserId,
         error: errMsg,
       });
     } finally {
@@ -535,6 +563,9 @@ export async function createTeamTaskMessageStreamResponse(params: {
   if (!rawThread || rawThread.roomId !== room.id || rawThread.kind !== "team") {
     return Response.json({ error: "协作会话不存在" }, { status: 404 });
   }
+  if (rawThread.createdByUserId !== params.user.id) {
+    return Response.json({ error: "仅该二级会话的发起人可查看和操作" }, { status: 403 });
+  }
   if (!task || task.threadId !== rawThread.id) {
     return Response.json({ error: "子任务不存在" }, { status: 404 });
   }
@@ -553,7 +584,17 @@ export async function createTeamTaskMessageStreamResponse(params: {
     runtimeId: task.runtimeId,
     brandHint: task.brandHint,
   };
-  const profile = await resolveAgentExecutionProfile(roomMember, task.runtimeId ?? null);
+  const profile = await resolveAgentExecutionProfile(roomMember, task.runtimeId ?? null, {
+    actorUserId: params.user.id,
+    workspaceId: room.workspaceId,
+  });
+
+  await assertAttachableWorkspaceFiles({
+    workspaceId: room.workspaceId,
+    userId: params.user.id,
+    fileIds: attachmentFileIds,
+    roomId: room.id,
+  });
 
   const runId = randomUUID();
   const startedAt = new Date().toISOString();
@@ -561,6 +602,7 @@ export async function createTeamTaskMessageStreamResponse(params: {
     scopeKey: task.scopeKey,
     scopeType: "room_team_task",
     targetId: task.id,
+    ownerUserId: rawThread.createdByUserId,
     agentName: profile.member.name,
     agentHandle: profile.member.handle,
     modelLabel: profile.initialModelLabel,
@@ -576,6 +618,7 @@ export async function createTeamTaskMessageStreamResponse(params: {
   const messageId = `rtm-${randomUUID().slice(0, 8)}`;
   const attachments = await resolveAndBindMessageAttachments({
     workspaceId: room.workspaceId,
+    userId: params.user.id,
     fileIds: attachmentFileIds,
     roomId: room.id,
     messageId,
@@ -610,6 +653,7 @@ export async function createTeamTaskMessageStreamResponse(params: {
     type: "room_thread_message_added",
     roomId: room.id,
     threadId: rawThread.id,
+    userId: rawThread.createdByUserId,
     message: userMsg,
   });
   if (runningTask) {
@@ -617,6 +661,7 @@ export async function createTeamTaskMessageStreamResponse(params: {
       type: "room_team_task_updated",
       roomId: room.id,
       threadId: rawThread.id,
+      userId: rawThread.createdByUserId,
       task: runningTask,
     });
   }
@@ -693,6 +738,7 @@ export async function createTeamTaskMessageStreamResponse(params: {
               scopeKey: task.scopeKey,
               scopeType: "room_team_task",
               targetId: task.id,
+              ownerUserId: rawThread.createdByUserId,
               agentName: event.agentName,
               agentHandle: event.agentHandle,
               modelLabel: event.modelLabel,
@@ -703,6 +749,7 @@ export async function createTeamTaskMessageStreamResponse(params: {
               roomId: room.id,
               threadId: rawThread.id,
               taskId: task.id,
+              userId: rawThread.createdByUserId,
               agentName: event.agentName,
               agentHandle: event.agentHandle,
               modelLabel: event.modelLabel,
@@ -735,6 +782,7 @@ export async function createTeamTaskMessageStreamResponse(params: {
           type: "room_team_task_updated",
           roomId: room.id,
           threadId: rawThread.id,
+          userId: rawThread.createdByUserId,
           task: failed,
         });
       }
@@ -743,6 +791,7 @@ export async function createTeamTaskMessageStreamResponse(params: {
         roomId: room.id,
         threadId: rawThread.id,
         taskId: task.id,
+        userId: rawThread.createdByUserId,
         error: errMsg,
       });
     } finally {
@@ -770,7 +819,16 @@ export async function promoteRoomMessageToThread(params: {
 
   if (msg.threadId) {
     const existing = await getRoomThreadInRoom(room.id, msg.threadId);
-    if (existing) return existing;
+    if (existing) {
+      if (existing.createdByUserId === params.user.id) {
+        return existing;
+      }
+      if (msg.messageType === "thread_card") {
+        throw new AuthError("仅该二级会话的发起人可查看和操作", 403);
+      }
+      // For a publicly shared `thread_summary`, fall through to open a fresh private thread
+      // owned by the current user seeded only with the public summary.
+    }
   }
 
   const matchedAgent =
@@ -819,6 +877,7 @@ export async function promoteRoomMessageToThread(params: {
       type: "room_thread_message_added",
       roomId: room.id,
       threadId: thread.id,
+      userId: thread.createdByUserId,
       message: seededTrigger,
     });
   }
@@ -845,6 +904,7 @@ export async function promoteRoomMessageToThread(params: {
     type: "room_thread_message_added",
     roomId: room.id,
     threadId: thread.id,
+    userId: thread.createdByUserId,
     message: seededMsg,
   });
 
@@ -854,6 +914,7 @@ export async function promoteRoomMessageToThread(params: {
 export async function previewRoomThreadShare(params: {
   roomId: string;
   threadId: string;
+  userId: string;
 }): Promise<{ summary: string }> {
   const [room, thread] = await Promise.all([
     getRoomRecord(params.roomId),
@@ -861,6 +922,7 @@ export async function previewRoomThreadShare(params: {
   ]);
   if (!room) throw new Error("群聊不存在");
   if (!thread) throw new Error("二级会话不存在");
+  requireRoomThreadOwner(thread, params.userId);
 
   const [messages, trigger, teamTasks] = await Promise.all([
     listRoomThreadMessages(thread.id),
@@ -907,6 +969,7 @@ export async function previewRoomThreadShare(params: {
 export async function publishRoomThreadShare(params: {
   roomId: string;
   threadId: string;
+  userId: string;
   content: string;
 }): Promise<{ message: ChatMessageItem; thread: RoomThreadItem }> {
   const trimmed = params.content.trim();
@@ -918,6 +981,7 @@ export async function publishRoomThreadShare(params: {
   ]);
   if (!room) throw new Error("群聊不存在");
   if (!thread) throw new Error("二级会话不存在");
+  requireRoomThreadOwner(thread, params.userId);
 
   const trigger = await getRoomMessageRecord(room.id, thread.triggerMessageId);
   const replyTo = trigger ? buildReplyPreview(trigger) : undefined;

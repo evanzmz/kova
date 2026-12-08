@@ -24,6 +24,7 @@ export function buildKovaToolContextFromEnv(env: NodeJS.ProcessEnv = process.env
   return {
     serverUrl: readOptionalEnv("KOVA_SERVER_URL", env),
     runtimeToken: readOptionalEnv("KOVA_RUNTIME_TOKEN", env),
+    runToken: readOptionalEnv("KOVA_RUN_JWT", env),
     workspaceId: readOptionalEnv("KOVA_WORKSPACE_ID", env),
     scopeType: readOptionalEnv("KOVA_SCOPE_TYPE", env),
     scopeId: readOptionalEnv("KOVA_SCOPE_ID", env),

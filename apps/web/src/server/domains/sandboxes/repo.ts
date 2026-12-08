@@ -171,12 +171,42 @@ export async function findSandboxInstanceByMachineId(
   return row ? mapInstanceRow(row) : null;
 }
 
-export async function listActiveSandboxInstances(): Promise<SandboxInstanceItem[]> {
+export async function listActiveSandboxInstances(
+  workspaceId?: string
+): Promise<SandboxInstanceItem[]> {
+  const statusCond = inArray(sandboxInstances.status, ["running", "starting"]);
   const rows = await db
     .select()
     .from(sandboxInstances)
-    .where(inArray(sandboxInstances.status, ["running", "starting"]));
+    .where(
+      workspaceId ? and(statusCond, eq(sandboxInstances.workspaceId, workspaceId)) : statusCond
+    );
   return rows.map(mapInstanceRow);
+}
+
+export async function listSandboxInstancesByWorkspace(
+  workspaceId: string
+): Promise<SandboxInstanceItem[]> {
+  const rows = await db
+    .select()
+    .from(sandboxInstances)
+    .where(eq(sandboxInstances.workspaceId, workspaceId));
+  return rows.map(mapInstanceRow);
+}
+
+export async function listSandboxInstancesByTenantAllProviders(
+  workspaceId: string,
+  userId: string
+): Promise<SandboxInstanceItem[]> {
+  const rows = await db
+    .select()
+    .from(sandboxInstances)
+    .where(and(eq(sandboxInstances.workspaceId, workspaceId), eq(sandboxInstances.userId, userId)));
+  return rows.map(mapInstanceRow);
+}
+
+export async function deleteSandboxInstanceRecord(id: string): Promise<void> {
+  await db.delete(sandboxInstances).where(eq(sandboxInstances.id, id));
 }
 
 export async function listSandboxInstancesByProvider(

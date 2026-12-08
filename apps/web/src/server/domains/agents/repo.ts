@@ -1,8 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { and, asc, eq, inArray } from "drizzle-orm";
 import { db } from "@/db";
-import { agentChatMessages, agents } from "@/db/schema";
-import type { MessageAttachment } from "@kova/protocol";
+import { agentChatMessages, agents, users } from "@/db/schema";
+import type { AgentShareStatus, MessageAttachment, WorkspaceRole } from "@kova/protocol";
 import { DEFAULT_LOCAL_USER_ID } from "@kova/storage";
 import type {
   AgentChatMessageItem,
@@ -17,13 +17,32 @@ function toIso(date: Date | string): string {
 
 const VALID_TONES = new Set(["neutral", "blue", "violet", "emerald", "amber"]);
 
-function mapAgentRow(row: typeof agents.$inferSelect): CustomAgentItem {
+function normalizeShareStatus(
+  raw: string | null | undefined,
+  createdByUserId: string | null | undefined
+): AgentShareStatus {
+  if (!createdByUserId) return "approved";
+  if (raw === "pending" || raw === "approved" || raw === "rejected") return raw;
+  return "private";
+}
+
+function mapAgentRow(
+  row: typeof agents.$inferSelect,
+  createdByName?: string | null
+): CustomAgentItem {
   const tone = VALID_TONES.has(row.avatarTone)
     ? (row.avatarTone as CustomAgentItem["avatarTone"])
     : "violet";
   return {
     id: row.id,
     workspaceId: row.workspaceId,
+    createdByUserId: row.createdByUserId ?? undefined,
+    createdByName: createdByName ?? undefined,
+    shareStatus: normalizeShareStatus(row.shareStatus, row.createdByUserId),
+    shareRequestedAt: row.shareRequestedAt ? toIso(row.shareRequestedAt) : undefined,
+    shareReviewedByUserId: row.shareReviewedByUserId ?? undefined,
+    shareReviewedAt: row.shareReviewedAt ? toIso(row.shareReviewedAt) : undefined,
+    shareRejectReason: row.shareRejectReason ?? undefined,
     handle: row.handle,
     name: row.name,
     role: row.role ?? undefined,
@@ -54,23 +73,54 @@ function mapAgentChatMessageRow(row: typeof agentChatMessages.$inferSelect): Age
   };
 }
 
-export async function listCustomAgents(workspaceIds: string[]): Promise<CustomAgentItem[]> {
+export async function listCustomAgents(
+  workspaceIds: string[],
+  options?: { userId?: string; rolesByWorkspace?: Record<string, WorkspaceRole> }
+): Promise<CustomAgentItem[]> {
   if (workspaceIds.length === 0) return [];
   const rows = await db
-    .select()
+    .select({
+      agent: agents,
+      creatorName: users.name,
+    })
     .from(agents)
+    .leftJoin(users, eq(agents.createdByUserId, users.id))
     .where(and(inArray(agents.workspaceId, workspaceIds), eq(agents.isDefault, false)))
     .orderBy(asc(agents.createdAt));
-  return rows.map(mapAgentRow);
+
+  const mapped = rows.map(({ agent, creatorName }) => mapAgentRow(agent, creatorName));
+  if (!options?.userId) {
+    return mapped;
+  }
+
+  const viewerId = options.userId;
+  const roles = options.rolesByWorkspace ?? {};
+  return mapped.filter((agent) => {
+    if (agent.shareStatus === "approved") return true;
+    if (agent.createdByUserId === viewerId) return true;
+    const role = roles[agent.workspaceId];
+    const isAdmin = role === "owner" || role === "admin";
+    return isAdmin && agent.shareStatus === "pending";
+  });
 }
 
 export async function getAgentRecord(agentId: string): Promise<CustomAgentItem | null> {
-  const [row] = await db.select().from(agents).where(eq(agents.id, agentId)).limit(1);
-  return row ? mapAgentRow(row) : null;
+  const [row] = await db
+    .select({
+      agent: agents,
+      creatorName: users.name,
+    })
+    .from(agents)
+    .leftJoin(users, eq(agents.createdByUserId, users.id))
+    .where(eq(agents.id, agentId))
+    .limit(1);
+  return row ? mapAgentRow(row.agent, row.creatorName) : null;
 }
 
 export async function createCustomAgentRecord(input: {
   workspaceId: string;
+  createdByUserId?: string;
+  shareStatus?: AgentShareStatus;
   name: string;
   handle: string;
   role?: string;
@@ -84,17 +134,40 @@ export async function createCustomAgentRecord(input: {
     .trim()
     .toLowerCase()
     .replace(/[^a-z0-9_-]/g, "")
-    .slice(0, 32);
-  const finalHandle = cleanHandle || `agent-${id.slice(-6)}`;
+    .slice(0, 26);
+  const baseHandle = cleanHandle || `agent-${id.slice(-6)}`;
+
+  const existingRows = await db
+    .select({ handle: agents.handle })
+    .from(agents)
+    .where(eq(agents.workspaceId, input.workspaceId));
+  const existingHandles = new Set(existingRows.map((r) => r.handle.toLowerCase()));
+  let finalHandle = baseHandle;
+  let suffix = 2;
+  while (existingHandles.has(finalHandle.toLowerCase())) {
+    finalHandle = `${baseHandle}-${suffix}`;
+    suffix += 1;
+  }
+
   const avatarText = (input.avatarText?.trim() || cleanName.slice(0, 2) || "AI").slice(0, 2);
   const avatarTone =
     input.avatarTone && VALID_TONES.has(input.avatarTone) ? input.avatarTone : "violet";
+  const shareStatus: AgentShareStatus = input.shareStatus ?? "private";
+  const now = new Date();
 
   const [inserted] = await db
     .insert(agents)
     .values({
       id,
       workspaceId: input.workspaceId,
+      createdByUserId: input.createdByUserId ?? null,
+      shareStatus,
+      ...(shareStatus === "approved" && input.createdByUserId
+        ? {
+            shareReviewedByUserId: input.createdByUserId,
+            shareReviewedAt: now,
+          }
+        : {}),
       handle: finalHandle,
       name: cleanName,
       role: input.role?.trim() || null,
@@ -102,10 +175,87 @@ export async function createCustomAgentRecord(input: {
       avatarText,
       avatarTone,
       isDefault: false,
+      createdAt: now,
     })
     .returning();
 
-  return mapAgentRow(inserted);
+  const creatorRow = input.createdByUserId
+    ? await db
+        .select({ name: users.name })
+        .from(users)
+        .where(eq(users.id, input.createdByUserId))
+        .limit(1)
+    : [];
+
+  return mapAgentRow(inserted, creatorRow[0]?.name);
+}
+
+export async function updateCustomAgentRecord(
+  agentId: string,
+  patch: {
+    name?: string;
+    role?: string | null;
+    systemPrompt?: string | null;
+    avatarText?: string;
+    avatarTone?: CustomAgentItem["avatarTone"];
+  }
+): Promise<CustomAgentItem | null> {
+  const [existing] = await db
+    .select()
+    .from(agents)
+    .where(and(eq(agents.id, agentId), eq(agents.isDefault, false)))
+    .limit(1);
+  if (!existing) return null;
+
+  const updates: Partial<typeof agents.$inferInsert> = {};
+  if (patch.name !== undefined && patch.name.trim()) {
+    updates.name = patch.name.trim();
+  }
+  if (patch.role !== undefined) {
+    updates.role = patch.role?.trim() || null;
+  }
+  if (patch.systemPrompt !== undefined) {
+    updates.systemPrompt = patch.systemPrompt?.trim() || null;
+  }
+  if (patch.avatarText !== undefined && patch.avatarText.trim()) {
+    updates.avatarText = patch.avatarText.trim().slice(0, 2);
+  }
+  if (patch.avatarTone !== undefined && VALID_TONES.has(patch.avatarTone)) {
+    updates.avatarTone = patch.avatarTone;
+  }
+
+  if (Object.keys(updates).length > 0) {
+    await db.update(agents).set(updates).where(eq(agents.id, agentId));
+  }
+  return getAgentRecord(agentId);
+}
+
+export async function updateCustomAgentShareState(
+  agentId: string,
+  patch: {
+    shareStatus: AgentShareStatus;
+    shareRequestedAt?: Date | null;
+    shareReviewedByUserId?: string | null;
+    shareReviewedAt?: Date | null;
+    shareRejectReason?: string | null;
+  }
+): Promise<CustomAgentItem | null> {
+  await db
+    .update(agents)
+    .set({
+      shareStatus: patch.shareStatus,
+      ...(patch.shareRequestedAt !== undefined ? { shareRequestedAt: patch.shareRequestedAt } : {}),
+      ...(patch.shareReviewedByUserId !== undefined
+        ? { shareReviewedByUserId: patch.shareReviewedByUserId }
+        : {}),
+      ...(patch.shareReviewedAt !== undefined ? { shareReviewedAt: patch.shareReviewedAt } : {}),
+      ...(patch.shareRejectReason !== undefined
+        ? { shareRejectReason: patch.shareRejectReason }
+        : {}),
+    })
+    .where(and(eq(agents.id, agentId), eq(agents.isDefault, false)));
+
+  return getAgentRecord(agentId);
 }
 
 export async function deleteCustomAgentRecord(agentId: string): Promise<boolean> {

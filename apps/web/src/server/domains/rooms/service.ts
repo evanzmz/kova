@@ -5,6 +5,8 @@ import { db } from "@/db";
 import { roomMessages } from "@/db/schema";
 import { deleteAgentSessionSnapshot, runAgent } from "@/server/agent";
 import { getAgentRecord } from "@/server/domains/agents/repo";
+import { isMachineAccessibleToUser } from "@/server/domains/auth/guard";
+import { AuthError, isUserRoomMember } from "@/server/domains/auth/session";
 import { evaluateRoomRouting } from "@/server/domains/providers/decision";
 import {
   pickDefaultRoomAgent,
@@ -126,11 +128,12 @@ export async function addMemberToRoom(
   input:
     | { kind: "custom_agent"; agentId: string }
     | { kind: "local_runtime"; runtimeId: string }
-    | { kind: "human"; userId: string }
+    | { kind: "human"; userId: string },
+  actorUserId?: string
 ): Promise<Room> {
   const room = await getRoomRecord(roomId);
   if (!room) {
-    throw new Error("群聊不存在");
+    throw new AuthError("群聊不存在", 404);
   }
 
   let nextMember: RoomMember;
@@ -138,7 +141,10 @@ export async function addMemberToRoom(
   if (input.kind === "custom_agent") {
     const custom = await getAgentRecord(input.agentId);
     if (!custom || custom.workspaceId !== room.workspaceId) {
-      throw new Error("智能体不存在");
+      throw new AuthError("智能体不存在", 404);
+    }
+    if (custom.shareStatus !== "approved") {
+      throw new AuthError("该智能体尚未分享审批通过，请先申请分享并由管理员通过后再拉入群聊", 403);
     }
     if (room.members.some((m) => m.id === custom.id || m.agentId === custom.id)) {
       return room;
@@ -157,10 +163,13 @@ export async function addMemberToRoom(
   } else if (input.kind === "local_runtime") {
     const rtWithMachine = await getAgentRuntimeWithMachine(input.runtimeId);
     if (!rtWithMachine || rtWithMachine.machine.workspaceId !== room.workspaceId) {
-      throw new Error("本地智能体不存在");
+      throw new AuthError("本地智能体不存在", 404);
     }
     if (rtWithMachine.machine.kind !== "local") {
-      throw new Error("仅支持将本地桥接 CLI 智能体拉入群聊");
+      throw new AuthError("仅支持将本地桥接 CLI 智能体拉入群聊", 400);
+    }
+    if (!isMachineAccessibleToUser(rtWithMachine.machine, room.workspaceId, actorUserId)) {
+      throw new AuthError("无权添加他人私有本地机器节点", 403);
     }
     const memberId = `runtime-${rtWithMachine.runtime.id}`;
     if (room.members.some((m) => m.id === memberId || m.runtimeId === rtWithMachine.runtime.id)) {
@@ -255,12 +264,13 @@ export async function resetRoomConversation(roomId: string): Promise<void> {
 export async function deleteRoomMessage(
   roomId: string,
   messageId: string,
-  userId: string
+  userId: string,
+  options?: { canDeleteAny?: boolean }
 ): Promise<boolean> {
   const existing = await getRoomMessageRecord(roomId, messageId);
   if (!existing) return false;
-  if (existing.senderId !== userId) {
-    throw new Error("仅可撤回或删除自己发送的消息");
+  if (existing.senderId !== userId && !options?.canDeleteAny) {
+    throw new AuthError("仅可撤回或删除自己发送的消息", 403);
   }
   const deleted = await deleteRoomMessageRecord(roomId, messageId);
   if (deleted) {
@@ -334,6 +344,7 @@ export async function createRoomMessageStreamResponse(params: {
   const messageId = `msg-${randomUUID().slice(0, 8)}`;
   const attachments = await resolveAndBindMessageAttachments({
     workspaceId: room.workspaceId,
+    userId: sender.id,
     fileIds: attachmentFileIds,
     roomId: room.id,
     messageId,
@@ -392,7 +403,10 @@ export async function createRoomMessageStreamResponse(params: {
 
   if (primaryAgent) {
     const [primaryResolved, unseenRoomMessages] = await Promise.all([
-      resolveAgentExecutionProfile(primaryAgent, params.runtimeId),
+      resolveAgentExecutionProfile(primaryAgent, params.runtimeId, {
+        actorUserId: sender.id,
+        workspaceId: room.workspaceId,
+      }),
       collectUnseenRoomMessages(room.id, messageId),
     ]);
 
@@ -478,7 +492,10 @@ export async function createRoomMessageStreamResponse(params: {
   let primaryProfile: ResolvedRoomAgentProfile | null = null;
 
   if (primaryAgent) {
-    primaryProfile = await resolveAgentExecutionProfile(primaryAgent, params.runtimeId);
+    primaryProfile = await resolveAgentExecutionProfile(primaryAgent, params.runtimeId, {
+      actorUserId: sender.id,
+      workspaceId: room.workspaceId,
+    });
 
     const acquired = await acquireAgentRunLock(scopeKey, runId, {
       scopeKey,
@@ -653,17 +670,37 @@ export async function dispatchQueuedRoomFollowUp(roomId: string): Promise<void> 
   const room = await getRoomRecord(roomId);
   if (!room) return;
 
+  const activePending = pending.filter((item) => isUserRoomMember(room, item.userId));
+  if (activePending.length === 0) return;
+
   // Group by targetAgentMemberId: process the first target agent now and re-enqueue remaining distinct agents
-  const firstTargetId = pending[0].targetAgentMemberId ?? null;
-  const currentBatch = pending.filter(
+  const firstTargetId = activePending[0].targetAgentMemberId ?? null;
+  const currentBatch = activePending.filter(
     (item) => (item.targetAgentMemberId ?? null) === firstTargetId
   );
-  const remaining = pending.filter((item) => (item.targetAgentMemberId ?? null) !== firstTargetId);
+  const remaining = activePending.filter(
+    (item) => (item.targetAgentMemberId ?? null) !== firstTargetId
+  );
 
   const targetMember =
     (firstTargetId ? room.members.find((m) => m.id === firstTargetId) : undefined) ??
     pickDefaultRoomAgent(room);
-  const profile = await resolveAgentExecutionProfile(targetMember, currentBatch[0]?.runtimeId);
+  let profile: ResolvedRoomAgentProfile;
+  try {
+    profile = await resolveAgentExecutionProfile(targetMember, currentBatch[0]?.runtimeId, {
+      actorUserId: currentBatch[0]?.userId,
+      workspaceId: room.workspaceId,
+    });
+  } catch (err) {
+    console.warn(
+      "[kova-room-queue] Dropping inaccessible queued follow-up:",
+      err instanceof Error ? err.message : String(err)
+    );
+    for (const item of remaining) {
+      await enqueueRoomFollowUp(room.id, item).catch(() => {});
+    }
+    return;
+  }
 
   const scopeKey = makeRoomScopeKey(room.id);
   const runId = randomUUID();

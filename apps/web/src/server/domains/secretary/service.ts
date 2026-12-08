@@ -9,7 +9,10 @@ import {
 import { createSseResponse } from "@/server/infra/sse";
 import { getDefaultMembers, readWorkbenchStore } from "@/server/domains/workbench/service";
 import { deleteAgentSessionSnapshot, runAgent } from "@/server/agent";
-import { resolveAndBindMessageAttachments } from "@/server/domains/files/service";
+import {
+  assertAttachableWorkspaceFiles,
+  resolveAndBindMessageAttachments,
+} from "@/server/domains/files/service";
 import { compileSecretaryContext, type SecretaryWorkspaceIndex } from "@kova/context-engine";
 import { DEFAULT_LOCAL_USER_ID } from "@kova/storage";
 import {
@@ -119,6 +122,12 @@ export async function createSecretaryMessageStreamResponse(params: {
   const runId = randomUUID();
   const startedAt = new Date().toISOString();
 
+  await assertAttachableWorkspaceFiles({
+    workspaceId,
+    userId,
+    fileIds: attachmentFileIds,
+  });
+
   const acquired = await acquireAgentRunLock(scopeKey, runId, {
     scopeKey,
     scopeType: "secretary",
@@ -138,6 +147,7 @@ export async function createSecretaryMessageStreamResponse(params: {
 
   const attachments = await resolveAndBindMessageAttachments({
     workspaceId,
+    userId,
     fileIds: attachmentFileIds,
   });
 
@@ -154,6 +164,7 @@ export async function createSecretaryMessageStreamResponse(params: {
   if (attachments.length > 0) {
     await resolveAndBindMessageAttachments({
       workspaceId,
+      userId,
       fileIds: attachmentFileIds,
       messageId: userMessage.id,
     });

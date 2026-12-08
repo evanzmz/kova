@@ -37,6 +37,12 @@ export function isTextPreviewableFile(mimeType: string, filename?: string): bool
   );
 }
 
+export function isMarkdownFile(mimeType: string, filename?: string): boolean {
+  const lowerMime = (mimeType || "").toLowerCase();
+  if (lowerMime.includes("markdown")) return true;
+  return Boolean(filename && /\.(md|markdown|mdx)$/i.test(filename));
+}
+
 export function isPdfFile(mimeType: string, filename?: string): boolean {
   if ((mimeType || "").toLowerCase().includes("pdf")) return true;
   return Boolean(filename && /\.pdf$/i.test(filename));
@@ -48,12 +54,14 @@ async function uploadDirect(params: {
   roomId?: string;
   taskId?: string;
   sessionId?: string;
+  visibilityScope?: "workspace" | "personal";
 }): Promise<WorkspaceFileItem> {
   const form = new FormData();
   form.set("workspaceId", params.workspaceId);
   if (params.roomId) form.set("roomId", params.roomId);
   if (params.taskId) form.set("taskId", params.taskId);
   if (params.sessionId) form.set("sessionId", params.sessionId);
+  if (params.visibilityScope) form.set("visibilityScope", params.visibilityScope);
   form.set("file", params.file);
 
   const res = await fetch("/api/files/upload", {
@@ -82,11 +90,12 @@ export async function uploadWorkspaceFileClient(params: {
   roomId?: string;
   taskId?: string;
   sessionId?: string;
+  visibilityScope?: "workspace" | "personal";
 }): Promise<WorkspaceFileItem> {
-  const { workspaceId, file, roomId, taskId, sessionId } = params;
+  const { workspaceId, file, roomId, taskId, sessionId, visibilityScope } = params;
 
   if (file.size <= PRESIGN_THRESHOLD_BYTES) {
-    return uploadDirect({ workspaceId, file, roomId, taskId, sessionId });
+    return uploadDirect({ workspaceId, file, roomId, taskId, sessionId, visibilityScope });
   }
 
   try {
@@ -98,6 +107,10 @@ export async function uploadWorkspaceFileClient(params: {
         filename: file.name,
         mimeType: file.type || "application/octet-stream",
         size: file.size,
+        roomId,
+        taskId,
+        sessionId,
+        visibilityScope,
       }),
     });
     const presignData = (await presignRes.json().catch(() => ({}))) as {
@@ -148,5 +161,5 @@ export async function uploadWorkspaceFileClient(params: {
     }
   }
 
-  return uploadDirect({ workspaceId, file, roomId, taskId, sessionId });
+  return uploadDirect({ workspaceId, file, roomId, taskId, sessionId, visibilityScope });
 }

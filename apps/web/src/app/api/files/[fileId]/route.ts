@@ -1,18 +1,17 @@
 import { NextResponse } from "next/server";
 import {
-  authErrorResponse,
-  requireAuthUser,
-  requireRoomMember,
-  requireWorkspaceMember,
-} from "@/server/domains/auth/session";
+  requireAuthContext,
+  requireWorkspacePermission,
+  requireWorkspaceResourcePermission,
+} from "@/server/domains/auth/guard";
+import { authErrorResponse } from "@/server/domains/auth/session";
 import {
+  assertWorkspaceFileVisible,
   deleteWorkspaceFile,
   getWorkspaceFileById,
   readWorkspaceFileBinary,
   resolveWorkspaceFileDownloadUrl,
-  WorkspaceFileError,
 } from "@/server/domains/files/service";
-import { getRoomRecord } from "@/server/domains/rooms/repo";
 
 function encodeContentDisposition(filename: string, inline: boolean): string {
   const type = inline ? "inline" : "attachment";
@@ -25,19 +24,14 @@ export async function GET(
   context: { params: Promise<{ fileId: string }> }
 ): Promise<Response> {
   try {
-    const user = await requireAuthUser();
+    const ctx = await requireAuthContext(request);
     const { fileId } = await context.params;
     const meta = await getWorkspaceFileById(fileId);
     if (!meta) {
       return NextResponse.json({ error: "文件不存在" }, { status: 404 });
     }
-    await requireWorkspaceMember(user.id, meta.workspaceId);
-    if (meta.roomId) {
-      const room = await getRoomRecord(meta.roomId);
-      if (room) {
-        requireRoomMember(room, user.id);
-      }
-    }
+    requireWorkspacePermission(ctx, meta.workspaceId, "file:read");
+    await assertWorkspaceFileVisible(meta, ctx.user.id);
 
     const { searchParams } = new URL(request.url);
     const forceDownload = searchParams.get("download") === "1";
@@ -70,38 +64,33 @@ export async function GET(
       },
     });
   } catch (error) {
-    if (error instanceof WorkspaceFileError) {
-      return NextResponse.json({ error: error.message }, { status: error.statusCode });
-    }
     return authErrorResponse(error, "读取文件失败");
   }
 }
 
 export async function DELETE(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ fileId: string }> }
 ): Promise<NextResponse> {
   try {
-    const user = await requireAuthUser();
+    const ctx = await requireAuthContext(request);
     const { fileId } = await context.params;
     const meta = await getWorkspaceFileById(fileId);
     if (!meta) {
       return NextResponse.json({ error: "文件不存在" }, { status: 404 });
     }
-    await requireWorkspaceMember(user.id, meta.workspaceId);
-    if (meta.roomId) {
-      const room = await getRoomRecord(meta.roomId);
-      if (room) {
-        requireRoomMember(room, user.id);
-      }
-    }
+    await assertWorkspaceFileVisible(meta, ctx.user.id);
+    requireWorkspaceResourcePermission(ctx, {
+      workspaceId: meta.workspaceId,
+      ownPermission: "file:delete_own",
+      anyPermission: "file:delete_any",
+      ownerUserId: meta.userId,
+      forbiddenMessage: "仅文件上传者或工作区管理员可删除此文件",
+    });
 
     const deleted = await deleteWorkspaceFile(fileId);
     return NextResponse.json({ ok: true, file: deleted });
   } catch (error) {
-    if (error instanceof WorkspaceFileError) {
-      return NextResponse.json({ error: error.message }, { status: error.statusCode });
-    }
     return authErrorResponse(error, "删除文件失败");
   }
 }

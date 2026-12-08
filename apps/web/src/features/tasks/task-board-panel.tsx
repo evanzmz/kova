@@ -24,6 +24,10 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import {
+  canDeleteTask as canDeleteTaskByRole,
+  canEditTask as canEditTaskByRole,
+} from "@kova/protocol";
 import { useWorkbenchStore } from "@/stores/workbench-store";
 import {
   TASK_PRIORITIES,
@@ -64,6 +68,15 @@ export function TaskBoardPanel({
   const createOpen = useWorkbenchStore((s) => s.createTaskOpen);
   const createStatus = useWorkbenchStore((s) => s.createTaskStatus);
   const allTaskSessions = useWorkbenchStore((s) => s.store?.taskSessions);
+  const currentUser = useWorkbenchStore((s) => s.currentUser);
+  const activeWorkspaceId = useWorkbenchStore((s) => s.activeWorkspaceId);
+  const rolesByWorkspace = useWorkbenchStore((s) => s.store?.rolesByWorkspace);
+  const currentRole = rolesByWorkspace?.[activeWorkspaceId] ?? "member";
+  const canEditTask = (task: TaskItem): boolean =>
+    canEditTaskByRole(currentRole, task, currentUser);
+  const canDeleteTask = (task: TaskItem): boolean =>
+    canDeleteTaskByRole(currentRole, task, currentUser?.id);
+  const workspaceRooms = useMemo(() => Object.values(roomsById), [roomsById]);
 
   const setViewMode = useWorkbenchStore((s) => s.setTaskViewMode);
   const setScope = useWorkbenchStore((s) => s.setTaskScope);
@@ -278,7 +291,9 @@ export function TaskBoardPanel({
           onOpenCreate={openCreateDialog}
           onOpenTask={openTaskTab}
           onStartTaskSession={(task) => void startTaskSession(task)}
+          canEditTask={canEditTask}
           onMoveTaskStatus={(taskId, status) => void updateTask(taskId, { status })}
+          canDeleteTask={canDeleteTask}
           onDeleteTask={(taskId) => void deleteTask(taskId)}
         />
       ) : (
@@ -288,7 +303,9 @@ export function TaskBoardPanel({
           sessionCountByTaskId={sessionCountByTaskId}
           onOpenTask={openTaskTab}
           onStartTaskSession={(task) => void startTaskSession(task)}
+          canEditTask={canEditTask}
           onUpdateTask={(taskId, patch) => void updateTask(taskId, patch)}
+          canDeleteTask={canDeleteTask}
           onDeleteTask={(taskId) => void deleteTask(taskId)}
           onReorderTasks={(src, target, pos) => void reorderTasks(src, target, pos)}
         />
@@ -300,6 +317,8 @@ export function TaskBoardPanel({
         status={createStatus}
         onStatusChange={setCreateStatus}
         defaultAssigneeName={defaultAssigneeName}
+        rooms={workspaceRooms}
+        defaultRoomId={effectiveScope === "room" ? activeRoomId : ""}
         onCreateTask={createTask}
       />
     </section>

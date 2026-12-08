@@ -91,6 +91,7 @@ export function createChatSlice(set: WorkbenchSet, get: WorkbenchGet) {
     errorByRoom: {} as Record<string, string | null>,
     draftsByRoomThread: {} as Record<string, ComposerValue>,
     streamingByRoomThread: {} as Record<string, StreamingDraftState>,
+    loadingByRoomThread: {} as Record<string, boolean>,
     errorByRoomThread: {} as Record<string, string | null>,
     streamingByRoomTeamTask: {} as Record<string, StreamingDraftState>,
     errorByRoomTeamTask: {} as Record<string, string | null>,
@@ -129,11 +130,7 @@ export function createChatSlice(set: WorkbenchSet, get: WorkbenchGet) {
       const triggerAi = Boolean(matchedAgent) || roomAutoReply;
       const scopeKey = `room:${roomId}`;
       const roomWorkspaceId = targetRoom?.workspaceId || get().activeWorkspaceId;
-      const { scopePrefs, effectiveConnectors, modelOverride } = resolveExecutionContext(
-        scopeKey,
-        "room",
-        roomWorkspaceId
-      );
+      const { effectiveConnectors } = resolveExecutionContext(scopeKey, "room", roomWorkspaceId);
 
       const hadExistingStream = Boolean(get().streamingByRoom[roomId]);
       const initialAgent =
@@ -172,8 +169,6 @@ export function createChatSlice(set: WorkbenchSet, get: WorkbenchGet) {
             attachmentFileIds: payload.attachmentFileIds,
             replyToMessageId: payload.replyToMessageId,
             triggerAi,
-            modelOverride,
-            thinkingLevel: scopePrefs?.thinkingLevel,
             enabledConnectorIds: effectiveConnectors,
           }),
           signal: controller.signal,
@@ -445,12 +440,25 @@ export function createChatSlice(set: WorkbenchSet, get: WorkbenchGet) {
     },
 
     loadRoomThreadMessages: async (roomId: string, threadId: string): Promise<void> => {
+      set((state) => ({
+        loadingByRoomThread: { ...state.loadingByRoomThread, [threadId]: true },
+        errorByRoomThread: { ...state.errorByRoomThread, [threadId]: null },
+      }));
       try {
         const res = await fetch(
           `/api/rooms/${encodeURIComponent(roomId)}/threads/${encodeURIComponent(threadId)}/messages`,
           { cache: "no-store" }
         );
-        if (!res.ok) return;
+        if (!res.ok) {
+          const errPayload = (await res.json().catch(() => ({}))) as { error?: string };
+          set((state) => ({
+            errorByRoomThread: {
+              ...state.errorByRoomThread,
+              [threadId]: errPayload.error ?? `加载会话历史失败 (${res.status})`,
+            },
+          }));
+          return;
+        }
         const data = (await res.json()) as {
           thread?: RoomThreadItem;
           tasks?: RoomTeamTaskItem[];
@@ -486,8 +494,17 @@ export function createChatSlice(set: WorkbenchSet, get: WorkbenchGet) {
             },
           };
         });
-      } catch {
-        // Keep existing messages on transient failure
+      } catch (error) {
+        set((state) => ({
+          errorByRoomThread: {
+            ...state.errorByRoomThread,
+            [threadId]: error instanceof Error ? error.message : "加载会话历史失败",
+          },
+        }));
+      } finally {
+        set((state) => ({
+          loadingByRoomThread: { ...state.loadingByRoomThread, [threadId]: false },
+        }));
       }
     },
 
@@ -1407,21 +1424,98 @@ export function createChatSlice(set: WorkbenchSet, get: WorkbenchGet) {
         };
       }),
 
-    toggleWorkspaceConnector: (workspaceId: string, connectorId: string, enabled: boolean) =>
-      set((state) => {
-        const current =
-          state.enabledConnectorsByWorkspace[workspaceId] ?? getDefaultWorkspaceConnectorIds();
-        const nextSet = new Set(current);
-        if (enabled) nextSet.add(connectorId);
-        else nextSet.delete(connectorId);
+    toggleWorkspaceConnector: async (
+      workspaceId: string,
+      connectorId: string,
+      enabled: boolean
+    ): Promise<{ ok: boolean; error?: string }> => {
+      const prevState = get();
+      const prevList =
+        prevState.enabledConnectorsByWorkspace[workspaceId] ??
+        prevState.store?.workspaces.find((w) => w.id === workspaceId)?.enabledConnectorIds ??
+        getDefaultWorkspaceConnectorIds();
+      const nextSet = new Set(prevList);
+      if (enabled) nextSet.add(connectorId);
+      else nextSet.delete(connectorId);
+      const nextList = Array.from(nextSet);
 
-        return {
+      set((state) => ({
+        enabledConnectorsByWorkspace: {
+          ...state.enabledConnectorsByWorkspace,
+          [workspaceId]: nextList,
+        },
+        ...(state.store
+          ? {
+              store: {
+                ...state.store,
+                workspaces: state.store.workspaces.map((w) =>
+                  w.id === workspaceId ? { ...w, enabledConnectorIds: nextList } : w
+                ),
+              },
+            }
+          : {}),
+      }));
+
+      try {
+        const res = await fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/connectors`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ enabledConnectorIds: nextList }),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          enabledConnectorIds?: string[];
+          error?: string;
+        };
+        if (!res.ok) {
+          set((state) => ({
+            enabledConnectorsByWorkspace: {
+              ...state.enabledConnectorsByWorkspace,
+              [workspaceId]: prevList,
+            },
+            ...(state.store
+              ? {
+                  store: {
+                    ...state.store,
+                    workspaces: state.store.workspaces.map((w) =>
+                      w.id === workspaceId ? { ...w, enabledConnectorIds: prevList } : w
+                    ),
+                  },
+                }
+              : {}),
+          }));
+          return { ok: false, error: data.error ?? `保存连接器配置失败 (${res.status})` };
+        }
+        if (Array.isArray(data.enabledConnectorIds)) {
+          set((state) => ({
+            enabledConnectorsByWorkspace: {
+              ...state.enabledConnectorsByWorkspace,
+              [workspaceId]: data.enabledConnectorIds!,
+            },
+            ...(state.store
+              ? {
+                  store: {
+                    ...state.store,
+                    workspaces: state.store.workspaces.map((w) =>
+                      w.id === workspaceId
+                        ? { ...w, enabledConnectorIds: data.enabledConnectorIds }
+                        : w
+                    ),
+                  },
+                }
+              : {}),
+          }));
+        }
+        return { ok: true };
+      } catch (error) {
+        set((state) => ({
           enabledConnectorsByWorkspace: {
             ...state.enabledConnectorsByWorkspace,
-            [workspaceId]: Array.from(nextSet),
+            [workspaceId]: prevList,
           },
-        };
-      }),
+        }));
+        return { ok: false, error: error instanceof Error ? error.message : "保存连接器配置失败" };
+      }
+    },
 
     runPiCommand: async ({
       command,

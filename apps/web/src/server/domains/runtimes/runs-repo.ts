@@ -350,6 +350,7 @@ async function reapSingleAgentRunRow(
   if (row.scopeType === "task_session") {
     await publishWorkbenchEvent({
       type: "task_session_stream_end",
+      userId: row.userId ?? undefined,
       sessionId: row.scopeId,
       error: reason,
     });
@@ -370,10 +371,17 @@ async function reapSingleAgentRunRow(
 
     if (taskRow) {
       const mapped = mapRoomTeamTaskRow(taskRow);
+      const [parentThread] = await db
+        .select({ createdByUserId: roomThreads.createdByUserId })
+        .from(roomThreads)
+        .where(eq(roomThreads.id, mapped.threadId))
+        .limit(1);
+      const threadOwnerId = parentThread?.createdByUserId ?? row.userId ?? undefined;
       await publishWorkbenchEvent({
         type: "room_team_task_updated",
         roomId: mapped.roomId,
         threadId: mapped.threadId,
+        userId: threadOwnerId,
         task: mapped,
       });
       await publishWorkbenchEvent({
@@ -381,6 +389,7 @@ async function reapSingleAgentRunRow(
         roomId: mapped.roomId,
         threadId: mapped.threadId,
         taskId: mapped.id,
+        userId: threadOwnerId,
         error: reason,
       });
       void import("@/server/domains/rooms/team-orchestrator")
@@ -404,6 +413,7 @@ async function reapSingleAgentRunRow(
         type: "room_thread_stream_end",
         roomId: existingThread.roomId,
         threadId: existingThread.id,
+        userId: existingThread.createdByUserId,
         error: reason,
       });
       void import("@/server/domains/rooms/team-orchestrator")
@@ -436,6 +446,7 @@ async function reapSingleAgentRunRow(
           type: "room_thread_stream_end",
           roomId: threadRow.roomId,
           threadId: row.scopeId,
+          userId: threadRow.createdByUserId,
           error: reason,
         });
       }

@@ -64,7 +64,7 @@ export const BUILTIN_VOLUME_TOOLS: readonly KovaToolDefinition[] = [
       const rel = typeof args.path === "string" ? args.path.trim() : "";
 
       // In local laptop bridge mode without `/kova/*` volume mounts, fall back to control-plane API
-      if (!hasLocalVolumeMount(ctx, scope) && ctx.serverUrl && ctx.runtimeToken) {
+      if (!hasLocalVolumeMount(ctx, scope) && ctx.serverUrl && (ctx.runToken || ctx.runtimeToken)) {
         const qs = new URLSearchParams({ scope, action: "list" });
         if (rel) qs.set("path", rel);
         const data = await callControlPlaneJson<{
@@ -124,7 +124,7 @@ export const BUILTIN_VOLUME_TOOLS: readonly KovaToolDefinition[] = [
         return { isError: true, content: [{ type: "text", text: "缺少 path 参数" }] };
       }
 
-      if (!hasLocalVolumeMount(ctx, scope) && ctx.serverUrl && ctx.runtimeToken) {
+      if (!hasLocalVolumeMount(ctx, scope) && ctx.serverUrl && (ctx.runToken || ctx.runtimeToken)) {
         const qs = new URLSearchParams({ scope, action: "read", path: rel });
         const data = await callControlPlaneJson<{ content: string }>(
           ctx,
@@ -179,7 +179,7 @@ export const BUILTIN_VOLUME_TOOLS: readonly KovaToolDefinition[] = [
         return { isError: true, content: [{ type: "text", text: "缺少 path 参数" }] };
       }
 
-      if (!hasLocalVolumeMount(ctx, scope) && ctx.serverUrl && ctx.runtimeToken) {
+      if (!hasLocalVolumeMount(ctx, scope) && ctx.serverUrl && (ctx.runToken || ctx.runtimeToken)) {
         const saved = await callControlPlaneJson<{ storageKey: string; bytes: number }>(
           ctx,
           "/api/internal/tools/files",

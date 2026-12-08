@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { authenticateDaemonRequest } from "@/server/infra/daemon-auth";
+import { requireInternalToolAuth } from "@/server/infra/daemon-auth";
 import {
   type InternalFileScope,
   InternalToolError,
@@ -19,10 +19,14 @@ function parseScope(raw: string | null | undefined): InternalFileScope {
 }
 
 export async function GET(request: Request): Promise<NextResponse> {
-  const auth = await authenticateDaemonRequest(request);
-  if (!auth) {
-    return NextResponse.json({ error: "无效或已吊销的运行时凭证" }, { status: 401 });
+  const guard = await requireInternalToolAuth(request, {
+    connectorId: "workspace-files",
+    permission: "file:read",
+  });
+  if (!guard.ok) {
+    return guard.response;
   }
+  const { auth } = guard;
 
   try {
     const url = new URL(request.url);
@@ -36,6 +40,7 @@ export async function GET(request: Request): Promise<NextResponse> {
       }
       const file = await readInternalStorageFile({
         workspaceId: auth.workspaceId,
+        userId: auth.userId,
         scope,
         path: relPath,
       });
@@ -44,6 +49,7 @@ export async function GET(request: Request): Promise<NextResponse> {
 
     const listing = await listInternalStorageFiles({
       workspaceId: auth.workspaceId,
+      userId: auth.userId,
       scope,
       path: relPath,
     });
@@ -61,10 +67,14 @@ export async function GET(request: Request): Promise<NextResponse> {
 }
 
 export async function POST(request: Request): Promise<NextResponse> {
-  const auth = await authenticateDaemonRequest(request);
-  if (!auth) {
-    return NextResponse.json({ error: "无效或已吊销的运行时凭证" }, { status: 401 });
+  const guard = await requireInternalToolAuth(request, {
+    connectorId: "workspace-files",
+    permission: "file:upload",
+  });
+  if (!guard.ok) {
+    return guard.response;
   }
+  const { auth } = guard;
 
   try {
     const body = (await request.json()) as {
@@ -88,6 +98,7 @@ export async function POST(request: Request): Promise<NextResponse> {
 
     const saved = await writeInternalStorageFile({
       workspaceId: auth.workspaceId,
+      userId: auth.userId,
       scope,
       path: body.path,
       content: body.content,

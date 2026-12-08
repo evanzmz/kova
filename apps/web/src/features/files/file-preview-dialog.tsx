@@ -2,9 +2,11 @@
 
 import {
   CheckIcon,
+  CodeIcon,
   CopyIcon,
   DownloadIcon,
   ExternalLinkIcon,
+  EyeIcon,
   FileCodeIcon,
   FileIcon,
   FileTextIcon,
@@ -13,6 +15,7 @@ import {
   SparklesIcon,
 } from "lucide-react";
 import { type ReactElement, useEffect, useState } from "react";
+import { MarkdownContent } from "@/components/shared/markdown-content";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import {
@@ -24,7 +27,14 @@ import {
   DialogPopup,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { formatFileSize, isImageFile, isPdfFile, isTextPreviewableFile } from "@/lib/file-upload";
+import { SegmentedControl, SegmentedControlItem } from "@/components/ui/segmented-control";
+import {
+  formatFileSize,
+  isImageFile,
+  isMarkdownFile,
+  isPdfFile,
+  isTextPreviewableFile,
+} from "@/lib/file-upload";
 
 export interface PreviewableFileRef {
   id: string;
@@ -48,13 +58,16 @@ export function FilePreviewDialog({ file, onClose }: FilePreviewDialogProps): Re
     error: string | null;
   } | null>(null);
   const [copiedPath, setCopiedPath] = useState(false);
+  const [rawViewFileId, setRawViewFileId] = useState<string | null>(null);
 
   const isImg = file ? isImageFile(file.mimeType, file.filename) : false;
   const isPdf = file ? isPdfFile(file.mimeType, file.filename) : false;
+  const isMarkdown = file ? !isImg && isMarkdownFile(file.mimeType, file.filename) : false;
   const isText = file ? !isImg && isTextPreviewableFile(file.mimeType, file.filename) : false;
 
   const currentFileId = file?.id ?? null;
   const currentDownloadUrl = file?.downloadUrl ?? null;
+  const showRawMarkdown = Boolean(currentFileId && rawViewFileId === currentFileId);
 
   useEffect(() => {
     if (!currentFileId || !currentDownloadUrl || !isText) {
@@ -189,9 +202,37 @@ export function FilePreviewDialog({ file, onClose }: FilePreviewDialogProps): Re
                     {loadError}
                   </div>
                 ) : (
-                  <pre className="overflow-x-auto rounded-xl border bg-muted/40 p-4 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap text-foreground">
-                    {textContent ?? ""}
-                  </pre>
+                  <div className="space-y-3">
+                    {isMarkdown && (
+                      <div className="flex justify-end">
+                        <SegmentedControl size="sm">
+                          <SegmentedControlItem
+                            data-checked={!showRawMarkdown ? "" : undefined}
+                            onClick={() => setRawViewFileId(null)}
+                          >
+                            <EyeIcon aria-hidden="true" className="size-3.5" />
+                            渲染预览
+                          </SegmentedControlItem>
+                          <SegmentedControlItem
+                            data-checked={showRawMarkdown ? "" : undefined}
+                            onClick={() => setRawViewFileId(currentFileId)}
+                          >
+                            <CodeIcon aria-hidden="true" className="size-3.5" />
+                            源码
+                          </SegmentedControlItem>
+                        </SegmentedControl>
+                      </div>
+                    )}
+                    {isMarkdown && !showRawMarkdown ? (
+                      <div className="rounded-xl border bg-background p-5 text-foreground">
+                        <MarkdownContent content={textContent ?? ""} variant="document" />
+                      </div>
+                    ) : (
+                      <pre className="overflow-x-auto rounded-xl border bg-muted/40 p-4 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap text-foreground">
+                        {textContent ?? ""}
+                      </pre>
+                    )}
+                  </div>
                 )
               ) : (
                 <div className="flex flex-col items-center justify-center gap-2 rounded-xl border bg-muted/20 py-14 text-center">

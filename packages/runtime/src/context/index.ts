@@ -17,6 +17,7 @@ export interface PiContextInjectionFlags {
 const MCP_FORWARDED_ENV_KEYS = [
   "KOVA_SERVER_URL",
   "KOVA_RUNTIME_TOKEN",
+  "KOVA_RUN_JWT",
   "KOVA_WORKSPACE_ID",
   "KOVA_SCOPE_TYPE",
   "KOVA_SCOPE_ID",
@@ -138,9 +139,12 @@ export function buildKovaMcpEnv(
         ? "__none__"
         : run.enabledConnectorIds.join(",");
 
+  const runJwt = run.runToken?.trim() || bridge.runToken?.trim();
+
   return {
     KOVA_SERVER_URL: bridge.serverUrl,
-    KOVA_RUNTIME_TOKEN: bridge.runtimeToken,
+    KOVA_RUNTIME_TOKEN: runJwt ? "__none__" : bridge.runtimeToken,
+    KOVA_RUN_JWT: runJwt || "__none__",
     KOVA_WORKSPACE_ID: run.workspaceId || "__none__",
     KOVA_SCOPE_TYPE: run.scopeType || "__none__",
     KOVA_SCOPE_ID: run.scopeId || "__none__",
@@ -245,7 +249,11 @@ export function resolvePiContextInjection(
     // Fallback to legacy MCP only if pi-extension.js was not bundled
     const shouldEnableMcp =
       run.enabledConnectorIds === undefined || run.enabledConnectorIds.length > 0;
-    if (shouldEnableMcp && bridge.serverUrl && bridge.runtimeToken) {
+    if (
+      shouldEnableMcp &&
+      bridge.serverUrl &&
+      (run.runToken || bridge.runToken || bridge.runtimeToken)
+    ) {
       try {
         ensurePiMcpServerRegistered(effectiveAgentDir);
       } catch {
@@ -287,7 +295,11 @@ export function createClaudeMcpConfigFile(
 ): { configPath: string; cleanup: () => void } | null {
   const shouldEnableMcp =
     run.enabledConnectorIds === undefined || run.enabledConnectorIds.length > 0;
-  if (!shouldEnableMcp || !bridge.serverUrl || !bridge.runtimeToken) {
+  if (
+    !shouldEnableMcp ||
+    !bridge.serverUrl ||
+    !(run.runToken || bridge.runToken || bridge.runtimeToken)
+  ) {
     return null;
   }
 
@@ -337,7 +349,11 @@ export function buildCodexMcpInjection(
 
   const shouldEnableMcp =
     run.enabledConnectorIds === undefined || run.enabledConnectorIds.length > 0;
-  if (!shouldEnableMcp || !bridge.serverUrl || !bridge.runtimeToken) {
+  if (
+    !shouldEnableMcp ||
+    !bridge.serverUrl ||
+    !(run.runToken || bridge.runToken || bridge.runtimeToken)
+  ) {
     return { configArgs: [], env };
   }
 

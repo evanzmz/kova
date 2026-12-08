@@ -10,7 +10,10 @@ import { createSseResponse } from "@/server/infra/sse";
 import { appendTaskSessionMessage, getTaskSessionWithTask } from "@/server/domains/tasks/repo";
 import { getDefaultMembers } from "@/server/domains/workbench/service";
 import { AgentRouteError, resolveAgentRoute, runAgent } from "@/server/agent";
-import { resolveAndBindMessageAttachments } from "@/server/domains/files/service";
+import {
+  assertAttachableWorkspaceFiles,
+  resolveAndBindMessageAttachments,
+} from "@/server/domains/files/service";
 import { compileTaskSessionContext } from "@kova/context-engine";
 import { DEFAULT_LOCAL_USER_ID } from "@kova/storage";
 import {
@@ -47,6 +50,10 @@ export async function createTaskSessionMessageStreamResponse(params: {
 
   const { session: taskSession, task } = loaded;
   const userId = params.user?.id || params.userId?.trim() || DEFAULT_LOCAL_USER_ID;
+  if (taskSession.createdByUserId && taskSession.createdByUserId !== userId) {
+    return Response.json({ error: "仅该任务会话的创建人可查看和操作" }, { status: 403 });
+  }
+  const sessionOwnerId = taskSession.createdByUserId ?? userId;
   const isFirstPrompt = taskSession.messages.length === 0;
   const [fallbackHuman, agentMember] = getDefaultMembers();
   const humanMember = params.user
@@ -57,7 +64,18 @@ export async function createTaskSessionMessageStreamResponse(params: {
       }
     : fallbackHuman;
 
-  const route = await resolveAgentRoute(taskSession.runtimeId);
+  let route;
+  try {
+    route = await resolveAgentRoute(taskSession.runtimeId, {
+      workspaceId: task.workspaceId,
+      userId,
+    });
+  } catch (error) {
+    if (error instanceof AgentRouteError) {
+      return Response.json({ error: error.message }, { status: error.statusCode });
+    }
+    throw error;
+  }
   if (route.mode === "local_bridge" && route.localTarget) {
     if (route.localTarget.machine.status !== "online") {
       return Response.json(
@@ -85,10 +103,19 @@ export async function createTaskSessionMessageStreamResponse(params: {
       ? `${route.localTarget.runtime.provider} · ${route.localTarget.machine.name}`
       : "正在唤醒云端 Harness 沙箱…";
 
+  await assertAttachableWorkspaceFiles({
+    workspaceId: taskSession.workspaceId,
+    userId,
+    fileIds: attachmentFileIds,
+    taskId: task.id,
+    sessionId: taskSession.id,
+  });
+
   const acquired = await acquireAgentRunLock(scopeKey, runId, {
     scopeKey,
     scopeType: "task_session",
     targetId: taskSession.id,
+    ownerUserId: sessionOwnerId,
     agentName: displayAgentName,
     agentHandle: displayAgentHandle,
     modelLabel: displayModelLabel,
@@ -104,6 +131,7 @@ export async function createTaskSessionMessageStreamResponse(params: {
   const messageId = `tmsg-${randomUUID().slice(0, 8)}`;
   const attachments = await resolveAndBindMessageAttachments({
     workspaceId: taskSession.workspaceId,
+    userId,
     fileIds: attachmentFileIds,
     taskId: task.id,
     sessionId: taskSession.id,
@@ -122,6 +150,7 @@ export async function createTaskSessionMessageStreamResponse(params: {
 
   await publishWorkbenchEvent({
     type: "task_session_message_added",
+    userId: sessionOwnerId,
     sessionId: taskSession.id,
     message: userMessage,
   });
@@ -183,6 +212,7 @@ export async function createTaskSessionMessageStreamResponse(params: {
               scopeKey,
               scopeType: "task_session",
               targetId: taskSession.id,
+              ownerUserId: sessionOwnerId,
               agentName: event.agentName,
               agentHandle: event.agentHandle,
               modelLabel: event.modelLabel,
@@ -190,6 +220,7 @@ export async function createTaskSessionMessageStreamResponse(params: {
             });
             void publishWorkbenchEvent({
               type: "task_session_stream_start",
+              userId: sessionOwnerId,
               sessionId: taskSession.id,
               agentName: event.agentName,
               agentHandle: event.agentHandle,
@@ -219,6 +250,7 @@ export async function createTaskSessionMessageStreamResponse(params: {
       send("error", { message });
       await publishWorkbenchEvent({
         type: "task_session_stream_end",
+        userId: sessionOwnerId,
         sessionId: taskSession.id,
         error: message,
       });

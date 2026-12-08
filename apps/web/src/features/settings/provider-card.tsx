@@ -41,6 +41,7 @@ function protocolLabel(api: ProviderApiProtocol): string {
 
 interface ProviderCardProps {
   provider: ModelProviderItem;
+  canManage?: boolean;
   isTesting: boolean;
   testingModelId?: string | null;
   isBusy: boolean;
@@ -53,6 +54,7 @@ interface ProviderCardProps {
 
 export function ProviderCard({
   provider,
+  canManage = true,
   isTesting,
   testingModelId,
   isBusy,
@@ -62,6 +64,8 @@ export function ProviderCard({
   onRequestDelete,
   onToggleEnabled,
 }: ProviderCardProps): ReactElement {
+  const isRedacted = Boolean(provider.redacted || !canManage);
+  const isPersonal = provider.scope === "user";
   const [expandedModels, setExpandedModels] = useState(false);
   const [modelSearch, setModelSearch] = useState("");
 
@@ -113,10 +117,13 @@ export function ProviderCard({
           <div className="min-w-0 space-y-1">
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="text-sm font-semibold text-foreground">{provider.name}</span>
+              <Badge variant={isPersonal ? "info" : "outline"} size="sm">
+                {isPersonal ? "个人私有" : "工作区共享"}
+              </Badge>
               {provider.isDefault && provider.enabled && (
                 <Badge variant="default" size="sm">
                   <StarIcon aria-hidden="true" className="size-2.5 fill-current" />
-                  工作区默认
+                  {isPersonal ? "个人默认" : "工作区默认"}
                 </Badge>
               )}
               <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground">
@@ -125,92 +132,100 @@ export function ProviderCard({
               <span className="rounded bg-muted/70 px-1.5 py-0.5 text-[10.5px] text-muted-foreground">
                 {protocolLabel(provider.api)}
               </span>
-              {compatBadgeText && (
+              {!isRedacted && compatBadgeText && (
                 <span className="inline-flex items-center gap-1 rounded bg-violet-500/10 px-1.5 py-0.5 text-[10.5px] text-violet-700 dark:text-violet-300">
                   <SlidersHorizontalIcon aria-hidden="true" className="size-2.5" />
                   {compatBadgeText}
                 </span>
               )}
-              {(headerCount > 0 || provider.authHeader) && (
+              {!isRedacted && (headerCount > 0 || provider.authHeader) && (
                 <span className="rounded bg-sky-500/10 px-1.5 py-0.5 text-[10.5px] text-sky-700 dark:text-sky-300">
                   Header {headerCount + (provider.authHeader ? 1 : 0)}
                 </span>
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-              <span className="truncate font-mono text-[11px]">{provider.baseUrl}</span>
-              <span className="inline-flex items-center gap-1 font-mono text-[11px]">
-                <KeyRoundIcon aria-hidden="true" className="size-3 opacity-70" />
-                {provider.apiKeyMasked}
-              </span>
-            </div>
+            {isRedacted ? (
+              <div className="text-xs text-muted-foreground">
+                由工作区管理员统一维护（端点 URL 与 API 密钥已脱敏隐藏）
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+                <span className="truncate font-mono text-[11px]">{provider.baseUrl}</span>
+                <span className="inline-flex items-center gap-1 font-mono text-[11px]">
+                  <KeyRoundIcon aria-hidden="true" className="size-3 opacity-70" />
+                  {provider.apiKeyMasked}
+                </span>
+              </div>
+            )}
           </div>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5">
-          <Button
-            type="button"
-            variant="outline"
-            size="xs"
-            disabled={isTesting || isBusy}
-            onClick={() => onTest(provider)}
-            className="h-7 gap-1 px-2.5 text-xs"
-          >
-            {isTesting && !testingModelId ? (
-              <Loader2Icon aria-hidden="true" className="size-3 animate-spin" />
-            ) : (
-              <PlugZapIcon aria-hidden="true" className="size-3" />
-            )}
-            测试连接
-          </Button>
-
-          {!(provider.isDefault && provider.enabled) && (
+        {canManage && (
+          <div className="flex shrink-0 items-center gap-1.5">
             <Button
               type="button"
               variant="outline"
               size="xs"
-              disabled={isBusy}
-              onClick={() => onSetDefault(provider)}
-              className="h-7 px-2.5 text-xs"
+              disabled={isTesting || isBusy}
+              onClick={() => onTest(provider)}
+              className="h-7 gap-1 px-2.5 text-xs"
             >
-              设为默认
+              {isTesting && !testingModelId ? (
+                <Loader2Icon aria-hidden="true" className="size-3 animate-spin" />
+              ) : (
+                <PlugZapIcon aria-hidden="true" className="size-3" />
+              )}
+              测试连接
             </Button>
-          )}
 
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            aria-label={`编辑 ${provider.name}`}
-            title="编辑配置与兼容参数"
-            onClick={() => onEdit(provider)}
-            className="size-7 text-muted-foreground hover:text-foreground"
-          >
-            <PencilIcon aria-hidden="true" className="size-3.5" />
-          </Button>
+            {!(provider.isDefault && provider.enabled) && (
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                disabled={isBusy}
+                onClick={() => onSetDefault(provider)}
+                className="h-7 px-2.5 text-xs"
+              >
+                设为默认
+              </Button>
+            )}
 
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            aria-label={`删除 ${provider.name}`}
-            title="删除服务商"
-            onClick={() => onRequestDelete(provider)}
-            className="size-7 text-muted-foreground hover:text-destructive"
-          >
-            <Trash2Icon aria-hidden="true" className="size-3.5" />
-          </Button>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label={`编辑 ${provider.name}`}
+              title="编辑配置与兼容参数"
+              onClick={() => onEdit(provider)}
+              className="size-7 text-muted-foreground hover:text-foreground"
+            >
+              <PencilIcon aria-hidden="true" className="size-3.5" />
+            </Button>
 
-          <div className="ms-1 flex items-center">
-            <Switch
-              checked={provider.enabled}
-              disabled={isBusy}
-              aria-label={`启用或停用 ${provider.name}`}
-              onCheckedChange={(checked) => onToggleEnabled(provider, checked)}
-            />
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label={`删除 ${provider.name}`}
+              title="删除服务商"
+              onClick={() => onRequestDelete(provider)}
+              className="size-7 text-muted-foreground hover:text-destructive"
+            >
+              <Trash2Icon aria-hidden="true" className="size-3.5" />
+            </Button>
+
+            <div className="ms-1 flex items-center">
+              <Switch
+                checked={provider.enabled}
+                disabled={isBusy}
+                aria-label={`启用或停用 ${provider.name}`}
+                onCheckedChange={(checked) => onToggleEnabled(provider, checked)}
+              />
+            </div>
           </div>
-        </div>
+        )}
       </div>
 
       {/* Models Strip */}
@@ -282,37 +297,43 @@ export function ProviderCard({
                   </span>
                 )}
 
-                <span className="ms-0.5 inline-flex items-center gap-0.5 border-s border-current/15 ps-1">
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    title={
-                      isGlobalActive ? "当前工作区默认模型" : `将 ${model.id} 设为工作区默认模型`
-                    }
-                    aria-label={`将 ${model.id} 设为工作区默认模型`}
-                    onClick={() => onSetDefault(provider, model.id)}
-                    className="rounded p-0.5 opacity-70 transition-opacity hover:opacity-100"
-                  >
-                    <StarIcon
-                      aria-hidden="true"
-                      className={cn("size-2.5", isGlobalActive && "fill-current")}
-                    />
-                  </button>
-                  <button
-                    type="button"
-                    disabled={isTesting || isBusy}
-                    title={`测试模型 ${model.id}`}
-                    aria-label={`测试模型 ${model.id}`}
-                    onClick={() => onTest(provider, model.id)}
-                    className="rounded p-0.5 opacity-70 transition-opacity hover:opacity-100"
-                  >
-                    {isTestingThisModel ? (
-                      <Loader2Icon aria-hidden="true" className="size-2.5 animate-spin" />
-                    ) : (
-                      <PlugZapIcon aria-hidden="true" className="size-2.5" />
-                    )}
-                  </button>
-                </span>
+                {canManage && (
+                  <span className="ms-0.5 inline-flex items-center gap-0.5 border-s border-current/15 ps-1">
+                    <button
+                      type="button"
+                      disabled={isBusy}
+                      title={
+                        isGlobalActive
+                          ? isPersonal
+                            ? "当前个人默认模型"
+                            : "当前工作区默认模型"
+                          : `将 ${model.id} 设为${isPersonal ? "个人" : "工作区"}默认模型`
+                      }
+                      aria-label={`将 ${model.id} 设为默认模型`}
+                      onClick={() => onSetDefault(provider, model.id)}
+                      className="rounded p-0.5 opacity-70 transition-opacity hover:opacity-100"
+                    >
+                      <StarIcon
+                        aria-hidden="true"
+                        className={cn("size-2.5", isGlobalActive && "fill-current")}
+                      />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isTesting || isBusy}
+                      title={`测试模型 ${model.id}`}
+                      aria-label={`测试模型 ${model.id}`}
+                      onClick={() => onTest(provider, model.id)}
+                      className="rounded p-0.5 opacity-70 transition-opacity hover:opacity-100"
+                    >
+                      {isTestingThisModel ? (
+                        <Loader2Icon aria-hidden="true" className="size-2.5 animate-spin" />
+                      ) : (
+                        <PlugZapIcon aria-hidden="true" className="size-2.5" />
+                      )}
+                    </button>
+                  </span>
+                )}
               </div>
             );
           })}

@@ -9,15 +9,17 @@ import {
   ClipboardCheckIcon,
   FolderOpenIcon,
   HashIcon,
+  MessageSquareTextIcon,
   PanelLeftCloseIcon,
   PanelLeftOpenIcon,
   PlayIcon,
   PlusIcon,
   SettingsIcon,
-  SparklesIcon,
+  UsersIcon,
   XIcon,
 } from "lucide-react";
 import { type DragEvent, type ReactElement, useState } from "react";
+import { KovaAvatar } from "@/components/shared/kova-mascot";
 import { Button } from "@/components/ui/button";
 import {
   Menu,
@@ -34,6 +36,7 @@ import type {
   AgentRuntimeItem,
   CustomAgentItem,
   Room,
+  RoomThreadItem,
   TaskItem,
   TaskSession,
   WorkbenchTab,
@@ -47,6 +50,7 @@ interface BrowserTabBarProps {
   activeTabId: string;
   rooms: Room[];
   roomsById: Record<string, Room>;
+  threadsByRoom: Record<string, RoomThreadItem[]>;
   customAgentsById: Record<string, CustomAgentItem>;
   runtimesById: Record<string, AgentRuntimeItem>;
   tasksById: Record<string, TaskItem>;
@@ -72,6 +76,7 @@ export function BrowserTabBar({
   activeTabId,
   rooms,
   roomsById,
+  threadsByRoom,
   customAgentsById,
   runtimesById,
   tasksById,
@@ -194,7 +199,12 @@ export function BrowserTabBar({
       >
         {tabs.map((tab) => {
           const isActive = tab.id === activeTabId;
-          const room = tab.kind === "room" ? roomsById[tab.roomId] : undefined;
+          const room =
+            tab.kind === "room" || tab.kind === "room-thread" ? roomsById[tab.roomId] : undefined;
+          const roomThread =
+            tab.kind === "room-thread"
+              ? (threadsByRoom[tab.roomId] ?? []).find((t) => t.id === tab.threadId)
+              : undefined;
           const customAgent =
             tab.kind === "agent" && tab.targetKind === "custom"
               ? customAgentsById[tab.targetId]
@@ -219,17 +229,19 @@ export function BrowserTabBar({
                     ? "工作区文件"
                     : tab.kind === "room"
                       ? (room?.name ?? "群聊")
-                      : tab.kind === "agent"
-                        ? tab.targetKind === "custom"
-                          ? (customAgent?.name ?? "智能体")
-                          : (agentRuntime?.displayName ?? "本地智能体")
-                        : tab.kind === "task-session"
-                          ? task && taskSession
-                            ? `${task.code} · ${taskSession.title}`
-                            : (taskSession?.title ?? "会话已关闭")
-                          : task
-                            ? `${task.code}: ${task.title}`
-                            : "任务已删除";
+                      : tab.kind === "room-thread"
+                        ? (roomThread?.title ?? "会话已关闭")
+                        : tab.kind === "agent"
+                          ? tab.targetKind === "custom"
+                            ? (customAgent?.name ?? "智能体")
+                            : (agentRuntime?.displayName ?? "本地智能体")
+                          : tab.kind === "task-session"
+                            ? task && taskSession
+                              ? `${task.code} · ${taskSession.title}`
+                              : (taskSession?.title ?? "会话已关闭")
+                            : task
+                              ? `${task.code}: ${task.title}`
+                              : "任务已删除";
 
           const canClose = tabs.length > 1;
           const isDragging = draggingTabId === tab.id;
@@ -283,7 +295,7 @@ export function BrowserTabBar({
               )}
 
               {tab.kind === "secretary" ? (
-                <SparklesIcon aria-hidden="true" className="size-3.5 shrink-0 text-foreground" />
+                <KovaAvatar className="size-4" />
               ) : tab.kind === "settings" ? (
                 <SettingsIcon aria-hidden="true" className="size-3.5 shrink-0 text-foreground/75" />
               ) : tab.kind === "board" ? (
@@ -298,6 +310,20 @@ export function BrowserTabBar({
                 />
               ) : tab.kind === "room" ? (
                 <HashIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+              ) : tab.kind === "room-thread" ? (
+                roomThread?.kind === "team" ? (
+                  <UsersIcon
+                    aria-hidden="true"
+                    className="size-3.5 shrink-0 text-violet-600 dark:text-violet-400"
+                  />
+                ) : roomThread?.agentSource === "runtime" ? (
+                  <ProductBrandIcon hint={roomThread.brandHint} className="size-3.5 shrink-0" />
+                ) : (
+                  <MessageSquareTextIcon
+                    aria-hidden="true"
+                    className="size-3.5 shrink-0 text-violet-600 dark:text-violet-400"
+                  />
+                )
               ) : tab.kind === "agent" ? (
                 tab.targetKind === "runtime" ? (
                   <ProductBrandIcon
@@ -359,7 +385,7 @@ export function BrowserTabBar({
             <MenuGroup>
               <MenuGroupLabel>功能视图</MenuGroupLabel>
               <MenuItem closeOnClick onClick={onOpenSecretaryTab}>
-                <SparklesIcon aria-hidden="true" className="size-3.5 text-muted-foreground" />
+                <KovaAvatar className="size-4" />
                 打开 kova
               </MenuItem>
               <MenuItem closeOnClick onClick={onOpenBoardTab}>

@@ -32,6 +32,7 @@ import {
 import { cn } from "@/lib/utils";
 import {
   getProviderPreset,
+  hasWorkspacePermission,
   PROVIDER_PRESET_CATEGORIES,
   PROVIDER_PRESETS,
   type CreateModelProviderInput,
@@ -47,6 +48,7 @@ import {
   type UpdateModelProviderInput,
   type UpdateWorkspaceDecisionConfigInput,
   type WorkspaceDecisionConfigItem,
+  type WorkspaceRole,
 } from "@kova/protocol";
 import { DecisionModelDialog } from "./decision-model-dialog";
 import { ProviderCard } from "./provider-card";
@@ -59,6 +61,7 @@ import {
 
 interface ModelProvidersSectionProps {
   workspaceId: string;
+  currentRole?: WorkspaceRole;
   providers: ModelProviderItem[];
   decisionConfig: WorkspaceDecisionConfigItem | null;
   onCreateProvider: (
@@ -90,6 +93,7 @@ interface ModelProvidersSectionProps {
 
 export function ModelProvidersSection({
   workspaceId,
+  currentRole = "owner",
   providers,
   decisionConfig,
   onCreateProvider,
@@ -101,6 +105,15 @@ export function ModelProvidersSection({
   onUpdateDecisionConfig,
   onTestDecisionConfig,
 }: ModelProvidersSectionProps): ReactElement {
+  const canManageWorkspace = hasWorkspacePermission(currentRole, "provider:manage_workspace");
+  const canManageDecisionModel = hasWorkspacePermission(currentRole, "decision_model:manage");
+
+  const personalProviders = useMemo(() => providers.filter((p) => p.scope === "user"), [providers]);
+  const workspaceProviders = useMemo(
+    () => providers.filter((p) => p.scope !== "user"),
+    [providers]
+  );
+
   const [dialogState, setDialogState] = useState<{
     open: boolean;
     key: number;
@@ -108,7 +121,11 @@ export function ModelProvidersSection({
   }>(() => ({
     open: false,
     key: 0,
-    draft: createDraftFromPreset(PROVIDER_PRESETS[0], providers.length === 0),
+    draft: createDraftFromPreset(
+      PROVIDER_PRESETS[0],
+      providers.length === 0,
+      hasWorkspacePermission(currentRole, "provider:manage_workspace") ? "workspace" : "user"
+    ),
   }));
 
   const [decisionDialog, setDecisionDialog] = useState<{ open: boolean; key: number }>({
@@ -129,29 +146,37 @@ export function ModelProvidersSection({
   } | null>(null);
 
   const activeDefault = useMemo(() => {
-    const enabled = providers.filter((p) => p.enabled && p.models.length > 0);
-    const chosen = enabled.find((p) => p.isDefault) ?? enabled[0] ?? null;
+    const personalEnabled = personalProviders.filter((p) => p.enabled && p.models.length > 0);
+    const workspaceEnabled = workspaceProviders.filter((p) => p.enabled && p.models.length > 0);
+    const chosen =
+      personalEnabled.find((p) => p.isDefault) ??
+      workspaceEnabled.find((p) => p.isDefault) ??
+      personalEnabled[0] ??
+      workspaceEnabled[0] ??
+      null;
     if (!chosen) return null;
     const model =
       chosen.models.find((m) => m.id === chosen.defaultModelId) ?? chosen.models[0] ?? null;
     return { provider: chosen, model };
-  }, [providers]);
+  }, [personalProviders, workspaceProviders]);
+
+  const editableProvidersForDefault = canManageWorkspace ? providers : personalProviders;
 
   const quickDefaultSelectItems = useMemo(() => {
     const items: { value: string; label: string; providerId: string; modelId: string }[] = [];
-    for (const provider of providers) {
+    for (const provider of editableProvidersForDefault) {
       if (!provider.enabled) continue;
       for (const model of provider.models) {
         items.push({
           value: `${provider.id}::${model.id}`,
-          label: `${provider.name} / ${model.id}`,
+          label: `${provider.scope === "user" ? "[个人] " : ""}${provider.name} / ${model.id}`,
           providerId: provider.id,
           modelId: model.id,
         });
       }
     }
     return items;
-  }, [providers]);
+  }, [editableProvidersForDefault]);
 
   const activeDefaultSelectValue = activeDefault?.model
     ? `${activeDefault.provider.id}::${activeDefault.model.id}`
@@ -175,11 +200,13 @@ export function ModelProvidersSection({
 
   const openCreateDialog = (presetKey: ProviderPresetKey = "deepseek"): void => {
     const template = getProviderPreset(presetKey);
-    const hasEnabled = providers.some((p) => p.enabled);
+    const targetScope = canManageWorkspace ? "workspace" : "user";
+    const scopedExisting = targetScope === "user" ? personalProviders : workspaceProviders;
+    const hasEnabled = scopedExisting.some((p) => p.enabled);
     setDialogState((prev) => ({
       open: true,
       key: prev.key + 1,
-      draft: createDraftFromPreset(template, !hasEnabled),
+      draft: createDraftFromPreset(template, !hasEnabled, targetScope),
     }));
   };
 
@@ -286,22 +313,27 @@ export function ModelProvidersSection({
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => setDecisionDialog((prev) => ({ open: true, key: prev.key + 1 }))}
-            className="gap-1.5"
-          >
-            <ZapIcon aria-hidden="true" className="size-3.5 text-violet-600 dark:text-violet-300" />
-            <span>决策模型</span>
-            <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
-              {decisionConfig?.mode === "system_one" ? "System One" : "文本"}
-            </span>
-          </Button>
+          {canManageDecisionModel && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setDecisionDialog((prev) => ({ open: true, key: prev.key + 1 }))}
+              className="gap-1.5"
+            >
+              <ZapIcon
+                aria-hidden="true"
+                className="size-3.5 text-violet-600 dark:text-violet-300"
+              />
+              <span>决策模型</span>
+              <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                {decisionConfig?.mode === "system_one" ? "System One" : "文本"}
+              </span>
+            </Button>
+          )}
           <Button type="button" size="sm" onClick={() => openCreateDialog("deepseek")}>
             <PlusIcon aria-hidden="true" className="size-3.5" />
-            添加服务商
+            {canManageWorkspace ? "添加服务商" : "添加个人服务商"}
           </Button>
         </div>
       </div>
@@ -352,7 +384,9 @@ export function ModelProvidersSection({
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <span className="text-xs font-medium text-muted-foreground">
-                  工作区全局默认模型
+                  {activeDefault?.provider.scope === "user"
+                    ? "当前生效默认模型（个人优先）"
+                    : "当前生效默认模型（工作区默认）"}
                 </span>
                 {activeDefault ? (
                   <Badge variant="success" size="sm">
@@ -411,28 +445,73 @@ export function ModelProvidersSection({
         </div>
       </div>
 
-      {/* Configured Providers List */}
+      {/* Personal Model Providers (always editable by the signed-in user) */}
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
+            我的个人模型服务商 ({personalProviders.length})
+          </h3>
+          <span className="text-[11px] text-muted-foreground">
+            个人默认模型优先于工作区默认；未配置时自动回退工作区模型
+          </span>
+        </div>
+
+        {personalProviders.length === 0 ? (
+          <div className="rounded-2xl border border-dashed bg-muted/15 px-5 py-5 text-xs text-muted-foreground">
+            尚未添加个人私有服务商。你可以使用下方预设快速添加自己的 API Key（仅自己可见可用）。
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {personalProviders.map((provider) => (
+              <ProviderCard
+                key={provider.id}
+                provider={provider}
+                canManage
+                isTesting={testingState?.providerId === provider.id}
+                testingModelId={
+                  testingState?.providerId === provider.id ? (testingState.modelId ?? null) : null
+                }
+                isBusy={busyId === provider.id}
+                onTest={(p, mId) => void handleTest(p, mId)}
+                onSetDefault={(p, mId) => void handleSetDefault(p, mId)}
+                onEdit={openEditDialog}
+                onRequestDelete={setDeleteTarget}
+                onToggleEnabled={(p, enabled) => void handleToggleEnabled(p, enabled)}
+              />
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Workspace Shared Providers List */}
       <div className="space-y-3">
         <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-          已配置的服务商 ({providers.length})
+          工作区模型清单 ({workspaceProviders.length})
         </h3>
 
-        {providers.length === 0 ? (
+        {workspaceProviders.length === 0 ? (
           <div className="rounded-2xl border border-dashed bg-muted/15 px-6 py-8 text-center">
             <div className="mx-auto mb-2.5 flex size-10 items-center justify-center rounded-xl bg-muted text-muted-foreground">
               <KeyRoundIcon aria-hidden="true" className="size-5" />
             </div>
-            <p className="text-sm font-medium text-foreground">尚未添加任何模型服务商</p>
+            <p className="text-sm font-medium text-foreground">
+              {canManageWorkspace
+                ? "工作区尚未添加任何公共模型服务商"
+                : "工作区暂无已启用的公共模型"}
+            </p>
             <p className="mx-auto mt-1 max-w-md text-xs text-muted-foreground">
-              点击下方任意预设即可预填厂商兼容参数，支持一键从接口拉取模型与即时诊断测试。
+              {canManageWorkspace
+                ? "点击下方任意预设即可预填厂商兼容参数，支持一键从接口拉取模型与即时诊断测试。"
+                : "你仍可在上方添加个人模型服务商用于对话与任务执行。"}
             </p>
           </div>
         ) : (
           <div className="space-y-3">
-            {providers.map((provider) => (
+            {workspaceProviders.map((provider) => (
               <ProviderCard
                 key={provider.id}
                 provider={provider}
+                canManage={canManageWorkspace}
                 isTesting={testingState?.providerId === provider.id}
                 testingModelId={
                   testingState?.providerId === provider.id ? (testingState.modelId ?? null) : null
@@ -539,6 +618,7 @@ export function ModelProvidersSection({
         open={dialogState.open}
         onOpenChange={(open) => setDialogState((prev) => ({ ...prev, open }))}
         workspaceId={workspaceId}
+        canCreateWorkspaceProvider={canManageWorkspace}
         initialDraft={dialogState.draft}
         onCreateProvider={onCreateProvider}
         onUpdateProvider={onUpdateProvider}
@@ -547,17 +627,19 @@ export function ModelProvidersSection({
         onSaved={(message) => setInlineNotice({ tone: "ok", text: message })}
       />
 
-      <DecisionModelDialog
-        key={`${workspaceId}:${decisionDialog.key}:${decisionConfig?.updatedAt ?? "default"}`}
-        open={decisionDialog.open}
-        onOpenChange={(open) => setDecisionDialog((prev) => ({ ...prev, open }))}
-        workspaceId={workspaceId}
-        providers={providers}
-        config={decisionConfig}
-        onSaveConfig={onUpdateDecisionConfig}
-        onTestConfig={onTestDecisionConfig}
-        onSaved={(message) => setInlineNotice({ tone: "ok", text: message })}
-      />
+      {canManageDecisionModel && (
+        <DecisionModelDialog
+          key={`${workspaceId}:${decisionDialog.key}:${decisionConfig?.updatedAt ?? "default"}`}
+          open={decisionDialog.open}
+          onOpenChange={(open) => setDecisionDialog((prev) => ({ ...prev, open }))}
+          workspaceId={workspaceId}
+          providers={providers}
+          config={decisionConfig}
+          onSaveConfig={onUpdateDecisionConfig}
+          onTestConfig={onTestDecisionConfig}
+          onSaved={(message) => setInlineNotice({ tone: "ok", text: message })}
+        />
+      )}
 
       <AlertDialog
         open={Boolean(deleteTarget)}

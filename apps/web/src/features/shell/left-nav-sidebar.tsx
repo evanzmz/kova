@@ -4,6 +4,7 @@ import {
   BotIcon,
   CheckIcon,
   ChevronDownIcon,
+  ChevronRightIcon,
   ClipboardCheckIcon,
   FolderOpenIcon,
   FolderPlusIcon,
@@ -11,14 +12,13 @@ import {
   LaptopIcon,
   LayersIcon,
   LogOutIcon,
-  PlayIcon,
   PlusIcon,
-  ServerIcon,
   SettingsIcon,
-  SparklesIcon,
   UsersIcon,
 } from "lucide-react";
 import { type FormEvent, type ReactElement, useMemo, useState } from "react";
+import { KovaAvatar } from "@/components/shared/kova-mascot";
+import { UserAvatar } from "@/components/shared/user-avatar";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { CheckboxGroup } from "@/components/ui/checkbox-group";
@@ -54,6 +54,7 @@ import type {
   CustomAgentItem,
   PiRuntimeInfo,
   Room,
+  RoomThreadItem,
   RuntimeMachineItem,
   RuntimeProvider,
   SettingsSection,
@@ -75,6 +76,7 @@ interface SidebarAgentEntry {
   brandHint: string | null;
   avatarText?: string;
   avatarTone?: CustomAgentItem["avatarTone"];
+  shareStatus?: CustomAgentItem["shareStatus"];
   isOnlineDot?: boolean;
   isStreaming: boolean;
 }
@@ -95,15 +97,33 @@ function getAgentToneDotClass(tone?: CustomAgentItem["avatarTone"]): string {
   }
 }
 
-interface RecentSessionEntry {
-  id: string;
-  tabId: string;
-  title: string;
-  updatedAt: string;
-  isStreaming: boolean;
-  task: TaskItem;
-  sessionId: string;
-}
+type RecentSessionEntry =
+  | {
+      kind: "task";
+      id: string;
+      tabId: string;
+      title: string;
+      sourceDetail: string;
+      tooltip: string;
+      updatedAt: string;
+      isStreaming: boolean;
+      isFailed: false;
+      task: TaskItem;
+      sessionId: string;
+    }
+  | {
+      kind: "room_thread";
+      id: string;
+      roomId: string;
+      threadId: string;
+      threadKind: RoomThreadItem["kind"];
+      title: string;
+      sourceDetail: string;
+      tooltip: string;
+      updatedAt: string;
+      isStreaming: boolean;
+      isFailed: boolean;
+    };
 
 function resolveRuntimeBrandHint(
   provider: RuntimeProvider,
@@ -121,15 +141,18 @@ interface LeftNavSidebarProps {
   activeWorkspace: Workspace;
   workspaceMembers: WorkspaceMemberItem[];
   rooms: Room[];
+  threadsByRoom: Record<string, RoomThreadItem[]>;
   customAgents: CustomAgentItem[];
   taskSessions: TaskSession[];
   tasksById: Record<string, TaskItem>;
   runtimeMachines: RuntimeMachineItem[];
   activeTabId: string;
+  activeRoomThreadId?: string | null;
   taskCount: number;
   fileCount: number;
   unreadByRoom: Record<string, { count: number; hasMention: boolean }>;
   streamingRoomIds: ReadonlySet<string>;
+  streamingRoomThreadIds: ReadonlySet<string>;
   streamingTaskSessionIds: ReadonlySet<string>;
   streamingAgentChatKeys: ReadonlySet<string>;
   secretaryStreaming: boolean;
@@ -141,6 +164,7 @@ interface LeftNavSidebarProps {
   onOpenBoardTab: () => void;
   onOpenFilesTab: () => void;
   onOpenRoomTab: (roomId: string) => void;
+  onOpenRoomThread: (roomId: string, threadId: string) => void;
   onOpenAgentTab: (targetKind: AgentChatTargetKind, targetId: string) => void;
   onOpenTaskSessionTab: (task: TaskItem, sessionId: string) => void;
   onCreateRoom: (input: {
@@ -164,15 +188,18 @@ export function LeftNavSidebar({
   activeWorkspace,
   workspaceMembers,
   rooms,
+  threadsByRoom,
   customAgents,
   taskSessions,
   tasksById,
   runtimeMachines,
   activeTabId,
+  activeRoomThreadId,
   taskCount,
   fileCount,
   unreadByRoom,
   streamingRoomIds,
+  streamingRoomThreadIds,
   streamingTaskSessionIds,
   streamingAgentChatKeys,
   secretaryStreaming,
@@ -184,6 +211,7 @@ export function LeftNavSidebar({
   onOpenBoardTab,
   onOpenFilesTab,
   onOpenRoomTab,
+  onOpenRoomThread,
   onOpenAgentTab,
   onOpenTaskSessionTab,
   onCreateRoom,
@@ -208,35 +236,96 @@ export function LeftNavSidebar({
 
   const [agentDialogOpen, setAgentDialogOpen] = useState(false);
 
+  const [roomsOpen, setRoomsOpen] = useState(true);
+  const [agentsOpen, setAgentsOpen] = useState(true);
+  const [recentOpen, setRecentOpen] = useState(true);
+  const [recentExpandedAll, setRecentExpandedAll] = useState(false);
+
+  const RECENT_VISIBLE_LIMIT = 10;
+
   const recentEntries = useMemo<RecentSessionEntry[]>(() => {
     const list: RecentSessionEntry[] = [];
 
+    // 1. Current user's own task sessions
     for (const session of taskSessions) {
+      if (currentUser && session.createdByUserId && session.createdByUserId !== currentUser.id) {
+        continue;
+      }
       const task = tasksById[session.taskId];
       if (!task) continue;
       const last = session.messages[session.messages.length - 1];
       const isStreaming = streamingTaskSessionIds.has(session.id);
+      const updatedAt = last?.createdAt ?? session.updatedAt;
       list.push({
+        kind: "task",
         id: `ts:${session.id}`,
         tabId: `task-session:${session.id}`,
-        title: `${task.code} · ${session.title}`,
-        updatedAt: isStreaming ? new Date().toISOString() : (last?.createdAt ?? session.updatedAt),
+        title: task.title,
+        sourceDetail: `${task.code} · ${session.title}`,
+        tooltip: `任务 · ${task.code} · ${task.title}（${session.title}）`,
+        updatedAt,
         isStreaming,
+        isFailed: false,
         task,
         sessionId: session.id,
       });
     }
 
+    // 2. Current user's own group chat secondary threads
+    for (const room of rooms) {
+      const threads = threadsByRoom[room.id] ?? [];
+      for (const thread of threads) {
+        if (currentUser && thread.createdByUserId !== currentUser.id) continue;
+        const isStreaming = streamingRoomThreadIds.has(thread.id);
+        const isFailed =
+          !isStreaming && (thread.status === "failed" || thread.teamPhase === "waiting_human");
+        const updatedAt = thread.updatedAt || thread.createdAt;
+        const actorLabel = thread.kind === "team" ? "Agent Team" : thread.agentName;
+        list.push({
+          kind: "room_thread",
+          id: `rt:${thread.id}`,
+          roomId: room.id,
+          threadId: thread.id,
+          threadKind: thread.kind,
+          title: thread.title,
+          sourceDetail: `#${room.name} · ${actorLabel}`,
+          tooltip: `群聊 · #${room.name} · ${actorLabel} · ${thread.title}`,
+          updatedAt,
+          isStreaming,
+          isFailed,
+        });
+      }
+    }
+
     return list
-      .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
-      .slice(0, 12);
-  }, [taskSessions, tasksById, streamingTaskSessionIds]);
+      .sort((a, b) => {
+        if (a.isStreaming !== b.isStreaming) return a.isStreaming ? -1 : 1;
+        return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
+      })
+      .slice(0, 50);
+  }, [
+    currentUser,
+    taskSessions,
+    tasksById,
+    rooms,
+    threadsByRoom,
+    streamingTaskSessionIds,
+    streamingRoomThreadIds,
+  ]);
 
   const sidebarAgents = useMemo<SidebarAgentEntry[]>(() => {
     const items: SidebarAgentEntry[] = [];
 
-    // 1. User-created custom agents in this workspace
+    // 1. User-created custom agents usable by the signed-in user in this workspace
     for (const agent of customAgents) {
+      if (
+        agent.shareStatus !== "approved" &&
+        agent.createdByUserId &&
+        currentUser?.id &&
+        agent.createdByUserId !== currentUser.id
+      ) {
+        continue;
+      }
       const targetKey = `custom:${agent.id}`;
       items.push({
         id: targetKey,
@@ -249,6 +338,7 @@ export function LeftNavSidebar({
         brandHint: null,
         avatarText: agent.avatarText,
         avatarTone: agent.avatarTone,
+        shareStatus: agent.shareStatus,
         isStreaming: streamingAgentChatKeys.has(targetKey),
       });
     }
@@ -275,7 +365,7 @@ export function LeftNavSidebar({
     }
 
     return items;
-  }, [customAgents, runtimeMachines, piInfo, streamingAgentChatKeys]);
+  }, [customAgents, currentUser, runtimeMachines, piInfo, streamingAgentChatKeys]);
 
   const handleWorkspaceSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
@@ -326,10 +416,23 @@ export function LeftNavSidebar({
   const isFilesActive = activeTabId === "files";
   const hasConfiguredModel = Boolean(piInfo?.configured);
 
+  const navItemClass = (active: boolean): string =>
+    cn(
+      "group/nav flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-[13px] transition-colors",
+      active
+        ? "bg-background font-medium text-foreground shadow-2xs ring-1 ring-border/70 dark:bg-accent dark:ring-border/60"
+        : "text-foreground hover:bg-accent/65"
+    );
+
+  const visibleRecentEntries = recentExpandedAll
+    ? recentEntries
+    : recentEntries.slice(0, RECENT_VISIBLE_LIMIT);
+  const hiddenRecentCount = Math.max(0, recentEntries.length - RECENT_VISIBLE_LIMIT);
+
   return (
     <aside
       aria-label="功能与群聊导航"
-      className="flex h-full w-60 shrink-0 flex-col border-r bg-sidebar text-sidebar-foreground select-none"
+      className="flex h-full w-[244px] shrink-0 flex-col border-r bg-sidebar text-foreground select-none"
     >
       {/* Workspace Header */}
       <div className="flex h-11 shrink-0 items-center border-b px-2.5">
@@ -339,7 +442,7 @@ export function LeftNavSidebar({
               <Button
                 type="button"
                 variant="ghost"
-                className="h-8 w-full justify-start gap-2 px-2 text-sm font-semibold"
+                className="h-8 w-full justify-start gap-2 px-2 text-sm font-semibold text-foreground"
               />
             }
           >
@@ -374,25 +477,18 @@ export function LeftNavSidebar({
         </Menu>
       </div>
 
-      {/* Main Scrollable Navigation: kova + 功能 + 群聊 + 智能体 */}
+      {/* Main Scrollable Navigation */}
       <ScrollArea className="min-h-0 flex-1">
-        <div className="space-y-5 p-2.5">
-          {/* 顶部独立 kova 入口（小写，无多余文案） */}
-          <nav aria-label="kova">
+        <div className="space-y-4 p-2.5">
+          {/* L1: 核心主入口（kova + 任务看板 + 工作区文件） */}
+          <nav aria-label="主导航" className="space-y-0.5">
             <button
               type="button"
               onClick={onOpenSecretaryTab}
-              className={cn(
-                "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition-colors",
-                isSecretaryActive
-                  ? "bg-accent font-medium text-accent-foreground"
-                  : "text-sidebar-foreground/90 hover:bg-accent/60 hover:text-sidebar-foreground"
-              )}
+              className={navItemClass(isSecretaryActive)}
             >
-              <span className="flex size-5 shrink-0 items-center justify-center rounded-md bg-foreground text-background">
-                <SparklesIcon aria-hidden="true" className="size-3" />
-              </span>
-              <span className="min-w-0 flex-1 truncate">kova</span>
+              <KovaAvatar className="size-5 rounded-md" />
+              <span className="min-w-0 flex-1 truncate font-medium">kova</span>
               {secretaryStreaming && (
                 <span
                   className="size-2 shrink-0 animate-pulse rounded-full bg-violet-500"
@@ -400,157 +496,171 @@ export function LeftNavSidebar({
                 />
               )}
             </button>
-          </nav>
 
-          {/* 功能区：任务看板 + 工作区文件 */}
-          <div>
-            <div className="mb-1 px-2 text-[11px] font-medium text-muted-foreground">功能</div>
-            <nav aria-label="功能区" className="space-y-0.5">
-              <button
-                type="button"
-                onClick={onOpenBoardTab}
-                className={cn(
-                  "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition-colors",
-                  isBoardActive
-                    ? "bg-accent font-medium text-accent-foreground"
-                    : "text-sidebar-foreground/85 hover:bg-accent/60 hover:text-sidebar-foreground"
-                )}
-              >
+            <button type="button" onClick={onOpenBoardTab} className={navItemClass(isBoardActive)}>
+              <span className="flex size-5 shrink-0 items-center justify-center">
                 <ClipboardCheckIcon
                   aria-hidden="true"
                   className={cn(
-                    "size-4 shrink-0",
+                    "size-4",
                     isBoardActive ? "text-foreground" : "text-muted-foreground"
                   )}
                 />
-                <span className="min-w-0 flex-1 truncate">任务看板</span>
-                {taskCount > 0 && (
-                  <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
-                    {taskCount}
-                  </span>
-                )}
-              </button>
+              </span>
+              <span className="min-w-0 flex-1 truncate">任务看板</span>
+              {taskCount > 0 && (
+                <span className="shrink-0 rounded-md bg-muted/80 px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground tabular-nums">
+                  {taskCount}
+                </span>
+              )}
+            </button>
 
-              <button
-                type="button"
-                onClick={onOpenFilesTab}
-                className={cn(
-                  "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition-colors",
-                  isFilesActive
-                    ? "bg-accent font-medium text-accent-foreground"
-                    : "text-sidebar-foreground/85 hover:bg-accent/60 hover:text-sidebar-foreground"
-                )}
-              >
+            <button type="button" onClick={onOpenFilesTab} className={navItemClass(isFilesActive)}>
+              <span className="flex size-5 shrink-0 items-center justify-center">
                 <FolderOpenIcon
                   aria-hidden="true"
                   className={cn(
-                    "size-4 shrink-0",
+                    "size-4",
                     isFilesActive ? "text-foreground" : "text-muted-foreground"
                   )}
                 />
-                <span className="min-w-0 flex-1 truncate">工作区文件</span>
-                {fileCount > 0 && (
-                  <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
-                    {fileCount}
-                  </span>
-                )}
-              </button>
-            </nav>
-          </div>
-
-          {/* 群聊列表区 */}
-          <div>
-            <div className="mb-1 flex items-center justify-between px-2">
-              <span className="text-[11px] font-medium text-muted-foreground">
-                群聊 ({rooms.length})
               </span>
+              <span className="min-w-0 flex-1 truncate">工作区文件</span>
+              {fileCount > 0 && (
+                <span className="shrink-0 rounded-md bg-muted/80 px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground tabular-nums">
+                  {fileCount}
+                </span>
+              )}
+            </button>
+          </nav>
+
+          <div className="border-t border-border/60" />
+
+          {/* L2: 群聊（可折叠） */}
+          <div>
+            <div className="mb-1 flex items-center justify-between gap-1 px-1">
+              <button
+                type="button"
+                aria-expanded={roomsOpen}
+                onClick={() => setRoomsOpen((prev) => !prev)}
+                className="flex min-w-0 flex-1 items-center gap-1 rounded-md px-1 py-0.5 text-left text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground"
+              >
+                <ChevronRightIcon
+                  aria-hidden="true"
+                  className={cn(
+                    "size-3 shrink-0 transition-transform duration-150",
+                    roomsOpen && "rotate-90"
+                  )}
+                />
+                <span className="truncate">群聊</span>
+                <span className="text-[10.5px] text-muted-foreground/80 tabular-nums">
+                  · {rooms.length}
+                </span>
+              </button>
               <button
                 type="button"
                 aria-label="新建群聊"
                 title="新建群聊"
                 onClick={() => setRoomDialogOpen(true)}
-                className="flex size-5 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                className="flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
               >
                 <PlusIcon aria-hidden="true" className="size-3.5" />
               </button>
             </div>
 
-            {rooms.length === 0 ? (
-              <button
-                type="button"
-                onClick={() => setRoomDialogOpen(true)}
-                className="flex w-full items-center gap-2 rounded-lg border border-dashed px-2 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:border-foreground/25 hover:text-foreground"
-              >
-                <PlusIcon aria-hidden="true" className="size-3.5 shrink-0" />
-                <span className="truncate">新建群聊</span>
-              </button>
-            ) : (
-              <nav aria-label="群聊列表" className="space-y-0.5">
-                {rooms.map((room) => {
-                  const isActive = activeTabId === `room:${room.id}`;
-                  const unread = unreadByRoom[room.id] ?? { count: 0, hasMention: false };
-                  const isStreaming = streamingRoomIds.has(room.id);
+            {roomsOpen &&
+              (rooms.length === 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setRoomDialogOpen(true)}
+                  className="flex w-full items-center gap-2 rounded-lg border border-dashed px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:border-foreground/25 hover:text-foreground"
+                >
+                  <PlusIcon aria-hidden="true" className="size-3.5 shrink-0" />
+                  <span className="truncate">新建群聊</span>
+                </button>
+              ) : (
+                <nav aria-label="群聊列表" className="space-y-0.5">
+                  {rooms.map((room) => {
+                    const isActive = activeTabId === `room:${room.id}`;
+                    const unread = unreadByRoom[room.id] ?? { count: 0, hasMention: false };
+                    const isStreaming = streamingRoomIds.has(room.id);
 
-                  return (
-                    <button
-                      key={room.id}
-                      type="button"
-                      onClick={() => onOpenRoomTab(room.id)}
-                      className={cn(
-                        "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition-colors",
-                        isActive
-                          ? "bg-accent font-medium text-accent-foreground"
-                          : "text-sidebar-foreground/85 hover:bg-accent/60 hover:text-sidebar-foreground"
-                      )}
-                    >
-                      <HashIcon
-                        aria-hidden="true"
-                        className={cn(
-                          "size-3.5 shrink-0",
-                          isActive ? "text-foreground" : "text-muted-foreground"
-                        )}
-                      />
-                      <span
-                        className={cn(
-                          "min-w-0 flex-1 truncate",
-                          !isActive && unread.count > 0 && "font-medium text-foreground"
-                        )}
+                    return (
+                      <button
+                        key={room.id}
+                        type="button"
+                        onClick={() => onOpenRoomTab(room.id)}
+                        className={navItemClass(isActive)}
                       >
-                        {room.name}
-                      </span>
-                      {isStreaming ? (
-                        <span
-                          className="size-2 shrink-0 animate-pulse rounded-full bg-violet-500"
-                          title="AI 正在回复"
-                        />
-                      ) : !isActive && unread.count > 0 ? (
-                        <span className="flex shrink-0 items-center gap-1">
-                          {unread.hasMention && (
-                            <span
-                              className="rounded bg-amber-500/18 px-1 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300"
-                              title="有人 @ 了你"
-                            >
-                              @
-                            </span>
-                          )}
-                          <span className="min-w-[18px] rounded-full bg-foreground px-1.5 py-0.5 text-center text-[10px] font-medium text-background tabular-nums">
-                            {unread.count > 99 ? "99+" : unread.count}
-                          </span>
+                        <span className="flex size-5 shrink-0 items-center justify-center">
+                          <HashIcon
+                            aria-hidden="true"
+                            className={cn(
+                              "size-3.5 transition-colors",
+                              isActive || unread.count > 0
+                                ? "text-foreground"
+                                : "text-foreground/65 group-hover/nav:text-foreground"
+                            )}
+                          />
                         </span>
-                      ) : null}
-                    </button>
-                  );
-                })}
-              </nav>
-            )}
+                        <span
+                          className={cn(
+                            "min-w-0 flex-1 truncate",
+                            !isActive && unread.count > 0 && "font-semibold text-foreground"
+                          )}
+                        >
+                          {room.name}
+                        </span>
+                        {isStreaming ? (
+                          <span
+                            className="size-2 shrink-0 animate-pulse rounded-full bg-violet-500"
+                            title="AI 正在回复"
+                          />
+                        ) : !isActive && unread.count > 0 ? (
+                          <span className="flex shrink-0 items-center gap-1">
+                            {unread.hasMention && (
+                              <span
+                                className="rounded bg-amber-500/18 px-1 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300"
+                                title="有人 @ 了你"
+                              >
+                                @
+                              </span>
+                            )}
+                            <span className="min-w-[18px] rounded-full bg-foreground px-1.5 py-0.5 text-center text-[10px] font-medium text-background tabular-nums">
+                              {unread.count > 99 ? "99+" : unread.count}
+                            </span>
+                          </span>
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                </nav>
+              ))}
           </div>
 
-          {/* 智能体（用户创建的自定义智能体 + 已连接的本地 CLI 智能体，点击进入一对一对话） */}
+          {/* L3: 智能体（自定义智能体 + 已连接的本地 CLI，可折叠） */}
           <div>
-            <div className="mb-1 flex items-center justify-between px-2">
-              <span className="text-[11px] font-medium text-muted-foreground">
-                智能体{sidebarAgents.length > 0 ? ` (${sidebarAgents.length})` : ""}
-              </span>
+            <div className="mb-1 flex items-center justify-between gap-1 px-1">
+              <button
+                type="button"
+                aria-expanded={agentsOpen}
+                onClick={() => setAgentsOpen((prev) => !prev)}
+                className="flex min-w-0 flex-1 items-center gap-1 rounded-md px-1 py-0.5 text-left text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground"
+              >
+                <ChevronRightIcon
+                  aria-hidden="true"
+                  className={cn(
+                    "size-3 shrink-0 transition-transform duration-150",
+                    agentsOpen && "rotate-90"
+                  )}
+                />
+                <span className="truncate">智能体</span>
+                {sidebarAgents.length > 0 && (
+                  <span className="text-[10.5px] text-muted-foreground/80 tabular-nums">
+                    · {sidebarAgents.length}
+                  </span>
+                )}
+              </button>
               <Menu>
                 <MenuTrigger
                   render={
@@ -558,7 +668,7 @@ export function LeftNavSidebar({
                       type="button"
                       aria-label="新建或连接智能体"
                       title="新建或连接智能体"
-                      className="flex size-5 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                      className="flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                     />
                   }
                 >
@@ -577,127 +687,228 @@ export function LeftNavSidebar({
               </Menu>
             </div>
 
-            {sidebarAgents.length === 0 ? (
-              <button
-                type="button"
-                onClick={() => setAgentDialogOpen(true)}
-                className="flex w-full items-center gap-2 rounded-lg border border-dashed px-2 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:border-foreground/25 hover:text-foreground"
-              >
-                <PlusIcon aria-hidden="true" className="size-3.5 shrink-0" />
-                <span className="truncate">新建智能体</span>
-              </button>
-            ) : (
-              <nav aria-label="智能体列表" className="space-y-0.5">
-                {sidebarAgents.map((agent) => {
-                  const isActive = activeTabId === agent.tabId;
-                  return (
-                    <button
-                      key={agent.id}
-                      type="button"
-                      onClick={() => onOpenAgentTab(agent.targetKind, agent.targetId)}
-                      title={agent.subtitle ? `${agent.name} · ${agent.subtitle}` : agent.name}
-                      className={cn(
-                        "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition-colors",
-                        isActive
-                          ? "bg-accent font-medium text-accent-foreground"
-                          : "text-sidebar-foreground/85 hover:bg-accent/60 hover:text-sidebar-foreground"
-                      )}
-                    >
-                      {agent.targetKind === "runtime" ? (
-                        <span className="flex size-4 shrink-0 items-center justify-center">
-                          <ProductBrandIcon hint={agent.brandHint} className="size-3.5" />
-                        </span>
-                      ) : (
-                        <span
-                          className={cn(
-                            "flex size-4 shrink-0 items-center justify-center rounded text-[9px] font-semibold",
-                            getAgentToneDotClass(agent.avatarTone)
-                          )}
-                        >
-                          {(agent.avatarText ?? agent.name).slice(0, 1)}
-                        </span>
-                      )}
-                      <span className="min-w-0 flex-1 truncate">{agent.name}</span>
-                      {agent.isStreaming ? (
-                        <span
-                          className="size-2 shrink-0 animate-pulse rounded-full bg-violet-500"
-                          title="正在回复"
-                        />
-                      ) : agent.targetKind === "runtime" ? (
-                        <>
-                          {agent.subtitle && (
-                            <span className="max-w-[60px] shrink-0 truncate text-[10.5px] text-muted-foreground/75">
-                              {agent.subtitle}
-                            </span>
-                          )}
-                          {agent.isOnlineDot && (
-                            <span
-                              className="size-1.5 shrink-0 rounded-full bg-emerald-500"
-                              aria-hidden="true"
-                            />
-                          )}
-                        </>
-                      ) : null}
-                    </button>
-                  );
-                })}
-              </nav>
-            )}
+            {agentsOpen &&
+              (sidebarAgents.length === 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setAgentDialogOpen(true)}
+                  className="flex w-full items-center gap-2 rounded-lg border border-dashed px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:border-foreground/25 hover:text-foreground"
+                >
+                  <PlusIcon aria-hidden="true" className="size-3.5 shrink-0" />
+                  <span className="truncate">新建智能体</span>
+                </button>
+              ) : (
+                <nav aria-label="智能体列表" className="space-y-0.5">
+                  {sidebarAgents.map((agent) => {
+                    const isActive = activeTabId === agent.tabId;
+                    return (
+                      <button
+                        key={agent.id}
+                        type="button"
+                        onClick={() => onOpenAgentTab(agent.targetKind, agent.targetId)}
+                        title={agent.subtitle ? `${agent.name} · ${agent.subtitle}` : agent.name}
+                        className={navItemClass(isActive)}
+                      >
+                        {agent.targetKind === "runtime" ? (
+                          <span className="relative flex size-[22px] shrink-0 items-center justify-center rounded-md border border-border/75 bg-background text-foreground shadow-2xs">
+                            <ProductBrandIcon hint={agent.brandHint} className="size-3.5" />
+                            {agent.isOnlineDot && (
+                              <span
+                                className="absolute -right-0.5 -bottom-0.5 size-2 rounded-full bg-emerald-500 ring-2 ring-sidebar"
+                                aria-hidden="true"
+                              />
+                            )}
+                          </span>
+                        ) : (
+                          <span
+                            className={cn(
+                              "flex size-[22px] shrink-0 items-center justify-center rounded-md text-[10px] font-semibold",
+                              getAgentToneDotClass(agent.avatarTone)
+                            )}
+                          >
+                            {(agent.avatarText ?? agent.name).slice(0, 1)}
+                          </span>
+                        )}
+                        <span className="min-w-0 flex-1 truncate">{agent.name}</span>
+                        {agent.isStreaming ? (
+                          <span
+                            className="size-2 shrink-0 animate-pulse rounded-full bg-violet-500"
+                            title="正在回复"
+                          />
+                        ) : agent.targetKind === "runtime" && agent.subtitle ? (
+                          <span className="max-w-[64px] shrink-0 truncate text-[10.5px] text-muted-foreground">
+                            {agent.subtitle}
+                          </span>
+                        ) : agent.targetKind === "custom" &&
+                          agent.shareStatus &&
+                          agent.shareStatus !== "approved" ? (
+                          <span className="shrink-0 rounded bg-muted px-1 py-0.5 text-[9.5px] text-muted-foreground">
+                            {agent.shareStatus === "pending"
+                              ? "待审"
+                              : agent.shareStatus === "rejected"
+                                ? "驳回"
+                                : "私有"}
+                          </span>
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                </nav>
+              ))}
           </div>
 
-          {/* 会话（近期任务执行会话列表） */}
+          {/* L4: 最近会话（默认展开最多 10 条，超出折叠） */}
           <div>
-            <div className="mb-1 flex items-center justify-between px-2">
-              <span className="text-[11px] font-medium text-muted-foreground">
-                会话{recentEntries.length > 0 ? ` (${recentEntries.length})` : ""}
-              </span>
+            <div className="mb-1 flex items-center justify-between gap-1 px-1">
+              <button
+                type="button"
+                aria-expanded={recentOpen}
+                onClick={() => setRecentOpen((prev) => !prev)}
+                className="flex min-w-0 flex-1 items-center gap-1 rounded-md px-1 py-0.5 text-left text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground"
+              >
+                <ChevronRightIcon
+                  aria-hidden="true"
+                  className={cn(
+                    "size-3 shrink-0 transition-transform duration-150",
+                    recentOpen && "rotate-90"
+                  )}
+                />
+                <span className="truncate">最近会话</span>
+                {recentEntries.length > 0 && (
+                  <span className="text-[10.5px] text-muted-foreground/80 tabular-nums">
+                    · {recentEntries.length}
+                  </span>
+                )}
+              </button>
             </div>
 
-            {recentEntries.length === 0 ? (
-              <div className="px-2 py-1 text-xs text-muted-foreground/70">暂无近期会话</div>
-            ) : (
-              <nav aria-label="会话列表" className="space-y-0.5">
-                {recentEntries.map((entry) => {
-                  const isActive = activeTabId === entry.tabId;
-                  return (
-                    <button
-                      key={entry.id}
-                      type="button"
-                      onClick={() => onOpenTaskSessionTab(entry.task, entry.sessionId)}
-                      className={cn(
-                        "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors",
-                        isActive
-                          ? "bg-accent font-medium text-accent-foreground"
-                          : "text-sidebar-foreground/80 hover:bg-accent/60 hover:text-sidebar-foreground"
-                      )}
-                    >
-                      <PlayIcon
-                        aria-hidden="true"
-                        className="size-2.5 shrink-0 fill-emerald-600 text-emerald-600 dark:fill-emerald-400 dark:text-emerald-400"
-                      />
-                      <span className="min-w-0 flex-1 truncate">{entry.title}</span>
-                      {entry.isStreaming ? (
-                        <span
-                          className="size-1.5 shrink-0 animate-pulse rounded-full bg-emerald-500"
-                          title="运行中"
-                        />
-                      ) : (
-                        <span className="shrink-0 text-[10px] text-muted-foreground/70">
-                          {formatRelativeUpdate(entry.updatedAt)
-                            .replace(/^更新于\s*/, "")
-                            .replace("前", "")}
+            {recentOpen &&
+              (recentEntries.length === 0 ? (
+                <div className="px-2.5 py-1 text-xs text-muted-foreground">暂无最近会话</div>
+              ) : (
+                <nav aria-label="最近会话列表" className="space-y-0.5">
+                  {visibleRecentEntries.map((entry) => {
+                    const isActive =
+                      entry.kind === "task"
+                        ? activeTabId === entry.tabId
+                        : activeTabId === `room-thread:${entry.threadId}` ||
+                          (activeTabId === `room:${entry.roomId}` &&
+                            activeRoomThreadId === entry.threadId);
+                    return (
+                      <button
+                        key={entry.id}
+                        type="button"
+                        title={entry.tooltip}
+                        onClick={() => {
+                          if (entry.kind === "task") {
+                            onOpenTaskSessionTab(entry.task, entry.sessionId);
+                          } else {
+                            onOpenRoomThread(entry.roomId, entry.threadId);
+                          }
+                        }}
+                        className={cn(
+                          "flex w-full items-start gap-2.5 rounded-lg px-2 py-1.5 text-left transition-colors",
+                          isActive
+                            ? "bg-background text-foreground shadow-2xs ring-1 ring-border/70 dark:bg-accent dark:ring-border/60"
+                            : "text-foreground/80 hover:bg-accent/65 hover:text-foreground"
+                        )}
+                      >
+                        <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center">
+                          {entry.kind === "task" ? (
+                            <ClipboardCheckIcon
+                              aria-hidden="true"
+                              className="size-3.5 text-emerald-600 dark:text-emerald-400"
+                            />
+                          ) : entry.threadKind === "team" ? (
+                            <UsersIcon
+                              aria-hidden="true"
+                              className="size-3.5 text-violet-600 dark:text-violet-400"
+                            />
+                          ) : (
+                            <HashIcon
+                              aria-hidden="true"
+                              className="size-3.5 text-violet-600 dark:text-violet-400"
+                            />
+                          )}
                         </span>
-                      )}
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-center gap-1.5">
+                            <span
+                              className={cn(
+                                "min-w-0 flex-1 truncate text-xs",
+                                isActive
+                                  ? "font-medium text-foreground"
+                                  : "font-medium text-foreground/85"
+                              )}
+                            >
+                              {entry.title}
+                            </span>
+                            {entry.isStreaming ? (
+                              <span
+                                className={cn(
+                                  "size-1.5 shrink-0 animate-pulse rounded-full",
+                                  entry.kind === "task" ? "bg-emerald-500" : "bg-violet-500"
+                                )}
+                                title="运行中"
+                              />
+                            ) : entry.isFailed ? (
+                              <span
+                                className="size-1.5 shrink-0 rounded-full bg-destructive"
+                                title="执行失败或需处理"
+                              />
+                            ) : (
+                              <span className="shrink-0 text-[10px] text-muted-foreground tabular-nums">
+                                {formatRelativeUpdate(entry.updatedAt)
+                                  .replace(/^更新于\s*/, "")
+                                  .replace("前", "")}
+                              </span>
+                            )}
+                          </span>
+                          <span className="mt-0.5 flex items-center gap-1 text-[10.5px] text-muted-foreground">
+                            <span
+                              className={cn(
+                                "shrink-0 rounded px-1 py-px text-[9.5px] font-medium",
+                                entry.kind === "task"
+                                  ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
+                                  : "bg-violet-500/12 text-violet-700 dark:text-violet-300"
+                              )}
+                            >
+                              {entry.kind === "task" ? "任务" : "群聊"}
+                            </span>
+                            <span className="min-w-0 flex-1 truncate">{entry.sourceDetail}</span>
+                          </span>
+                        </span>
+                      </button>
+                    );
+                  })}
+
+                  {hiddenRecentCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setRecentExpandedAll((prev) => !prev)}
+                      className="flex w-full items-center gap-2 rounded-lg px-2 py-1 text-left text-[11px] font-medium text-muted-foreground transition-colors hover:bg-accent/55 hover:text-foreground"
+                    >
+                      <span className="flex size-5 shrink-0 items-center justify-center">
+                        <ChevronDownIcon
+                          aria-hidden="true"
+                          className={cn(
+                            "size-3 transition-transform duration-150",
+                            recentExpandedAll && "rotate-180"
+                          )}
+                        />
+                      </span>
+                      <span>
+                        {recentExpandedAll ? "收起多余会话" : `展开其余 ${hiddenRecentCount} 条`}
+                      </span>
                     </button>
-                  );
-                })}
-              </nav>
-            )}
+                  )}
+                </nav>
+              ))}
           </div>
         </div>
       </ScrollArea>
 
-      {/* Bottom-Left Sticky Footer: User Account Menu (with Settings inside) */}
+      {/* Bottom-Left Sticky Footer: User Account Menu */}
       <div className="shrink-0 border-t p-2.5">
         {currentUser ? (
           <Menu>
@@ -706,17 +917,27 @@ export function LeftNavSidebar({
                 <button
                   type="button"
                   className={cn(
-                    "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors",
-                    isSettingsActive ? "bg-accent text-accent-foreground" : "hover:bg-accent/60"
+                    "flex w-full items-center gap-2.5 rounded-lg px-2 py-1.5 text-left text-xs transition-colors",
+                    isSettingsActive
+                      ? "bg-background text-foreground shadow-2xs ring-1 ring-border/70 dark:bg-accent dark:ring-border/60"
+                      : "hover:bg-accent/65"
                   )}
                 />
               }
             >
-              <span className="relative flex size-6 shrink-0 items-center justify-center rounded-full bg-muted text-[11px] font-semibold text-foreground">
-                {currentUser.avatarText}
+              <span className="relative shrink-0">
+                <UserAvatar
+                  name={currentUser.name}
+                  avatar={currentUser.avatar}
+                  avatarText={currentUser.avatarText}
+                  avatarTone={currentUser.avatarTone}
+                  decorative
+                  className="size-7"
+                  fallbackClassName="text-[11px]"
+                />
                 {!hasConfiguredModel && (
                   <span
-                    className="absolute -top-0.5 -right-0.5 size-2 rounded-full bg-amber-500 ring-2 ring-sidebar"
+                    className="absolute -top-0.5 -right-0.5 z-20 size-2 rounded-full bg-amber-500 ring-2 ring-sidebar"
                     title="尚未配置模型服务商"
                     aria-hidden="true"
                   />
@@ -727,7 +948,7 @@ export function LeftNavSidebar({
                   {currentUser.name}
                 </span>
                 <span className="block truncate text-[10.5px] text-muted-foreground">
-                  {currentUser.email}
+                  {currentUser.email || `@${currentUser.handle}`}
                 </span>
               </span>
               <ChevronDownIcon
@@ -749,14 +970,6 @@ export function LeftNavSidebar({
                     />
                   )}
                 </MenuItem>
-                <MenuItem closeOnClick onClick={() => onOpenSettingsTab("runtimes")}>
-                  <ServerIcon aria-hidden="true" className="size-3.5 text-muted-foreground" />
-                  运行时与云端沙箱
-                </MenuItem>
-                <MenuItem closeOnClick onClick={() => onOpenSettingsTab("members")}>
-                  <UsersIcon aria-hidden="true" className="size-3.5 text-muted-foreground" />
-                  成员与邀请管理
-                </MenuItem>
               </MenuGroup>
               <MenuSeparator />
               <MenuItem
@@ -775,20 +988,17 @@ export function LeftNavSidebar({
           <button
             type="button"
             onClick={() => onOpenSettingsTab()}
-            className={cn(
-              "flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm transition-colors",
-              isSettingsActive
-                ? "bg-accent font-medium text-accent-foreground"
-                : "text-sidebar-foreground/85 hover:bg-accent/60 hover:text-sidebar-foreground"
-            )}
+            className={navItemClass(isSettingsActive)}
           >
-            <SettingsIcon
-              aria-hidden="true"
-              className={cn(
-                "size-4 shrink-0",
-                isSettingsActive ? "text-foreground" : "text-muted-foreground"
-              )}
-            />
+            <span className="flex size-5 shrink-0 items-center justify-center">
+              <SettingsIcon
+                aria-hidden="true"
+                className={cn(
+                  "size-4",
+                  isSettingsActive ? "text-foreground" : "text-muted-foreground"
+                )}
+              />
+            </span>
             <span className="min-w-0 flex-1 truncate">设置</span>
           </button>
         )}
@@ -885,9 +1095,15 @@ export function LeftNavSidebar({
                         className="flex w-full cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-xs font-normal transition-colors hover:bg-accent/60"
                       >
                         <Checkbox value={member.userId} />
-                        <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-[10px] font-semibold text-foreground">
-                          {member.avatarText}
-                        </span>
+                        <UserAvatar
+                          name={member.name}
+                          avatar={member.avatar}
+                          avatarText={member.avatarText}
+                          avatarTone={member.avatarTone}
+                          decorative
+                          className="size-5 shrink-0"
+                          fallbackClassName="text-[10px]"
+                        />
                         <span className="min-w-0 flex-1 truncate font-medium text-foreground">
                           {member.name}
                         </span>

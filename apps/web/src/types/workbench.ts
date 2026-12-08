@@ -1,12 +1,14 @@
 import {
   TASK_PRIORITY_LABEL,
   TASK_STATUS_LABEL,
+  type AgentShareStatus,
   type AuthUser,
   type MessageAttachment,
   type ModelProviderItem,
   type RoomTeamTaskStatus,
   type RoomThreadMessageKind,
   type RuntimeProvider as ProtocolRuntimeProvider,
+  type RuntimeVisibility,
   type TaskPriority,
   type TaskStatus,
   type TeamMemberSnapshot,
@@ -15,6 +17,7 @@ import {
   type WorkspaceDecisionConfigItem,
   type WorkspaceFileItem,
   type WorkspaceMemberItem,
+  type WorkspaceRole,
 } from "@kova/protocol";
 
 export {
@@ -42,6 +45,7 @@ export interface RoomMember {
   role?: string;
   avatarText: string;
   avatarTone: "neutral" | "blue" | "violet" | "emerald" | "amber";
+  avatar?: string | null;
   agentSource?: RoomAgentSource;
   agentId?: string;
   runtimeId?: string;
@@ -54,12 +58,15 @@ export interface Workspace {
   name: string;
   keyPrefix: string;
   description?: string;
+  enabledConnectorIds?: string[];
   createdAt: string;
 }
 
 export interface Room {
   id: string;
   workspaceId: string;
+  createdByUserId?: string;
+  isDefault?: boolean;
   name: string;
   description?: string;
   announcement?: string;
@@ -196,6 +203,13 @@ export type AgentChatTargetKind = "custom" | "runtime";
 export interface CustomAgentItem {
   id: string;
   workspaceId: string;
+  createdByUserId?: string;
+  createdByName?: string;
+  shareStatus: AgentShareStatus;
+  shareRequestedAt?: string;
+  shareReviewedByUserId?: string;
+  shareReviewedAt?: string;
+  shareRejectReason?: string;
   handle: string;
   name: string;
   role?: string;
@@ -302,6 +316,7 @@ export type SandboxLifecycleState = "standby" | "starting" | "running" | "paused
 export interface RuntimeTokenItem {
   id: string;
   workspaceId: string;
+  ownerUserId?: string;
   name: string;
   tokenPrefix: string;
   lastUsedAt?: string;
@@ -327,6 +342,9 @@ export interface RuntimeMachineItem {
   id: string;
   workspaceId: string;
   tokenId?: string;
+  ownerUserId?: string;
+  ownerName?: string;
+  visibility?: RuntimeVisibility;
   kind: RuntimeMachineKind;
   name: string;
   hostname?: string;
@@ -352,6 +370,7 @@ export interface TaskSession {
   id: string;
   taskId: string;
   workspaceId: string;
+  createdByUserId?: string;
   title: string;
   agentName: string;
   modelLabel?: string;
@@ -367,11 +386,13 @@ export interface TaskItem {
   code: string;
   workspaceId: string;
   roomId: string;
+  createdByUserId?: string;
   title: string;
   description?: string;
   status: TaskStatus;
   priority: TaskPriority;
   dueDate?: string;
+  assigneeUserId?: string;
   assigneeName: string;
   assigneeInitial: string;
   activities: TaskActivity[];
@@ -402,6 +423,7 @@ export interface LocalStoreData {
   agentChatMessagesByTarget?: Record<string, AgentChatMessageItem[]>;
   files?: WorkspaceFileItem[];
   membersByWorkspace?: Record<string, WorkspaceMemberItem[]>;
+  rolesByWorkspace?: Record<string, WorkspaceRole>;
 }
 
 export interface PiRuntimeInfo {
@@ -421,7 +443,8 @@ export interface WorkbenchStateResponse {
   pi: PiRuntimeInfo;
 }
 
-export type SettingsSection = "providers" | "runtimes" | "connectors" | "members";
+export type SettingsSection =
+  "profile" | "workspace" | "providers" | "runtimes" | "connectors" | "members";
 
 export type WorkbenchTab =
   | { id: "kova"; kind: "secretary" }
@@ -431,7 +454,8 @@ export type WorkbenchTab =
   | { id: string; kind: "agent"; targetKind: AgentChatTargetKind; targetId: string }
   | { id: "board"; kind: "board" }
   | { id: string; kind: "task"; taskId: string }
-  | { id: string; kind: "task-session"; taskId: string; sessionId: string };
+  | { id: string; kind: "task-session"; taskId: string; sessionId: string }
+  | { id: string; kind: "room-thread"; roomId: string; threadId: string };
 
 export type TaskScope = "all" | "room";
 export type TaskViewMode = "kanban" | "table";

@@ -20,6 +20,7 @@ export interface ActiveRunSnapshot {
   scopeType:
     "room" | "room_thread" | "room_team_task" | "task_session" | "secretary" | "agent_chat";
   targetId: string;
+  ownerUserId?: string;
   agentName: string;
   agentHandle: string;
   modelLabel?: string;
@@ -33,6 +34,10 @@ export type WorkbenchRealtimeEvent =
       defaultRoom: Room;
       welcomeMessage?: ChatMessageItem;
     }
+  | { type: "workspace_updated"; workspace: Workspace }
+  | { type: "workspace_deleted"; workspaceId: string }
+  | { type: "workspace_member_removed"; workspaceId: string; userId: string }
+  | { type: "connectors_changed"; workspaceId: string; enabledConnectorIds: string[] }
   | { type: "room_created"; room: Room }
   | { type: "room_updated"; room: Room }
   | { type: "room_deleted"; workspaceId: string; roomId: string }
@@ -56,30 +61,58 @@ export type WorkbenchRealtimeEvent =
       type: "room_thread_message_added";
       roomId: string;
       threadId: string;
+      userId?: string;
       message: RoomThreadMessageItem;
     }
   | {
       type: "room_thread_stream_start";
       roomId: string;
       threadId: string;
+      userId?: string;
       agentName: string;
       agentHandle: string;
       modelLabel?: string;
     }
-  | { type: "room_thread_stream_delta"; roomId: string; threadId: string; text: string }
-  | { type: "room_thread_stream_thinking"; roomId: string; threadId: string; text: string }
-  | { type: "room_thread_stream_tool"; roomId: string; threadId: string; trace: ToolCallTrace }
-  | { type: "room_thread_stream_end"; roomId: string; threadId: string; error?: string }
+  | {
+      type: "room_thread_stream_delta";
+      roomId: string;
+      threadId: string;
+      userId?: string;
+      text: string;
+    }
+  | {
+      type: "room_thread_stream_thinking";
+      roomId: string;
+      threadId: string;
+      userId?: string;
+      text: string;
+    }
+  | {
+      type: "room_thread_stream_tool";
+      roomId: string;
+      threadId: string;
+      userId?: string;
+      trace: ToolCallTrace;
+    }
+  | {
+      type: "room_thread_stream_end";
+      roomId: string;
+      threadId: string;
+      userId?: string;
+      error?: string;
+    }
   | {
       type: "room_team_task_created";
       roomId: string;
       threadId: string;
+      userId?: string;
       task: RoomTeamTaskItem;
     }
   | {
       type: "room_team_task_updated";
       roomId: string;
       threadId: string;
+      userId?: string;
       task: RoomTeamTaskItem;
     }
   | {
@@ -87,6 +120,7 @@ export type WorkbenchRealtimeEvent =
       roomId: string;
       threadId: string;
       taskId: string;
+      userId?: string;
       agentName: string;
       agentHandle: string;
       modelLabel?: string;
@@ -96,6 +130,7 @@ export type WorkbenchRealtimeEvent =
       roomId: string;
       threadId: string;
       taskId: string;
+      userId?: string;
       text: string;
     }
   | {
@@ -103,6 +138,7 @@ export type WorkbenchRealtimeEvent =
       roomId: string;
       threadId: string;
       taskId: string;
+      userId?: string;
       text: string;
     }
   | {
@@ -110,6 +146,7 @@ export type WorkbenchRealtimeEvent =
       roomId: string;
       threadId: string;
       taskId: string;
+      userId?: string;
       trace: ToolCallTrace;
     }
   | {
@@ -117,29 +154,47 @@ export type WorkbenchRealtimeEvent =
       roomId: string;
       threadId: string;
       taskId: string;
+      userId?: string;
       error?: string;
     }
   | { type: "task_created"; task: TaskItem }
   | { type: "task_updated"; task: TaskItem }
   | { type: "task_deleted"; taskId: string }
   | { type: "tasks_reordered"; workspaceId: string; orderedTaskIds: string[] }
-  | { type: "task_session_created"; session: TaskSession; task: TaskItem }
-  | { type: "task_session_message_added"; sessionId: string; message: ChatMessageItem }
+  | { type: "task_session_created"; userId?: string; session: TaskSession; task: TaskItem }
+  | {
+      type: "task_session_message_added";
+      userId?: string;
+      sessionId: string;
+      message: ChatMessageItem;
+    }
   | {
       type: "task_session_stream_start";
+      userId?: string;
       sessionId: string;
       agentName: string;
       agentHandle: string;
       modelLabel?: string;
     }
-  | { type: "task_session_stream_delta"; sessionId: string; text: string }
-  | { type: "task_session_stream_thinking"; sessionId: string; text: string }
-  | { type: "task_session_stream_tool"; sessionId: string; trace: ToolCallTrace }
-  | { type: "task_session_stream_end"; sessionId: string; error?: string }
+  | { type: "task_session_stream_delta"; userId?: string; sessionId: string; text: string }
+  | { type: "task_session_stream_thinking"; userId?: string; sessionId: string; text: string }
+  | { type: "task_session_stream_tool"; userId?: string; sessionId: string; trace: ToolCallTrace }
+  | { type: "task_session_stream_end"; userId?: string; sessionId: string; error?: string }
   | { type: "task_asset_added"; task: TaskItem; asset: TaskAsset }
   | { type: "task_asset_deleted"; task: TaskItem; assetId: string }
-  | { type: "runtimes_changed"; workspaceId: string; machineId?: string; userId?: string }
-  | { type: "providers_changed"; workspaceId: string }
+  | {
+      type: "runtimes_changed";
+      workspaceId: string;
+      machineId?: string;
+      userId?: string;
+      isCloudSandbox?: boolean;
+    }
+  | {
+      type: "providers_changed";
+      workspaceId: string;
+      scope?: "workspace" | "user";
+      ownerUserId?: string;
+    }
   | { type: "decision_config_changed"; workspaceId: string }
   | { type: "workspace_members_changed"; workspaceId: string }
   | { type: "secretary_reset"; workspaceId: string; userId?: string }
@@ -164,6 +219,7 @@ export type WorkbenchRealtimeEvent =
   | { type: "file_added"; file: WorkspaceFileItem }
   | { type: "file_deleted"; workspaceId: string; fileId: string }
   | { type: "agent_created"; agent: CustomAgentItem }
+  | { type: "agent_updated"; agent: CustomAgentItem }
   | { type: "agent_deleted"; workspaceId: string; agentId: string }
   | { type: "agent_chat_reset"; workspaceId: string; userId?: string; targetKey: string }
   | {

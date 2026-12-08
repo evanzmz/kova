@@ -1,13 +1,12 @@
 import { NextResponse } from "next/server";
 import { publishWorkbenchEvent } from "@/server/infra/realtime";
-import { getRoomRecord } from "@/server/domains/rooms/repo";
 import { createTaskRecord } from "@/server/domains/tasks/repo";
 import {
-  authErrorResponse,
-  requireAuthUser,
-  requireRoomMember,
-  requireWorkspaceMember,
-} from "@/server/domains/auth/session";
+  requireAuthContext,
+  requireRoomAccess,
+  requireWorkspacePermission,
+} from "@/server/domains/auth/guard";
+import { authErrorResponse } from "@/server/domains/auth/session";
 import type { TaskPriority, TaskStatus } from "@/types/workbench";
 
 const VALID_STATUSES = new Set<TaskStatus>([
@@ -22,7 +21,7 @@ const VALID_PRIORITIES = new Set<TaskPriority>(["urgent", "high", "medium", "low
 
 export async function POST(request: Request): Promise<NextResponse> {
   try {
-    const user = await requireAuthUser();
+    const ctx = await requireAuthContext(request);
     const body = (await request.json()) as {
       workspaceId?: string;
       roomId?: string;
@@ -31,6 +30,7 @@ export async function POST(request: Request): Promise<NextResponse> {
       status?: TaskStatus;
       priority?: TaskPriority;
       dueDate?: string;
+      assigneeUserId?: string;
       assigneeName?: string;
     };
 
@@ -42,14 +42,13 @@ export async function POST(request: Request): Promise<NextResponse> {
       return NextResponse.json({ error: "任务标题与工作区不能为空" }, { status: 400 });
     }
 
-    await requireWorkspaceMember(user.id, workspaceId);
-
     if (roomId) {
-      const room = await getRoomRecord(roomId);
-      if (!room || room.workspaceId !== workspaceId) {
+      const { room } = await requireRoomAccess(ctx, roomId, { permission: "task:create" });
+      if (room.workspaceId !== workspaceId) {
         return NextResponse.json({ error: "关联群聊不存在" }, { status: 404 });
       }
-      requireRoomMember(room, user.id);
+    } else {
+      requireWorkspacePermission(ctx, workspaceId, "task:create");
     }
 
     const status = body.status && VALID_STATUSES.has(body.status) ? body.status : "backlog";
@@ -59,13 +58,15 @@ export async function POST(request: Request): Promise<NextResponse> {
     const task = await createTaskRecord({
       workspaceId,
       roomId,
+      createdByUserId: ctx.user.id,
       title,
       description: body.description,
       status,
       priority,
       dueDate: body.dueDate,
-      assigneeName: body.assigneeName || user.name,
-      actor: { name: user.name, initial: user.avatarText },
+      assigneeUserId: body.assigneeUserId,
+      assigneeName: body.assigneeName || ctx.user.name,
+      actor: { name: ctx.user.name, initial: ctx.user.avatarText },
     });
 
     await publishWorkbenchEvent({ type: "task_created", task });

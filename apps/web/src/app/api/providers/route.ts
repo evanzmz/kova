@@ -1,31 +1,40 @@
 import { NextResponse } from "next/server";
 import {
-  authErrorResponse,
-  listUserWorkspaceIds,
-  requireAuthUser,
-  requireWorkspaceMember,
-} from "@/server/domains/auth/session";
+  requireAuthContext,
+  requireWorkspaceAccess,
+  requireWorkspacePermission,
+} from "@/server/domains/auth/guard";
+import { authErrorResponse } from "@/server/domains/auth/session";
 import {
   createModelProvider,
-  getModelProvidersForWorkspace,
+  getModelProvidersForViewer,
   getWorkspacePiRuntimeInfo,
 } from "@/server/domains/providers/service";
-import { isKeylessEndpoint, type CreateModelProviderInput } from "@kova/protocol";
+import {
+  hasWorkspacePermission,
+  isKeylessEndpoint,
+  type CreateModelProviderInput,
+  type ProviderScope,
+} from "@kova/protocol";
 
 export async function GET(request: Request): Promise<NextResponse> {
   try {
-    const user = await requireAuthUser();
+    const ctx = await requireAuthContext(request);
     const { searchParams } = new URL(request.url);
     const workspaceId = searchParams.get("workspaceId")?.trim() || undefined;
     if (workspaceId) {
-      await requireWorkspaceMember(user.id, workspaceId);
+      requireWorkspaceAccess(ctx, workspaceId);
     }
-    const allowedWs = new Set(await listUserWorkspaceIds(user.id));
-    const [allProviders, pi] = await Promise.all([
-      getModelProvidersForWorkspace(workspaceId),
-      getWorkspacePiRuntimeInfo(workspaceId),
+    const targetWorkspaceIds = workspaceId ? [workspaceId] : Object.keys(ctx.rolesByWorkspace);
+
+    const [providers, pi] = await Promise.all([
+      getModelProvidersForViewer({
+        workspaceIds: targetWorkspaceIds,
+        rolesByWorkspace: ctx.rolesByWorkspace,
+        userId: ctx.user.id,
+      }),
+      getWorkspacePiRuntimeInfo(workspaceId ?? targetWorkspaceIds[0], ctx.user.id),
     ]);
-    const providers = allProviders.filter((p) => allowedWs.has(p.workspaceId));
     return NextResponse.json({ providers, pi }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     return authErrorResponse(error, "加载模型服务商失败");
@@ -34,12 +43,35 @@ export async function GET(request: Request): Promise<NextResponse> {
 
 export async function POST(request: Request): Promise<NextResponse> {
   try {
-    const user = await requireAuthUser();
+    const ctx = await requireAuthContext(request);
     const body = (await request.json()) as Partial<CreateModelProviderInput>;
-    if (!body.workspaceId?.trim()) {
+    const workspaceId = body.workspaceId?.trim();
+    if (!workspaceId) {
       return NextResponse.json({ error: "缺少 workspaceId" }, { status: 400 });
     }
-    await requireWorkspaceMember(user.id, body.workspaceId.trim());
+    const role = requireWorkspaceAccess(ctx, workspaceId);
+    const canManageWorkspace = hasWorkspacePermission(role, "provider:manage_workspace");
+
+    // Default to workspace scope for admins if unspecified; default to personal scope for members.
+    // Explicitly requesting workspace scope as a non-admin returns 403.
+    let targetScope: ProviderScope;
+    if (body.scope === "user") {
+      targetScope = "user";
+    } else if (body.scope === "workspace") {
+      requireWorkspacePermission(
+        ctx,
+        workspaceId,
+        "provider:manage_workspace",
+        "仅工作区所有者或管理员可添加团队公共模型服务商"
+      );
+      targetScope = "workspace";
+    } else {
+      targetScope = canManageWorkspace ? "workspace" : "user";
+    }
+
+    if (targetScope === "user") {
+      requireWorkspacePermission(ctx, workspaceId, "provider:manage_own");
+    }
 
     if (!body.name?.trim()) {
       return NextResponse.json({ error: "服务商名称不能为空" }, { status: 400 });
@@ -58,7 +90,9 @@ export async function POST(request: Request): Promise<NextResponse> {
 
     const provider = await createModelProvider(
       {
-        workspaceId: body.workspaceId.trim(),
+        workspaceId,
+        scope: targetScope,
+        ownerUserId: targetScope === "user" ? ctx.user.id : null,
         preset,
         providerKey: body.providerKey,
         name: body.name.trim(),
@@ -74,12 +108,16 @@ export async function POST(request: Request): Promise<NextResponse> {
         enabled: body.enabled ?? true,
         isDefault: body.isDefault ?? false,
       },
-      user.id
+      ctx.user.id
     );
 
     const [providers, pi] = await Promise.all([
-      getModelProvidersForWorkspace(provider.workspaceId),
-      getWorkspacePiRuntimeInfo(provider.workspaceId),
+      getModelProvidersForViewer({
+        workspaceIds: [provider.workspaceId],
+        rolesByWorkspace: ctx.rolesByWorkspace,
+        userId: ctx.user.id,
+      }),
+      getWorkspacePiRuntimeInfo(provider.workspaceId, ctx.user.id),
     ]);
 
     return NextResponse.json({ provider, providers, pi }, { status: 201 });

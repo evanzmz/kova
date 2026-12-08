@@ -23,8 +23,10 @@ export const users = pgTable("users", {
   name: text("name").notNull(),
   email: text("email").unique(),
   passwordHash: text("password_hash"),
+  tokenVersion: integer("token_version").notNull().default(1),
   avatarText: text("avatar_text").notNull(),
   avatarTone: text("avatar_tone").notNull().default("neutral"),
+  avatar: text("avatar"),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
 });
@@ -37,11 +39,17 @@ export const authSessions = pgTable(
       .notNull()
       .references(() => users.id, { onDelete: "cascade" }),
     tokenHash: text("token_hash").notNull().unique(),
+    prevTokenHash: text("prev_token_hash"),
+    rotatedAt: timestamp("rotated_at", { withTimezone: true }),
+    userAgent: text("user_agent"),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).defaultNow().notNull(),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
-  (table) => [index("auth_sessions_user_idx").on(table.userId)]
+  (table) => [
+    index("auth_sessions_user_idx").on(table.userId),
+    index("auth_sessions_prev_token_idx").on(table.prevTokenHash),
+  ]
 );
 
 /**
@@ -91,6 +99,7 @@ export const workspaces = pgTable("workspaces", {
   name: text("name").notNull(),
   keyPrefix: text("key_prefix").notNull(),
   description: text("description"),
+  enabledConnectorIds: jsonb("enabled_connector_ids").$type<string[]>(),
   taskCounter: integer("task_counter").notNull().default(0),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
@@ -118,6 +127,7 @@ export const agents = pgTable(
     workspaceId: text("workspace_id")
       .notNull()
       .references(() => workspaces.id, { onDelete: "cascade" }),
+    createdByUserId: text("created_by_user_id"),
     handle: text("handle").notNull(),
     name: text("name").notNull(),
     role: text("role"),
@@ -127,6 +137,11 @@ export const agents = pgTable(
     avatarText: text("avatar_text").notNull().default("Pi"),
     avatarTone: text("avatar_tone").notNull().default("violet"),
     isDefault: boolean("is_default").notNull().default(false),
+    shareStatus: text("share_status").notNull().default("private"), // "private" | "pending" | "approved" | "rejected"
+    shareRequestedAt: timestamp("share_requested_at", { withTimezone: true }),
+    shareReviewedByUserId: text("share_reviewed_by_user_id"),
+    shareReviewedAt: timestamp("share_reviewed_at", { withTimezone: true }),
+    shareRejectReason: text("share_reject_reason"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [uniqueIndex("agents_ws_handle_idx").on(table.workspaceId, table.handle)]
@@ -139,6 +154,8 @@ export const rooms = pgTable(
     workspaceId: text("workspace_id")
       .notNull()
       .references(() => workspaces.id, { onDelete: "cascade" }),
+    createdByUserId: text("created_by_user_id"),
+    isDefault: boolean("is_default").notNull().default(false),
     name: text("name").notNull(),
     description: text("description"),
     announcement: text("announcement"),
@@ -311,11 +328,13 @@ export const tasks = pgTable(
       .notNull()
       .references(() => workspaces.id, { onDelete: "cascade" }),
     roomId: text("room_id").notNull(),
+    createdByUserId: text("created_by_user_id"),
     title: text("title").notNull(),
     description: text("description"),
     status: text("status").notNull().default("backlog"),
     priority: text("priority").notNull().default("medium"),
     dueDate: text("due_date"),
+    assigneeUserId: text("assignee_user_id"),
     assigneeName: text("assignee_name").notNull(),
     assigneeInitial: text("assignee_initial").notNull(),
     sortOrder: integer("sort_order").notNull().default(0),
@@ -369,6 +388,7 @@ export const taskSessions = pgTable(
     workspaceId: text("workspace_id")
       .notNull()
       .references(() => workspaces.id, { onDelete: "cascade" }),
+    createdByUserId: text("created_by_user_id"),
     title: text("title").notNull(),
     agentName: text("agent_name").notNull().default("Kova"),
     modelLabel: text("model_label"),
@@ -377,7 +397,10 @@ export const taskSessions = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
-  (table) => [index("task_sessions_task_updated_idx").on(table.taskId, table.updatedAt)]
+  (table) => [
+    index("task_sessions_task_updated_idx").on(table.taskId, table.updatedAt),
+    index("task_sessions_workspace_owner_idx").on(table.workspaceId, table.createdByUserId),
+  ]
 );
 
 export const taskSessionMessages = pgTable(
@@ -450,6 +473,7 @@ export const runtimeTokens = pgTable(
     workspaceId: text("workspace_id")
       .notNull()
       .references(() => workspaces.id, { onDelete: "cascade" }),
+    ownerUserId: text("owner_user_id"),
     name: text("name").notNull(),
     tokenPrefix: text("token_prefix").notNull(),
     tokenHash: text("token_hash").notNull().unique(),
@@ -457,7 +481,10 @@ export const runtimeTokens = pgTable(
     revokedAt: timestamp("revoked_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
-  (table) => [index("runtime_tokens_workspace_idx").on(table.workspaceId)]
+  (table) => [
+    index("runtime_tokens_workspace_idx").on(table.workspaceId),
+    index("runtime_tokens_owner_idx").on(table.workspaceId, table.ownerUserId),
+  ]
 );
 
 export const runtimeMachines = pgTable(
@@ -468,6 +495,8 @@ export const runtimeMachines = pgTable(
       .notNull()
       .references(() => workspaces.id, { onDelete: "cascade" }),
     tokenId: text("token_id").references(() => runtimeTokens.id, { onDelete: "set null" }),
+    ownerUserId: text("owner_user_id"),
+    visibility: text("visibility").notNull().default("private"), // "private" | "shared"
     kind: text("kind").notNull().default("local"),
     name: text("name").notNull(),
     hostname: text("hostname"),
@@ -549,6 +578,9 @@ export const modelProviders = pgTable(
     workspaceId: text("workspace_id")
       .notNull()
       .references(() => workspaces.id, { onDelete: "cascade" }),
+    scope: text("scope").notNull().default("workspace"), // "workspace" | "user"
+    ownerUserId: text("owner_user_id"),
+    scopeOwnerKey: text("scope_owner_key").notNull().default("workspace"), // "workspace" | <userId>
     providerKey: text("provider_key").notNull(),
     preset: text("preset").notNull().default("custom-openai"),
     name: text("name").notNull(),
@@ -569,7 +601,12 @@ export const modelProviders = pgTable(
   },
   (table) => [
     index("model_providers_workspace_idx").on(table.workspaceId),
-    uniqueIndex("model_providers_ws_key_idx").on(table.workspaceId, table.providerKey),
+    index("model_providers_owner_idx").on(table.workspaceId, table.ownerUserId),
+    uniqueIndex("model_providers_ws_owner_key_idx").on(
+      table.workspaceId,
+      table.scopeOwnerKey,
+      table.providerKey
+    ),
   ]
 );
 

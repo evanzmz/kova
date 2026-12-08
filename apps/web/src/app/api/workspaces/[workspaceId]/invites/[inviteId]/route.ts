@@ -1,20 +1,22 @@
 import { NextResponse } from "next/server";
 import { revokeWorkspaceInvite } from "@/server/domains/auth/service";
-import {
-  authErrorResponse,
-  requireAuthUser,
-  requireWorkspaceAdmin,
-} from "@/server/domains/auth/session";
+import { requireAuthContext, requireWorkspacePermission } from "@/server/domains/auth/guard";
+import { authErrorResponse } from "@/server/domains/auth/session";
 
 export async function DELETE(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ workspaceId: string; inviteId: string }> }
 ): Promise<NextResponse> {
   try {
-    const user = await requireAuthUser();
+    const ctx = await requireAuthContext(request);
     const { workspaceId, inviteId } = await context.params;
-    await requireWorkspaceAdmin(user.id, workspaceId);
-    await revokeWorkspaceInvite(workspaceId, inviteId);
+    const role = requireWorkspacePermission(
+      ctx,
+      workspaceId,
+      "member:revoke_invite",
+      "仅管理员或所有者可吊销邀请链接"
+    );
+    await revokeWorkspaceInvite(workspaceId, inviteId, role);
     return NextResponse.json({ ok: true });
   } catch (error) {
     return authErrorResponse(error, "吊销邀请链接失败");

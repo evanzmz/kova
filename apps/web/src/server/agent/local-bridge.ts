@@ -9,6 +9,7 @@ import {
   ensureTenantCloudSandbox,
   touchCloudSandboxActivity,
 } from "@/server/domains/sandboxes/service";
+import { filterEffectiveConnectorIdsForWorkspace } from "@/server/domains/workspaces/service";
 import type { AgentRunExecutionConfig } from "@kova/protocol";
 import {
   AgentRouteError,
@@ -40,12 +41,25 @@ export function makeLocalRuntimeSessionKey(scopeKey: string, runtimeId: string):
  * cloud sandboxes are routed through on-demand Cloud Harness lifecycle automatically).
  */
 export async function resolveLocalRuntimeTarget(
-  runtimeId?: string | null
+  runtimeId?: string | null,
+  access?: { workspaceId: string; userId?: string }
 ): Promise<ResolvedLocalRuntimeTarget | null> {
   if (!runtimeId) return null;
   const loaded = await getAgentRuntimeWithMachine(runtimeId);
   if (!loaded || loaded.machine.kind !== "local") {
     return null;
+  }
+  if (access) {
+    if (loaded.machine.workspaceId !== access.workspaceId) {
+      throw new AgentRouteError("无权跨工作区调度本地机器", 403, "FORBIDDEN_RUNTIME");
+    }
+    if (
+      loaded.machine.visibility !== "shared" &&
+      loaded.machine.ownerUserId &&
+      loaded.machine.ownerUserId !== access.userId
+    ) {
+      throw new AgentRouteError("无权使用该成员的私有本地机器", 403, "FORBIDDEN_RUNTIME");
+    }
   }
   return {
     runtime: {
@@ -98,10 +112,16 @@ export async function dispatchLocalBridgeAgent(
       ? undefined
       : rawExternalSessionId;
 
+  const effectiveConnectorIds = await filterEffectiveConnectorIdsForWorkspace({
+    workspaceId: request.tenant.workspaceId,
+    surface: request.surface,
+    requestedIds: request.enabledConnectorIds,
+  });
+
   const executionConfig: AgentRunExecutionConfig = {
     ...(request.context.systemPrompt ? { systemPrompt: request.context.systemPrompt } : {}),
     ...(request.thinkingLevel ? { thinkingLevel: request.thinkingLevel } : {}),
-    ...(request.enabledConnectorIds ? { enabledConnectorIds: request.enabledConnectorIds } : {}),
+    enabledConnectorIds: effectiveConnectorIds,
     agentId: request.agentIdentity.id,
     agentName: request.agentIdentity.name,
     agentHandle: request.agentIdentity.handle,
@@ -110,7 +130,8 @@ export async function dispatchLocalBridgeAgent(
   if (request.modelOverride?.modelId) {
     const resolved = await resolveWorkspacePiExecutionConfig(
       request.tenant.workspaceId,
-      request.modelOverride
+      request.modelOverride,
+      request.tenant.userId
     );
     if (resolved.selectedModel) {
       executionConfig.modelProvider = resolved.selectedModel.providerKey;
@@ -200,7 +221,8 @@ export async function dispatchCloudSandboxAgent(
 
   const resolvedPiConfig = await resolveWorkspacePiExecutionConfig(
     request.tenant.workspaceId,
-    request.modelOverride
+    request.modelOverride,
+    request.tenant.userId
   );
 
   const ensured = await ensureTenantCloudSandbox({
@@ -224,6 +246,12 @@ export async function dispatchCloudSandboxAgent(
       request.tenant.workspaceId
     ));
 
+  const effectiveConnectorIds = await filterEffectiveConnectorIdsForWorkspace({
+    workspaceId: request.tenant.workspaceId,
+    surface: request.surface,
+    requestedIds: request.enabledConnectorIds,
+  });
+
   const executionConfig: AgentRunExecutionConfig = {
     ...(request.context.systemPrompt ? { systemPrompt: request.context.systemPrompt } : {}),
     ...(resolvedPiConfig.selectedModel
@@ -233,7 +261,7 @@ export async function dispatchCloudSandboxAgent(
         }
       : {}),
     ...(request.thinkingLevel ? { thinkingLevel: request.thinkingLevel } : {}),
-    ...(request.enabledConnectorIds ? { enabledConnectorIds: request.enabledConnectorIds } : {}),
+    enabledConnectorIds: effectiveConnectorIds,
     agentId: request.agentIdentity.id,
     agentName: request.agentIdentity.name,
     agentHandle: request.agentIdentity.handle,

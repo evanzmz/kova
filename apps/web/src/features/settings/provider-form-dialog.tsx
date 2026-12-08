@@ -58,6 +58,7 @@ import {
   type ProviderCompatConfig,
   type ProviderPresetKey,
   type ProviderPresetTemplate,
+  type ProviderScope,
   type ProviderTestResult,
   type TestDraftProviderInput,
   type UpdateModelProviderInput,
@@ -72,6 +73,7 @@ import { ProviderModelsPanel } from "./provider-models-panel";
 export interface ProviderDraftForm {
   mode: "create" | "edit";
   editingId?: string;
+  scope: ProviderScope;
   hasSavedApiKey?: boolean;
   savedApiKeyMasked?: string;
   preset: ProviderPresetKey;
@@ -118,11 +120,13 @@ function rowsToHeaders(rows: HeaderPairRow[]): Record<string, string> | undefine
 
 export function createDraftFromPreset(
   template: ProviderPresetTemplate,
-  isFirstProvider: boolean
+  isFirstProvider: boolean,
+  scope: ProviderScope = "workspace"
 ): ProviderDraftForm {
   const compat = template.compat ? { ...template.compat } : {};
   return {
     mode: "create",
+    scope,
     preset: template.preset,
     providerKey: template.defaultProviderKey,
     name: template.label,
@@ -151,6 +155,7 @@ export function createDraftFromExisting(provider: ModelProviderItem): ProviderDr
   return {
     mode: "edit",
     editingId: provider.id,
+    scope: provider.scope === "user" ? "user" : "workspace",
     hasSavedApiKey: provider.hasApiKey,
     savedApiKeyMasked: provider.apiKeyMasked,
     preset: provider.preset,
@@ -182,6 +187,7 @@ interface ProviderFormDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   workspaceId: string;
+  canCreateWorkspaceProvider?: boolean;
   initialDraft: ProviderDraftForm;
   onCreateProvider: (
     input: CreateModelProviderInput
@@ -203,6 +209,7 @@ export function ProviderFormDialog({
   open,
   onOpenChange,
   workspaceId,
+  canCreateWorkspaceProvider = true,
   initialDraft,
   onCreateProvider,
   onUpdateProvider,
@@ -494,6 +501,7 @@ export function ProviderFormDialog({
       if (draft.mode === "create") {
         const res = await onCreateProvider({
           workspaceId,
+          scope: canCreateWorkspaceProvider ? draft.scope : "user",
           preset: draft.preset,
           providerKey: draft.providerKey.trim() || undefined,
           name: trimmedName,
@@ -593,6 +601,46 @@ export function ProviderFormDialog({
 
               {/* TAB 1: CONNECTION */}
               <TabsPanel value="connection" className="space-y-4 pt-2">
+                {draft.mode === "create" && (
+                  <div className="space-y-2 rounded-xl border bg-muted/20 px-3.5 py-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-xs font-medium text-foreground">生效范围</span>
+                      {canCreateWorkspaceProvider ? (
+                        <div className="inline-flex rounded-lg bg-muted p-0.5">
+                          <button
+                            type="button"
+                            onClick={() => setDraft((prev) => ({ ...prev, scope: "workspace" }))}
+                            className={cn(
+                              "rounded-md px-2.5 py-1 text-[11.5px] transition-colors",
+                              draft.scope === "workspace"
+                                ? "bg-background font-medium text-foreground shadow-2xs"
+                                : "text-muted-foreground hover:text-foreground"
+                            )}
+                          >
+                            工作区团队共享
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setDraft((prev) => ({ ...prev, scope: "user" }))}
+                            className={cn(
+                              "rounded-md px-2.5 py-1 text-[11.5px] transition-colors",
+                              draft.scope === "user"
+                                ? "bg-background font-medium text-foreground shadow-2xs"
+                                : "text-muted-foreground hover:text-foreground"
+                            )}
+                          >
+                            仅个人私有（优先覆盖）
+                          </button>
+                        </div>
+                      ) : (
+                        <Badge variant="info" size="sm">
+                          仅个人私有（优先于工作区默认模型）
+                        </Badge>
+                      )}
+                    </div>
+                  </div>
+                )}
+
                 {draft.mode === "create" && (
                   <div className="space-y-1.5">
                     <div className="text-xs font-medium text-foreground">快速选择预设</div>
@@ -764,7 +812,11 @@ export function ProviderFormDialog({
                         setDraft((prev) => ({ ...prev, isDefault: checked }))
                       }
                     />
-                    <span>设为工作区默认模型</span>
+                    <span>
+                      {draft.scope === "user"
+                        ? "设为个人默认模型（优先覆盖工作区默认）"
+                        : "设为工作区默认模型"}
+                    </span>
                   </label>
                 </div>
               </TabsPanel>

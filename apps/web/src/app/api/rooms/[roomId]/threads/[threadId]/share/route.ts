@@ -1,11 +1,6 @@
 import { NextResponse } from "next/server";
-import {
-  authErrorResponse,
-  requireAuthUser,
-  requireRoomMember,
-  requireWorkspaceMember,
-} from "@/server/domains/auth/session";
-import { getRoomRecord } from "@/server/domains/rooms/repo";
+import { requireAuthContext, requireRoomThreadAccess } from "@/server/domains/auth/guard";
+import { authErrorResponse } from "@/server/domains/auth/session";
 import {
   previewRoomThreadShare,
   publishRoomThreadShare,
@@ -16,14 +11,9 @@ export async function POST(
   context: { params: Promise<{ roomId: string; threadId: string }> }
 ): Promise<NextResponse> {
   try {
-    const user = await requireAuthUser();
+    const ctx = await requireAuthContext(request);
     const { roomId, threadId } = await context.params;
-    const room = await getRoomRecord(roomId);
-    if (!room) {
-      return NextResponse.json({ error: "群聊不存在" }, { status: 404 });
-    }
-    await requireWorkspaceMember(user.id, room.workspaceId);
-    requireRoomMember(room, user.id);
+    const { room } = await requireRoomThreadAccess(ctx, roomId, threadId);
 
     const body = (await request.json().catch(() => ({}))) as {
       mode?: "preview" | "publish";
@@ -34,6 +24,7 @@ export async function POST(
       const result = await publishRoomThreadShare({
         roomId: room.id,
         threadId,
+        userId: ctx.user.id,
         content: body.content ?? "",
       });
       return NextResponse.json(result);
@@ -42,6 +33,7 @@ export async function POST(
     const preview = await previewRoomThreadShare({
       roomId: room.id,
       threadId,
+      userId: ctx.user.id,
     });
     return NextResponse.json(preview);
   } catch (error) {

@@ -1,9 +1,6 @@
 import { NextResponse } from "next/server";
-import {
-  authErrorResponse,
-  requireAuthUser,
-  requireWorkspaceMember,
-} from "@/server/domains/auth/session";
+import { requireAuthContext, requireWorkspaceAccess } from "@/server/domains/auth/guard";
+import { authErrorResponse } from "@/server/domains/auth/session";
 import {
   createSecretaryMessageStreamResponse,
   getSecretaryHistory,
@@ -22,14 +19,14 @@ interface SendSecretaryMessageBody {
 
 export async function GET(request: Request): Promise<NextResponse> {
   try {
-    const user = await requireAuthUser();
+    const ctx = await requireAuthContext(request);
     const { searchParams } = new URL(request.url);
     const workspaceId = searchParams.get("workspaceId")?.trim();
     if (!workspaceId) {
       return NextResponse.json({ error: "缺少 workspaceId" }, { status: 400 });
     }
-    await requireWorkspaceMember(user.id, workspaceId);
-    const messages = await getSecretaryHistory(workspaceId, user.id);
+    requireWorkspaceAccess(ctx, workspaceId);
+    const messages = await getSecretaryHistory(workspaceId, ctx.user.id);
     return NextResponse.json({ messages }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
     return authErrorResponse(error, "查询对话记录失败");
@@ -38,7 +35,7 @@ export async function GET(request: Request): Promise<NextResponse> {
 
 export async function POST(request: Request): Promise<Response> {
   try {
-    const user = await requireAuthUser();
+    const ctx = await requireAuthContext(request);
     let body: SendSecretaryMessageBody;
     try {
       body = (await request.json()) as SendSecretaryMessageBody;
@@ -50,12 +47,12 @@ export async function POST(request: Request): Promise<Response> {
     if (!workspaceId) {
       return Response.json({ error: "缺少 workspaceId" }, { status: 400 });
     }
-    await requireWorkspaceMember(user.id, workspaceId);
+    requireWorkspaceAccess(ctx, workspaceId);
 
-    return createSecretaryMessageStreamResponse({
+    return await createSecretaryMessageStreamResponse({
       workspaceId,
-      user,
-      userId: user.id,
+      user: ctx.user,
+      userId: ctx.user.id,
       content: body.content ?? "",
       attachmentFileIds: body.attachmentFileIds,
       modelOverride: body.modelOverride ?? null,

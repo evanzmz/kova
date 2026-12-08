@@ -1,23 +1,19 @@
 import { NextResponse } from "next/server";
+import { requireAuthContext } from "@/server/domains/auth/guard";
+import { authErrorResponse } from "@/server/domains/auth/session";
 import {
-  authErrorResponse,
-  requireAuthUser,
-  requireWorkspaceMember,
-} from "@/server/domains/auth/session";
-import { getProviderWorkspaceId, testSavedModelProvider } from "@/server/domains/providers/service";
+  requireProviderManageAccess,
+  testSavedModelProvider,
+} from "@/server/domains/providers/service";
 
 export async function POST(
   request: Request,
   context: { params: Promise<{ providerId: string }> }
 ): Promise<NextResponse> {
   try {
-    const user = await requireAuthUser();
+    const ctx = await requireAuthContext(request);
     const { providerId } = await context.params;
-    const workspaceId = await getProviderWorkspaceId(providerId);
-    if (!workspaceId) {
-      return NextResponse.json({ error: "模型服务商不存在" }, { status: 404 });
-    }
-    await requireWorkspaceMember(user.id, workspaceId);
+    await requireProviderManageAccess(ctx, providerId);
 
     let modelId: string | undefined;
     let deepCheck = false;

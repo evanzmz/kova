@@ -1,23 +1,40 @@
 "use client";
 
 import {
+  Amp,
+  Antigravity,
   Claude,
   ClaudeCode,
+  CodeBuddy,
   Codex,
+  Cursor,
   DeepSeek,
+  Devin,
   Gemini,
   Github,
+  GithubCopilot,
+  Grok,
   Groq,
+  HermesAgent,
+  Huawei,
+  HuaweiCloud,
   Kimi,
+  Kiro,
   MCP,
   Minimax,
   Mistral,
   Moonshot,
+  Muse,
   Ollama,
   OpenAI,
+  OpenClaw,
+  OpenCode,
   OpenRouter,
+  Pi,
+  Qoder,
   Qwen,
   SiliconCloud,
+  Trae,
   Vllm,
   Volcengine,
   XAI,
@@ -29,14 +46,28 @@ import { cn } from "@/lib/utils";
 
 export type BrandIconKind =
   | "antigravity"
+  | "amp"
   | "deepseek"
+  | "devin"
   | "claude"
   | "claude-code"
+  | "codebuddy"
+  | "codearts"
   | "codex"
+  | "copilot"
+  | "cursor"
+  | "deveco"
+  | "grok"
+  | "hermes"
+  | "kiro"
+  | "muse"
   | "openai"
+  | "openclaw"
+  | "opencode"
   | "openrouter"
   | "gemini"
   | "zhipu"
+  | "qoder"
   | "qwen"
   | "kimi"
   | "moonshot"
@@ -44,19 +75,36 @@ export type BrandIconKind =
   | "ollama"
   | "vllm"
   | "siliconcloud"
+  | "trae"
   | "volcengine"
   | "xai"
   | "groq"
   | "mistral"
   | "github"
   | "mcp"
-  | "pi";
+  | "pi"
+  | "generic";
 
 export function resolveBrandFromString(input?: string | null): BrandIconKind {
-  const value = (input ?? "").toLowerCase();
+  const value = (input ?? "").trim().toLowerCase();
+  if (!value) return "generic";
   if (value.includes("antigravity") || value === "agy" || value.startsWith("agy-")) {
     return "antigravity";
   }
+  if (value.includes("openclaw")) return "openclaw";
+  if (value.includes("opencode")) return "opencode";
+  if (value.includes("hermes")) return "hermes";
+  if (value.includes("codebuddy")) return "codebuddy";
+  if (value.includes("codearts")) return "codearts";
+  if (value.includes("deveco")) return "deveco";
+  if (value.includes("cursor")) return "cursor";
+  if (value.includes("copilot")) return "copilot";
+  if (value.includes("kiro")) return "kiro";
+  if (value.includes("muse")) return "muse";
+  if (value.includes("qoder")) return "qoder";
+  if (value === "amp" || value.startsWith("amp-") || value.includes("ampcode")) return "amp";
+  if (value.includes("trae")) return "trae";
+  if (value.includes("devin")) return "devin";
   if (value.includes("deepseek") || value === "dsh" || value === "reasonix") return "deepseek";
   if (value.includes("openrouter")) return "openrouter";
   if (value.includes("claude-code") || value.includes("claudecode")) return "claude-code";
@@ -83,14 +131,24 @@ export function resolveBrandFromString(input?: string | null): BrandIconKind {
   if (value.includes("volc") || value.includes("ark") || value.includes("doubao")) {
     return "volcengine";
   }
-  if (value.includes("xai") || value.includes("grok")) return "xai";
+  if (value.includes("grok")) return "grok";
+  if (value.includes("xai")) return "xai";
   if (value.includes("groq")) return "groq";
   if (value.includes("mistral")) return "mistral";
   if (value.includes("openai") || value.includes("gpt")) return "openai";
   if (value.includes("gemini") || value.includes("google")) return "gemini";
-  if (value.includes("github") || value.includes("copilot")) return "github";
+  if (value.includes("github")) return "github";
   if (value.includes("mcp")) return "mcp";
-  return "pi";
+  if (
+    value === "pi" ||
+    value === "omp" ||
+    value === "pi-cli" ||
+    value === "cloud-harness" ||
+    value.includes("oh-my-pi")
+  ) {
+    return "pi";
+  }
+  return "generic";
 }
 
 interface ProductBrandIconProps {
@@ -100,8 +158,8 @@ interface ProductBrandIconProps {
 }
 
 /**
- * Product / AI model / connector brand icons powered by @lobehub/icons,
- * falling back to Lucide BotIcon for generic Pi agents.
+ * Product / AI model / CLI runtime / connector brand icons powered by @lobehub/icons,
+ * falling back to Lucide BotIcon for runtimes without an upstream brand icon.
  */
 export function ProductBrandIcon({ brand, hint, className }: ProductBrandIconProps): ReactElement {
   const resolved = brand ?? resolveBrandFromString(hint);
@@ -109,44 +167,51 @@ export function ProductBrandIcon({ brand, hint, className }: ProductBrandIconPro
 
   switch (resolved) {
     case "antigravity":
-      return (
-        <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" className={iconClass}>
-          <defs>
-            <linearGradient
-              id="kova-agy-grad"
-              x1="3"
-              y1="20"
-              x2="21"
-              y2="4"
-              gradientUnits="userSpaceOnUse"
-            >
-              <stop offset="0%" stopColor="#4285F4" />
-              <stop offset="50%" stopColor="#8E6BFF" />
-              <stop offset="100%" stopColor="#34A853" />
-            </linearGradient>
-          </defs>
-          <path
-            d="M4.5 19.2L10.4 4.8C11 3.4 13 3.4 13.6 4.8L19.5 19.2C20 20.4 18.6 21.4 17.6 20.6L13.1 17.2C12.4 16.7 11.6 16.7 10.9 17.2L6.4 20.6C5.4 21.4 4 20.4 4.5 19.2Z"
-            fill="url(#kova-agy-grad)"
-          />
-        </svg>
-      );
+      return <Antigravity.Color aria-hidden="true" className={iconClass} size="1em" />;
+    case "amp":
+      return <Amp.Color aria-hidden="true" className={iconClass} size="1em" />;
     case "deepseek":
       return <DeepSeek.Color aria-hidden="true" className={iconClass} size="1em" />;
+    case "devin":
+      return <Devin.Color aria-hidden="true" className={iconClass} size="1em" />;
     case "claude":
       return <Claude.Color aria-hidden="true" className={iconClass} size="1em" />;
     case "claude-code":
       return <ClaudeCode.Color aria-hidden="true" className={iconClass} size="1em" />;
+    case "codebuddy":
+      return <CodeBuddy.Color aria-hidden="true" className={iconClass} size="1em" />;
+    case "codearts":
+      return <HuaweiCloud.Color aria-hidden="true" className={iconClass} size="1em" />;
     case "codex":
       return <Codex.Color aria-hidden="true" className={iconClass} size="1em" />;
+    case "copilot":
+      return <GithubCopilot aria-hidden="true" className={iconClass} size="1em" />;
+    case "cursor":
+      return <Cursor aria-hidden="true" className={iconClass} size="1em" />;
+    case "deveco":
+      return <Huawei.Color aria-hidden="true" className={iconClass} size="1em" />;
+    case "grok":
+      return <Grok aria-hidden="true" className={iconClass} size="1em" />;
+    case "hermes":
+      return <HermesAgent aria-hidden="true" className={iconClass} size="1em" />;
+    case "kiro":
+      return <Kiro.Color aria-hidden="true" className={iconClass} size="1em" />;
+    case "muse":
+      return <Muse.Color aria-hidden="true" className={iconClass} size="1em" />;
     case "openai":
       return <OpenAI aria-hidden="true" className={iconClass} size="1em" />;
+    case "openclaw":
+      return <OpenClaw.Color aria-hidden="true" className={iconClass} size="1em" />;
+    case "opencode":
+      return <OpenCode aria-hidden="true" className={iconClass} size="1em" />;
     case "openrouter":
       return <OpenRouter aria-hidden="true" className={iconClass} size="1em" />;
     case "gemini":
       return <Gemini.Color aria-hidden="true" className={iconClass} size="1em" />;
     case "zhipu":
       return <Zhipu.Color aria-hidden="true" className={iconClass} size="1em" />;
+    case "qoder":
+      return <Qoder.Color aria-hidden="true" className={iconClass} size="1em" />;
     case "qwen":
       return <Qwen.Color aria-hidden="true" className={iconClass} size="1em" />;
     case "kimi":
@@ -161,6 +226,8 @@ export function ProductBrandIcon({ brand, hint, className }: ProductBrandIconPro
       return <Vllm.Color aria-hidden="true" className={iconClass} size="1em" />;
     case "siliconcloud":
       return <SiliconCloud.Color aria-hidden="true" className={iconClass} size="1em" />;
+    case "trae":
+      return <Trae.Color aria-hidden="true" className={iconClass} size="1em" />;
     case "volcengine":
       return <Volcengine.Color aria-hidden="true" className={iconClass} size="1em" />;
     case "xai":
@@ -173,6 +240,8 @@ export function ProductBrandIcon({ brand, hint, className }: ProductBrandIconPro
       return <Github aria-hidden="true" className={iconClass} size="1em" />;
     case "mcp":
       return <MCP aria-hidden="true" className={iconClass} size="1em" />;
+    case "pi":
+      return <Pi aria-hidden="true" className={iconClass} size="1em" />;
     default:
       return <BotIcon aria-hidden="true" className={iconClass} />;
   }

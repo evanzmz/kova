@@ -1,6 +1,6 @@
 "use client";
 
-import { type FormEvent, type ReactElement, useState } from "react";
+import { type FormEvent, type ReactElement, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -27,9 +27,12 @@ import type { CreateTaskInput } from "@/stores/workbench-store";
 import {
   TASK_COLUMNS,
   TASK_PRIORITIES,
+  type Room,
   type TaskPriority,
   type TaskStatus,
 } from "@/types/workbench";
+
+const WORKSPACE_SCOPE_VALUE = "__workspace__";
 
 const STATUS_SELECT_ITEMS = TASK_COLUMNS.map((col) => ({
   value: col.status,
@@ -48,6 +51,8 @@ interface TaskCreateDialogProps {
   onStatusChange: (status: TaskStatus) => void;
   defaultAssigneeName: string;
   roomName?: string;
+  rooms?: Room[];
+  defaultRoomId?: string;
   onCreateTask: (input: CreateTaskInput) => Promise<unknown>;
 }
 
@@ -58,6 +63,8 @@ export function TaskCreateDialog({
   onStatusChange,
   defaultAssigneeName,
   roomName,
+  rooms,
+  defaultRoomId = "",
   onCreateTask,
 }: TaskCreateDialogProps): ReactElement {
   const [title, setTitle] = useState("");
@@ -65,7 +72,31 @@ export function TaskCreateDialog({
   const [priority, setPriority] = useState<TaskPriority>("medium");
   const [dueDate, setDueDate] = useState("");
   const [assignee, setAssignee] = useState(defaultAssigneeName);
+  const [selectedRoomOverride, setSelectedRoomOverride] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  const selectedRoomId = selectedRoomOverride ?? defaultRoomId;
+
+  const handleOpenChange = (nextOpen: boolean): void => {
+    setSelectedRoomOverride(null);
+    onOpenChange(nextOpen);
+  };
+
+  const scopeItems = useMemo(() => {
+    const items = [{ value: WORKSPACE_SCOPE_VALUE, label: "整个工作区（全员可见）" }];
+    for (const room of rooms ?? []) {
+      items.push({
+        value: room.id,
+        label: room.isDefault ? `#${room.name}（默认群）` : `#${room.name}（仅群成员可见）`,
+      });
+    }
+    return items;
+  }, [rooms]);
+
+  const showScopePicker = Array.isArray(rooms);
+  const selectedScopeRoom = selectedRoomId
+    ? rooms?.find((room) => room.id === selectedRoomId)
+    : undefined;
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
@@ -79,12 +110,14 @@ export function TaskCreateDialog({
         priority,
         dueDate: dueDate || undefined,
         assigneeName: assignee.trim() || defaultAssigneeName,
+        ...(showScopePicker ? { roomId: selectedRoomId } : {}),
       });
       setTitle("");
       setDescription("");
       setPriority("medium");
       setDueDate("");
       setAssignee(defaultAssigneeName);
+      setSelectedRoomOverride(null);
       onOpenChange(false);
     } finally {
       setSubmitting(false);
@@ -92,14 +125,16 @@ export function TaskCreateDialog({
   };
 
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogPopup className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle>新建任务</DialogTitle>
           <DialogDescription>
             {roomName
-              ? `将创建到群聊「${roomName}」并同步给工作区成员。`
-              : "创建后会立即同步给工作区成员并显示在对应视图中。"}
+              ? `将创建到群聊「${roomName}」，仅该群成员可见并协作。`
+              : selectedScopeRoom
+                ? `将归属群聊「${selectedScopeRoom.name}」，仅该群成员可见。`
+                : "默认归属整个工作区，所有工作区成员均可见。"}
           </DialogDescription>
         </DialogHeader>
         <Form className="contents" onSubmit={handleSubmit}>
@@ -114,6 +149,29 @@ export function TaskCreateDialog({
                 autoFocus
               />
             </Field>
+            {showScopePicker && (
+              <Field>
+                <FieldLabel>归属范围与可见性</FieldLabel>
+                <Select
+                  items={scopeItems}
+                  value={selectedRoomId || WORKSPACE_SCOPE_VALUE}
+                  onValueChange={(value) => {
+                    setSelectedRoomOverride(!value || value === WORKSPACE_SCOPE_VALUE ? "" : value);
+                  }}
+                >
+                  <SelectTrigger>
+                    <SelectValue placeholder="选择任务归属范围" />
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {scopeItems.map((item) => (
+                      <SelectItem key={item.value} value={item.value}>
+                        {item.label}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              </Field>
+            )}
             <div className="grid grid-cols-2 gap-3">
               <Field>
                 <FieldLabel>状态</FieldLabel>

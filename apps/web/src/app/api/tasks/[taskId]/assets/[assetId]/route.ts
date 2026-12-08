@@ -1,24 +1,17 @@
 import { NextResponse } from "next/server";
+import { requireAuthContext, requireTaskAssetDeleteAccess } from "@/server/domains/auth/guard";
+import { authErrorResponse } from "@/server/domains/auth/session";
+import { deleteTaskAssetRecord } from "@/server/domains/tasks/repo";
 import { publishWorkbenchEvent } from "@/server/infra/realtime";
-import { deleteTaskAssetRecord, getTaskWorkspaceId } from "@/server/domains/tasks/repo";
-import {
-  authErrorResponse,
-  requireAuthUser,
-  requireWorkspaceMember,
-} from "@/server/domains/auth/session";
 
 export async function DELETE(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ taskId: string; assetId: string }> }
 ): Promise<NextResponse> {
   try {
-    const user = await requireAuthUser();
+    const ctx = await requireAuthContext(request);
     const { taskId, assetId } = await context.params;
-    const workspaceId = await getTaskWorkspaceId(taskId);
-    if (!workspaceId) {
-      return NextResponse.json({ error: "任务不存在" }, { status: 404 });
-    }
-    await requireWorkspaceMember(user.id, workspaceId);
+    await requireTaskAssetDeleteAccess(ctx, taskId, assetId);
 
     const task = await deleteTaskAssetRecord(taskId, assetId);
     await publishWorkbenchEvent({

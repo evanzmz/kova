@@ -1,12 +1,13 @@
 import { NextResponse } from "next/server";
-import { authenticateDaemonRequest } from "@/server/infra/daemon-auth";
+import { requireInternalToolAuth } from "@/server/infra/daemon-auth";
 import { getInternalWorkspaceOverview, InternalToolError } from "@/server/domains/tools/service";
 
 export async function GET(request: Request): Promise<NextResponse> {
-  const auth = await authenticateDaemonRequest(request);
-  if (!auth) {
-    return NextResponse.json({ error: "无效或已吊销的运行时凭证" }, { status: 401 });
+  const guard = await requireInternalToolAuth(request, { connectorId: "workspace-ops" });
+  if (!guard.ok) {
+    return guard.response;
   }
+  const { auth } = guard;
 
   try {
     const overview = await getInternalWorkspaceOverview(auth.workspaceId, auth.userId);

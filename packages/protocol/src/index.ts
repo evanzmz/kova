@@ -5,6 +5,7 @@ export * from "./decision.js";
 export * from "./events.js";
 export * from "./execution.js";
 export * from "./files.js";
+export * from "./permissions.js";
 export * from "./provider-compat.js";
 export * from "./provider-presets.js";
 export * from "./providers.js";

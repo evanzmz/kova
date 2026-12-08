@@ -30,7 +30,9 @@ interface TaskKanbanViewProps {
   onOpenCreate: (status: TaskStatus) => void;
   onOpenTask: (task: TaskItem) => void;
   onStartTaskSession: (task: TaskItem) => void;
+  canEditTask?: (task: TaskItem) => boolean;
   onMoveTaskStatus: (taskId: string, status: TaskStatus) => void;
+  canDeleteTask?: (task: TaskItem) => boolean;
   onDeleteTask: (taskId: string) => void;
 }
 
@@ -42,17 +44,23 @@ export function TaskKanbanView({
   onOpenCreate,
   onOpenTask,
   onStartTaskSession,
+  canEditTask,
   onMoveTaskStatus,
+  canDeleteTask,
   onDeleteTask,
 }: TaskKanbanViewProps): ReactElement {
   const [dragOverStatus, setDragOverStatus] = useState<TaskStatus | null>(null);
   const [draggingTaskId, setDraggingTaskId] = useState<string | null>(null);
 
-  const handleCardDragStart = (event: DragEvent<HTMLElement>, taskId: string): void => {
-    event.dataTransfer.setData(TASK_DRAG_MIME, taskId);
-    event.dataTransfer.setData("text/plain", taskId);
+  const handleCardDragStart = (event: DragEvent<HTMLElement>, task: TaskItem): void => {
+    if (canEditTask && !canEditTask(task)) {
+      event.preventDefault();
+      return;
+    }
+    event.dataTransfer.setData(TASK_DRAG_MIME, task.id);
+    event.dataTransfer.setData("text/plain", task.id);
     event.dataTransfer.effectAllowed = "move";
-    setDraggingTaskId(taskId);
+    setDraggingTaskId(task.id);
   };
 
   const handleCardDragEnd = (): void => {
@@ -68,6 +76,7 @@ export function TaskKanbanView({
     if (!taskId) return;
     const task = tasks.find((t) => t.id === taskId);
     if (!task || task.status === targetStatus) return;
+    if (canEditTask && !canEditTask(task)) return;
     onMoveTaskStatus(taskId, targetStatus);
   };
 
@@ -156,12 +165,13 @@ export function TaskKanbanView({
                     const sessionsCount = sessionCountByTaskId[task.id] ?? 0;
                     const assetsCount = task.assets?.length ?? 0;
                     const roomName = roomsById[task.roomId]?.name;
+                    const editable = canEditTask ? canEditTask(task) : true;
 
                     return (
                       <article
                         key={task.id}
-                        draggable
-                        onDragStart={(event) => handleCardDragStart(event, task.id)}
+                        draggable={editable}
+                        onDragStart={(event) => handleCardDragStart(event, task)}
                         onDragEnd={handleCardDragEnd}
                         onClick={(event) => handleCardSurfaceClick(event, task)}
                         className={cn(
@@ -171,10 +181,12 @@ export function TaskKanbanView({
                       >
                         <div className="mb-1.5 flex items-center justify-between gap-1">
                           <div className="flex min-w-0 items-center gap-1.5">
-                            <GripVerticalIcon
-                              aria-hidden="true"
-                              className="size-3 shrink-0 text-muted-foreground/45 opacity-0 transition-opacity group-hover:opacity-100"
-                            />
+                            {editable && (
+                              <GripVerticalIcon
+                                aria-hidden="true"
+                                className="size-3 shrink-0 text-muted-foreground/45 opacity-0 transition-opacity group-hover:opacity-100"
+                              />
+                            )}
                             <span className="font-mono text-[11px] text-muted-foreground">
                               {task.code}
                             </span>
@@ -201,32 +213,34 @@ export function TaskKanbanView({
                               </button>
                             )}
 
-                            <Menu>
-                              <MenuTrigger
-                                render={
-                                  <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="icon-xs"
-                                    aria-label="更多操作"
-                                    draggable={false}
-                                    className="size-6 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 data-popup-open:opacity-100"
-                                  />
-                                }
-                              >
-                                <EllipsisIcon aria-hidden="true" className="size-3.5" />
-                              </MenuTrigger>
-                              <MenuPopup align="end" className="w-32">
-                                <MenuItem
-                                  closeOnClick
-                                  variant="destructive"
-                                  onClick={() => onDeleteTask(task.id)}
+                            {(canDeleteTask ? canDeleteTask(task) : true) && (
+                              <Menu>
+                                <MenuTrigger
+                                  render={
+                                    <Button
+                                      type="button"
+                                      variant="ghost"
+                                      size="icon-xs"
+                                      aria-label="更多操作"
+                                      draggable={false}
+                                      className="size-6 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 data-popup-open:opacity-100"
+                                    />
+                                  }
                                 >
-                                  <Trash2Icon aria-hidden="true" className="size-3.5" />
-                                  删除任务
-                                </MenuItem>
-                              </MenuPopup>
-                            </Menu>
+                                  <EllipsisIcon aria-hidden="true" className="size-3.5" />
+                                </MenuTrigger>
+                                <MenuPopup align="end" className="w-32">
+                                  <MenuItem
+                                    closeOnClick
+                                    variant="destructive"
+                                    onClick={() => onDeleteTask(task.id)}
+                                  >
+                                    <Trash2Icon aria-hidden="true" className="size-3.5" />
+                                    删除任务
+                                  </MenuItem>
+                                </MenuPopup>
+                              </Menu>
+                            )}
                           </div>
                         </div>
 

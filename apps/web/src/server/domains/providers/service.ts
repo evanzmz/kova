@@ -1,3 +1,5 @@
+import { requireWorkspacePermission, type AuthContext } from "@/server/domains/auth/guard";
+import { AuthError } from "@/server/domains/auth/session";
 import { publishWorkbenchEvent } from "@/server/infra/realtime";
 import type {
   CreateModelProviderInput,
@@ -7,14 +9,17 @@ import type {
   ProviderTestResult,
   TestDraftProviderInput,
   UpdateModelProviderInput,
+  WorkspaceRole,
 } from "@kova/protocol";
 import type { PiRuntimeInfo } from "@/types/workbench";
 import {
   createModelProviderRecord,
   deleteModelProviderRecord,
   getDecryptedProviderById,
+  getProviderMeta,
   listDecryptedEnabledProviders,
   listModelProviders,
+  listModelProvidersForViewer,
   recordProviderTestResult,
   updateModelProviderRecord,
 } from "./repo";
@@ -25,7 +30,7 @@ import {
 } from "./tester";
 import { syncWorkspaceProvidersToPiAgentVolume } from "./pi-sync";
 
-export { getProviderWorkspaceId } from "./repo";
+export { getProviderMeta, getProviderWorkspaceId } from "./repo";
 export { syncWorkspaceProvidersToPiAgentVolume } from "./pi-sync";
 
 export const SANDBOX_PI_AGENT_DIR = "/kova/user/.pi-agent";
@@ -42,14 +47,16 @@ export interface ResolvedWorkspacePiExecutionConfig {
 }
 
 /**
- * Resolves all enabled DB-stored model providers for a workspace,
- * plus the effective selected model (honoring an optional per-turn override if provided).
+ * Resolves all enabled DB-stored model providers visible to `(workspaceId, userId)`,
+ * plus the effective selected model (honoring an optional per-turn override, with
+ * personal default taking priority over workspace default).
  */
 export async function resolveWorkspacePiExecutionConfig(
   workspaceId: string,
-  override?: { providerId?: string; modelId?: string } | null
+  override?: { providerId?: string; modelId?: string } | null,
+  userId?: string
 ): Promise<ResolvedWorkspacePiExecutionConfig> {
-  const records = await listDecryptedEnabledProviders(workspaceId);
+  const records = await listDecryptedEnabledProviders(workspaceId, userId);
   if (records.length === 0) {
     return { providers: [], selectedModel: null };
   }
@@ -73,7 +80,14 @@ export async function resolveWorkspacePiExecutionConfig(
     return { providers: [], selectedModel: null };
   }
 
-  let chosen = records.find((rec) => rec.item.isDefault && rec.item.models.length > 0);
+  let chosen =
+    records.find(
+      (rec) => rec.item.scope === "user" && rec.item.isDefault && rec.item.models.length > 0
+    ) ??
+    records.find(
+      (rec) => rec.item.scope === "workspace" && rec.item.isDefault && rec.item.models.length > 0
+    );
+
   if (override?.providerId) {
     const matched = records.find(
       (rec) => rec.item.id === override.providerId && rec.item.models.length > 0
@@ -113,11 +127,19 @@ export async function resolveWorkspacePiExecutionConfig(
 
 /**
  * Returns Pi runtime summary strictly from PostgreSQL `model_providers` (isolated from host `~/.pi/agent`).
+ * Personal default model takes priority over workspace default when configured by the user.
  */
-export async function getWorkspacePiRuntimeInfo(workspaceId?: string): Promise<PiRuntimeInfo> {
-  const items = await listModelProviders(workspaceId);
+export async function getWorkspacePiRuntimeInfo(
+  workspaceId?: string,
+  userId?: string
+): Promise<PiRuntimeInfo> {
+  const items = await listModelProviders(workspaceId, { userId });
   const enabled = items.filter((item) => item.enabled && item.models.length > 0);
-  const active = enabled.find((item) => item.isDefault) ?? enabled[0] ?? null;
+  const active =
+    enabled.find((item) => item.scope === "user" && item.isDefault) ??
+    enabled.find((item) => item.scope === "workspace" && item.isDefault) ??
+    enabled[0] ??
+    null;
 
   if (!active) {
     return {
@@ -147,6 +169,44 @@ export async function getWorkspacePiRuntimeInfo(workspaceId?: string): Promise<P
   };
 }
 
+export async function getModelProvidersForViewer(params: {
+  workspaceIds: string[];
+  rolesByWorkspace: Record<string, WorkspaceRole>;
+  userId: string;
+}): Promise<ModelProviderItem[]> {
+  return listModelProvidersForViewer(params);
+}
+
+export async function requireProviderManageAccess(
+  ctx: AuthContext,
+  providerId: string,
+  expectedWorkspaceId?: string
+): Promise<{
+  id: string;
+  workspaceId: string;
+  scope: "workspace" | "user";
+  ownerUserId: string | null;
+}> {
+  const meta = await getProviderMeta(providerId);
+  if (!meta || (expectedWorkspaceId && meta.workspaceId !== expectedWorkspaceId)) {
+    throw new AuthError("模型服务商不存在", 404);
+  }
+  if (meta.scope === "workspace") {
+    requireWorkspacePermission(
+      ctx,
+      meta.workspaceId,
+      "provider:manage_workspace",
+      "仅工作区所有者或管理员可管理工作区模型服务商"
+    );
+  } else {
+    requireWorkspacePermission(ctx, meta.workspaceId, "provider:manage_own");
+    if (!meta.ownerUserId || meta.ownerUserId !== ctx.user.id) {
+      throw new AuthError("仅可管理自己创建的个人模型服务商", 403);
+    }
+  }
+  return meta;
+}
+
 export async function getModelProvidersForWorkspace(
   workspaceId?: string
 ): Promise<ModelProviderItem[]> {
@@ -154,11 +214,14 @@ export async function getModelProvidersForWorkspace(
 }
 
 export async function createModelProvider(
-  input: CreateModelProviderInput,
+  input: CreateModelProviderInput & { ownerUserId?: string | null },
   userId?: string
 ): Promise<ModelProviderItem> {
   const created = await createModelProviderRecord(input);
-  await syncWorkspaceProvidersToPiAgentVolume(created.workspaceId, userId).catch((err) => {
+  await syncWorkspaceProvidersToPiAgentVolume(
+    created.workspaceId,
+    created.ownerUserId ?? userId
+  ).catch((err) => {
     console.warn(
       "[kova-provider-sync] Failed to sync after create:",
       err instanceof Error ? err.message : String(err)
@@ -167,6 +230,8 @@ export async function createModelProvider(
   await publishWorkbenchEvent({
     type: "providers_changed",
     workspaceId: created.workspaceId,
+    scope: created.scope,
+    ownerUserId: created.ownerUserId ?? undefined,
   });
   return created;
 }
@@ -177,7 +242,10 @@ export async function updateModelProvider(
   userId?: string
 ): Promise<ModelProviderItem> {
   const updated = await updateModelProviderRecord(providerId, input);
-  await syncWorkspaceProvidersToPiAgentVolume(updated.workspaceId, userId).catch((err) => {
+  await syncWorkspaceProvidersToPiAgentVolume(
+    updated.workspaceId,
+    updated.ownerUserId ?? userId
+  ).catch((err) => {
     console.warn(
       "[kova-provider-sync] Failed to sync after update:",
       err instanceof Error ? err.message : String(err)
@@ -186,6 +254,8 @@ export async function updateModelProvider(
   await publishWorkbenchEvent({
     type: "providers_changed",
     workspaceId: updated.workspaceId,
+    scope: updated.scope,
+    ownerUserId: updated.ownerUserId ?? undefined,
   });
   return updated;
 }
@@ -194,8 +264,11 @@ export async function deleteModelProvider(
   providerId: string,
   userId?: string
 ): Promise<{ workspaceId: string }> {
-  const { workspaceId } = await deleteModelProviderRecord(providerId);
-  await syncWorkspaceProvidersToPiAgentVolume(workspaceId, userId).catch((err) => {
+  const deleted = await deleteModelProviderRecord(providerId);
+  await syncWorkspaceProvidersToPiAgentVolume(
+    deleted.workspaceId,
+    deleted.ownerUserId ?? userId
+  ).catch((err) => {
     console.warn(
       "[kova-provider-sync] Failed to sync after delete:",
       err instanceof Error ? err.message : String(err)
@@ -203,9 +276,11 @@ export async function deleteModelProvider(
   });
   await publishWorkbenchEvent({
     type: "providers_changed",
-    workspaceId,
+    workspaceId: deleted.workspaceId,
+    scope: deleted.scope,
+    ownerUserId: deleted.ownerUserId ?? undefined,
   });
-  return { workspaceId };
+  return { workspaceId: deleted.workspaceId };
 }
 
 export async function testSavedModelProvider(
@@ -246,6 +321,8 @@ export async function testSavedModelProvider(
   await publishWorkbenchEvent({
     type: "providers_changed",
     workspaceId: record.item.workspaceId,
+    scope: record.item.scope,
+    ownerUserId: record.item.ownerUserId ?? undefined,
   });
 
   return {

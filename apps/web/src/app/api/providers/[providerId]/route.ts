@@ -1,14 +1,11 @@
 import { NextResponse } from "next/server";
-import {
-  authErrorResponse,
-  requireAuthUser,
-  requireWorkspaceMember,
-} from "@/server/domains/auth/session";
+import { requireAuthContext } from "@/server/domains/auth/guard";
+import { authErrorResponse } from "@/server/domains/auth/session";
 import {
   deleteModelProvider,
-  getModelProvidersForWorkspace,
-  getProviderWorkspaceId,
+  getModelProvidersForViewer,
   getWorkspacePiRuntimeInfo,
+  requireProviderManageAccess,
   updateModelProvider,
 } from "@/server/domains/providers/service";
 import type { UpdateModelProviderInput } from "@kova/protocol";
@@ -18,19 +15,19 @@ export async function PATCH(
   context: { params: Promise<{ providerId: string }> }
 ): Promise<NextResponse> {
   try {
-    const user = await requireAuthUser();
+    const ctx = await requireAuthContext(request);
     const { providerId } = await context.params;
-    const workspaceId = await getProviderWorkspaceId(providerId);
-    if (!workspaceId) {
-      return NextResponse.json({ error: "模型服务商不存在" }, { status: 404 });
-    }
-    await requireWorkspaceMember(user.id, workspaceId);
+    await requireProviderManageAccess(ctx, providerId);
 
     const body = (await request.json()) as UpdateModelProviderInput;
-    const provider = await updateModelProvider(providerId, body, user.id);
+    const provider = await updateModelProvider(providerId, body, ctx.user.id);
     const [providers, pi] = await Promise.all([
-      getModelProvidersForWorkspace(provider.workspaceId),
-      getWorkspacePiRuntimeInfo(provider.workspaceId),
+      getModelProvidersForViewer({
+        workspaceIds: [provider.workspaceId],
+        rolesByWorkspace: ctx.rolesByWorkspace,
+        userId: ctx.user.id,
+      }),
+      getWorkspacePiRuntimeInfo(provider.workspaceId, ctx.user.id),
     ]);
     return NextResponse.json({ provider, providers, pi });
   } catch (error) {
@@ -39,20 +36,16 @@ export async function PATCH(
 }
 
 export async function DELETE(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ providerId: string }> }
 ): Promise<NextResponse> {
   try {
-    const user = await requireAuthUser();
+    const ctx = await requireAuthContext(request);
     const { providerId } = await context.params;
-    const workspaceId = await getProviderWorkspaceId(providerId);
-    if (!workspaceId) {
-      return NextResponse.json({ error: "模型服务商不存在" }, { status: 404 });
-    }
-    await requireWorkspaceMember(user.id, workspaceId);
+    await requireProviderManageAccess(ctx, providerId);
 
-    const result = await deleteModelProvider(providerId, user.id);
-    const pi = await getWorkspacePiRuntimeInfo(result.workspaceId);
+    const result = await deleteModelProvider(providerId, ctx.user.id);
+    const pi = await getWorkspacePiRuntimeInfo(result.workspaceId, ctx.user.id);
     return NextResponse.json({ ok: true, pi });
   } catch (error) {
     return authErrorResponse(error, "删除模型服务商失败");

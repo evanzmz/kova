@@ -1,5 +1,10 @@
-import type { AgentChatTargetKind, WorkbenchTab } from "@/types/workbench";
-import { buildInitialTabs, type WorkbenchGet, type WorkbenchSet } from "../types";
+import type { AgentChatTargetKind, SettingsSection, WorkbenchTab } from "@/types/workbench";
+import {
+  buildInitialTabs,
+  type RoomRightPanelMode,
+  type WorkbenchGet,
+  type WorkbenchSet,
+} from "../types";
 
 export function createNavigationSlice(set: WorkbenchSet, get: WorkbenchGet) {
   const discardIfEmptyTaskSession = (tabId: string): void => {
@@ -96,7 +101,9 @@ export function createNavigationSlice(set: WorkbenchSet, get: WorkbenchGet) {
     tabHistory: [] as string[],
     historyIndex: 0,
     sidebarOpen: true,
-    settingsSection: "providers" as const,
+    settingsSection: "providers" as SettingsSection,
+    roomRightPanelByRoom: {} as Record<string, RoomRightPanelMode | undefined>,
+    highlightedRoomMessageByRoom: {} as Record<string, string | undefined>,
 
     taskViewMode: "kanban" as const,
     taskScope: "all" as const,
@@ -116,6 +123,8 @@ export function createNavigationSlice(set: WorkbenchSet, get: WorkbenchGet) {
         activeTabId: nextTabs[0].id,
         tabHistory: [nextTabs[0].id],
         historyIndex: 0,
+        roomRightPanelByRoom: {},
+        highlightedRoomMessageByRoom: {},
       });
     },
 
@@ -132,7 +141,7 @@ export function createNavigationSlice(set: WorkbenchSet, get: WorkbenchGet) {
       openOrFocusTab({ id: "kova", kind: "secretary" });
     },
 
-    openSettingsTab: (section?: "providers" | "runtimes" | "connectors" | "members") => {
+    openSettingsTab: (section?: SettingsSection) => {
       if (section) {
         set({ settingsSection: section });
       }
@@ -140,16 +149,16 @@ export function createNavigationSlice(set: WorkbenchSet, get: WorkbenchGet) {
       const targetSection = section ?? get().settingsSection;
       if (targetSection === "runtimes") {
         void get().refreshRuntimes();
-      } else {
+      } else if (targetSection === "providers") {
         void get().refreshProviders();
       }
     },
 
-    setSettingsSection: (section: "providers" | "runtimes" | "connectors" | "members") => {
+    setSettingsSection: (section: SettingsSection) => {
       set({ settingsSection: section });
       if (section === "runtimes") {
         void get().refreshRuntimes();
-      } else {
+      } else if (section === "providers") {
         void get().refreshProviders();
       }
     },
@@ -157,6 +166,52 @@ export function createNavigationSlice(set: WorkbenchSet, get: WorkbenchGet) {
     openRoomTab: (roomId: string) => {
       openOrFocusTab({ id: `room:${roomId}`, kind: "room", roomId });
       void get().markRoomRead(roomId);
+    },
+
+    setRoomRightPanel: (roomId: string, mode: RoomRightPanelMode) => {
+      set((state) => ({
+        roomRightPanelByRoom: {
+          ...state.roomRightPanelByRoom,
+          [roomId]: mode,
+        },
+      }));
+    },
+
+    openRoomThread: (roomId: string, threadId: string) => {
+      set((state) => ({
+        roomRightPanelByRoom: {
+          ...state.roomRightPanelByRoom,
+          [roomId]: { kind: "thread", threadId },
+        },
+      }));
+      get().openRoomTab(roomId);
+    },
+
+    openRoomThreadTab: (roomId: string, threadId: string) => {
+      openOrFocusTab({
+        id: `room-thread:${threadId}`,
+        kind: "room-thread",
+        roomId,
+        threadId,
+      });
+    },
+
+    jumpToRoomMessage: (roomId: string, messageId: string) => {
+      get().openRoomTab(roomId);
+      set((state) => ({
+        highlightedRoomMessageByRoom: {
+          ...state.highlightedRoomMessageByRoom,
+          [roomId]: messageId,
+        },
+      }));
+      setTimeout(() => {
+        set((state) => {
+          if (state.highlightedRoomMessageByRoom[roomId] !== messageId) return state;
+          const next = { ...state.highlightedRoomMessageByRoom };
+          delete next[roomId];
+          return { highlightedRoomMessageByRoom: next };
+        });
+      }, 2200);
     },
 
     openAgentTab: (targetKind: AgentChatTargetKind, targetId: string) => {

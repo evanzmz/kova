@@ -309,7 +309,8 @@ export function formatTeamBoardDigestForCaptain(tasks: RoomTeamTaskItem[]): stri
  */
 async function resolveSnapshotExecutionProfile(
   snapshot: TeamMemberSnapshot,
-  room: Room | null
+  room: Room | null,
+  actorUserId?: string
 ): Promise<ResolvedRoomAgentProfile> {
   const matchingRoomMember = room?.members.find(
     (m) => m.id === snapshot.memberId || m.handle.toLowerCase() === snapshot.handle.toLowerCase()
@@ -328,7 +329,10 @@ async function resolveSnapshotExecutionProfile(
     machineName: snapshot.machineName,
     brandHint: snapshot.brandHint,
   };
-  return resolveAgentExecutionProfile(member, member.runtimeId ?? null);
+  return resolveAgentExecutionProfile(member, member.runtimeId ?? null, {
+    actorUserId,
+    workspaceId: room?.workspaceId,
+  });
 }
 
 /**
@@ -355,6 +359,7 @@ export async function dispatchTeamCaptainTurn(params: {
     scopeKey: thread.scopeKey,
     scopeType: "room_thread",
     targetId: thread.id,
+    ownerUserId: thread.createdByUserId,
     agentName: KOVA_CAPTAIN_MEMBER.name,
     agentHandle: KOVA_CAPTAIN_MEMBER.handle,
     modelLabel: "正在唤醒云端 Harness 沙箱…",
@@ -415,6 +420,7 @@ export async function dispatchTeamCaptainTurn(params: {
             scopeKey: thread.scopeKey,
             scopeType: "room_thread",
             targetId: thread.id,
+            ownerUserId: thread.createdByUserId,
             agentName: KOVA_CAPTAIN_MEMBER.name,
             agentHandle: KOVA_CAPTAIN_MEMBER.handle,
             modelLabel: event.modelLabel,
@@ -424,6 +430,7 @@ export async function dispatchTeamCaptainTurn(params: {
             type: "room_thread_stream_start",
             roomId: room.id,
             threadId: thread.id,
+            userId: thread.createdByUserId,
             agentName: KOVA_CAPTAIN_MEMBER.name,
             agentHandle: KOVA_CAPTAIN_MEMBER.handle,
             modelLabel: event.modelLabel,
@@ -453,6 +460,7 @@ export async function dispatchTeamCaptainTurn(params: {
       type: "room_thread_stream_end",
       roomId: room.id,
       threadId: thread.id,
+      userId: thread.createdByUserId,
       error: errMsg,
     });
     return { dispatched: false, error: errMsg };
@@ -549,6 +557,7 @@ export async function spawnRoomTeamThreadAndDispatch(params: {
     type: "room_thread_message_added",
     roomId: room.id,
     threadId: thread.id,
+    userId: thread.createdByUserId,
     message: initialThreadMsg,
   });
   await publishWorkbenchEvent({
@@ -605,6 +614,7 @@ async function dispatchTeamTaskExecution(params: {
     type: "room_team_task_updated",
     roomId: room.id,
     threadId: thread.id,
+    userId: thread.createdByUserId,
     task: queuedTask,
   });
 
@@ -624,16 +634,17 @@ async function dispatchTeamTaskExecution(params: {
 
   let profile: ResolvedRoomAgentProfile;
   try {
-    profile = await resolveSnapshotExecutionProfile(snapshot, room);
+    profile = await resolveSnapshotExecutionProfile(snapshot, room, thread.createdByUserId);
   } catch (err) {
     const errMsg = err instanceof Error ? err.message : "解析队员运行环境失败";
-    return markTeamTaskFailedImmediate(queuedTask, errMsg);
+    return markTeamTaskFailedImmediate(queuedTask, errMsg, thread.createdByUserId);
   }
 
   const acquired = await acquireAgentRunLock(queuedTask.scopeKey, runId, {
     scopeKey: queuedTask.scopeKey,
     scopeType: "room_team_task",
     targetId: queuedTask.id,
+    ownerUserId: thread.createdByUserId,
     agentName: profile.member.name,
     agentHandle: profile.member.handle,
     modelLabel: profile.initialModelLabel,
@@ -677,6 +688,7 @@ async function dispatchTeamTaskExecution(params: {
       type: "room_thread_message_added",
       roomId: room.id,
       threadId: thread.id,
+      userId: thread.createdByUserId,
       message: handoffMsg,
     });
 
@@ -731,6 +743,7 @@ async function dispatchTeamTaskExecution(params: {
             scopeKey: queuedTask.scopeKey,
             scopeType: "room_team_task",
             targetId: queuedTask.id,
+            ownerUserId: thread.createdByUserId,
             agentName: profile.member.name,
             agentHandle: profile.member.handle,
             modelLabel: event.modelLabel,
@@ -745,6 +758,7 @@ async function dispatchTeamTaskExecution(params: {
                 type: "room_team_task_updated",
                 roomId: room.id,
                 threadId: thread.id,
+                userId: thread.createdByUserId,
                 task: runningTask,
               });
             }
@@ -754,6 +768,7 @@ async function dispatchTeamTaskExecution(params: {
             roomId: room.id,
             threadId: thread.id,
             taskId: queuedTask.id,
+            userId: thread.createdByUserId,
             agentName: profile.member.name,
             agentHandle: profile.member.handle,
             modelLabel: event.modelLabel,
@@ -772,6 +787,7 @@ async function dispatchTeamTaskExecution(params: {
         type: "room_team_task_updated",
         roomId: room.id,
         threadId: thread.id,
+        userId: thread.createdByUserId,
         task: runningNow,
       });
       return runningNow;
@@ -779,7 +795,7 @@ async function dispatchTeamTaskExecution(params: {
     return queuedTask;
   } catch (error) {
     const errMsg = error instanceof Error ? error.message : "派发队员执行失败";
-    return markTeamTaskFailedImmediate(queuedTask, errMsg);
+    return markTeamTaskFailedImmediate(queuedTask, errMsg, thread.createdByUserId);
   } finally {
     if (!handedOff) {
       await releaseAgentRunLock(queuedTask.scopeKey, runId);
@@ -789,7 +805,8 @@ async function dispatchTeamTaskExecution(params: {
 
 async function markTeamTaskFailedImmediate(
   task: RoomTeamTaskItem,
-  errMsg: string
+  errMsg: string,
+  ownerUserId?: string
 ): Promise<RoomTeamTaskItem> {
   const failed =
     (await updateRoomTeamTaskRecord(task.id, {
@@ -802,6 +819,7 @@ async function markTeamTaskFailedImmediate(
     type: "room_team_task_updated",
     roomId: task.roomId,
     threadId: task.threadId,
+    userId: ownerUserId,
     task: failed,
   });
   await publishWorkbenchEvent({
@@ -809,6 +827,7 @@ async function markTeamTaskFailedImmediate(
     roomId: task.roomId,
     threadId: task.threadId,
     taskId: task.id,
+    userId: ownerUserId,
     error: errMsg,
   });
   return failed;
@@ -938,6 +957,7 @@ export async function addAndDispatchTeamTasksFromCaptain(params: {
       type: "room_team_task_created",
       roomId: room.id,
       threadId: rawThread.id,
+      userId: rawThread.createdByUserId,
       task,
     });
   }
@@ -1068,6 +1088,7 @@ export async function retryTeamTask(params: {
           type: "room_team_task_updated",
           roomId: room.id,
           threadId: rawThread.id,
+          userId: rawThread.createdByUserId,
           task: resetDownstream,
         });
       }
@@ -1153,6 +1174,7 @@ export async function cancelTeamTask(params: {
     type: "room_team_task_updated",
     roomId: rawThread.roomId,
     threadId: rawThread.id,
+    userId: rawThread.createdByUserId,
     task: cancelled,
   });
   await publishWorkbenchEvent({
@@ -1160,6 +1182,7 @@ export async function cancelTeamTask(params: {
     roomId: rawThread.roomId,
     threadId: rawThread.id,
     taskId: cancelled.id,
+    userId: rawThread.createdByUserId,
   });
 
   void reconcileTeamThread(rawThread.id, {
@@ -1204,6 +1227,7 @@ export async function abortEntireTeamThread(threadId: string): Promise<void> {
           type: "room_team_task_updated",
           roomId: rawThread.roomId,
           threadId,
+          userId: rawThread.createdByUserId,
           task: updatedTask,
         });
       }
@@ -1212,6 +1236,7 @@ export async function abortEntireTeamThread(threadId: string): Promise<void> {
         roomId: rawThread.roomId,
         threadId,
         taskId: task.id,
+        userId: rawThread.createdByUserId,
       });
     }
   }
@@ -1246,6 +1271,7 @@ export async function abortEntireTeamThread(threadId: string): Promise<void> {
     type: "room_thread_stream_end",
     roomId: rawThread.roomId,
     threadId,
+    userId: rawThread.createdByUserId,
   });
 }
 
@@ -1352,10 +1378,12 @@ export async function onTeamTaskSettled(
       finishedAt: new Date(),
     });
     if (updated) {
+      const parentThread = await getRawRoomThreadRow(updated.threadId);
       await publishWorkbenchEvent({
         type: "room_team_task_updated",
         roomId: updated.roomId,
         threadId: updated.threadId,
+        userId: parentThread?.createdByUserId,
         task: updated,
       });
     }
@@ -1453,6 +1481,7 @@ export async function reconcileTeamThread(
             type: "room_team_task_updated",
             roomId: room.id,
             threadId,
+            userId: rawThread.createdByUserId,
             task: blockedTask,
           });
         }

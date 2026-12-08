@@ -1,16 +1,20 @@
 export {
   authenticateRuntimeToken,
   createRuntimeTokenRecord,
+  getRuntimeTokenMeta,
   getRuntimeTokenWorkspaceId,
   revokeRuntimeTokenRecord,
+  revokeWorkspaceUserRuntimeTokens,
 } from "./tokens-repo";
 export {
   deleteRuntimeMachineRecord,
   getAgentRuntimeWithMachine,
+  getRuntimeMachineMeta,
   getRuntimeMachineWorkspaceId,
   listAllRuntimeMachinesAndTokens,
   recordDaemonHeartbeat,
   registerDaemonMachine,
+  updateRuntimeMachineVisibility,
   type ProbedCliPayload,
 } from "./machines-repo";
 export {

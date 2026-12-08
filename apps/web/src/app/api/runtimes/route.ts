@@ -1,16 +1,17 @@
 import { NextResponse } from "next/server";
 import { listAllRuntimeMachinesAndTokens } from "@/server/domains/runtimes";
-import {
-  authErrorResponse,
-  listUserWorkspaceIds,
-  requireAuthUser,
-} from "@/server/domains/auth/session";
+import { requireAuthContext } from "@/server/domains/auth/guard";
+import { authErrorResponse } from "@/server/domains/auth/session";
 
-export async function GET(): Promise<NextResponse> {
+export async function GET(request: Request): Promise<NextResponse> {
   try {
-    const user = await requireAuthUser();
-    const workspaceIds = await listUserWorkspaceIds(user.id);
-    const data = await listAllRuntimeMachinesAndTokens({ userId: user.id, workspaceIds });
+    const ctx = await requireAuthContext(request);
+    const workspaceIds = Object.keys(ctx.rolesByWorkspace);
+    const data = await listAllRuntimeMachinesAndTokens({
+      userId: ctx.user.id,
+      workspaceIds,
+      rolesByWorkspace: ctx.rolesByWorkspace,
+    });
     return NextResponse.json(data, {
       headers: { "Cache-Control": "no-store" },
     });

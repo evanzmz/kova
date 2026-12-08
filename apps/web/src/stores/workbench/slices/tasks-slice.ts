@@ -11,17 +11,14 @@ import type { CreateTaskInput, UpdateTaskPatch, WorkbenchGet, WorkbenchSet } fro
 export function createTasksSlice(set: WorkbenchSet, get: WorkbenchGet) {
   return {
     createTask: async (input: CreateTaskInput): Promise<TaskItem | null> => {
-      const { store, activeWorkspaceId, lastActiveRoomId } = get();
+      const { store, activeWorkspaceId } = get();
       if (!store) return null;
       const wsId = activeWorkspaceId || store.workspaces[0]?.id;
       if (!wsId) return null;
       const wsRooms = store.rooms.filter((r) => r.workspaceId === wsId);
+      const requestedRoomId = input.roomId?.trim() ?? "";
       const roomId =
-        (input.roomId && wsRooms.some((r) => r.id === input.roomId)
-          ? input.roomId
-          : lastActiveRoomId && wsRooms.some((r) => r.id === lastActiveRoomId)
-            ? lastActiveRoomId
-            : wsRooms[0]?.id) ?? "";
+        requestedRoomId && wsRooms.some((r) => r.id === requestedRoomId) ? requestedRoomId : "";
 
       const response = await fetch("/api/tasks", {
         method: "POST",
@@ -159,6 +156,7 @@ export function createTasksSlice(set: WorkbenchSet, get: WorkbenchGet) {
         body: JSON.stringify({
           workspaceId: activeWorkspaceId,
           orderedTaskIds: nextWsTasks.map((t) => t.id),
+          movedTaskId: sourceTaskId,
         }),
       });
       if (!response.ok) {

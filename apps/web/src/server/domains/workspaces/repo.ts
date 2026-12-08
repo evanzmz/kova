@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { and, asc, eq, inArray } from "drizzle-orm";
 import { db } from "@/db";
 import { agents, roomMessages, rooms, users, workspaceMembers, workspaces } from "@/db/schema";
+import { invalidateUserAuthCache } from "@/server/domains/auth/authz-cache";
 import type { AuthUser, WorkspaceMemberItem, WorkspaceRole } from "@kova/protocol";
 import type { ChatMessageItem, Room, RoomMember, Workspace } from "@/types/workbench";
 
@@ -39,6 +40,7 @@ export function authUserToRoomMember(user: AuthUser, role: WorkspaceRole = "memb
     role: formatWorkspaceRoleLabel(role),
     avatarText: user.avatarText,
     avatarTone: user.avatarTone,
+    avatar: user.avatar ?? null,
   };
 }
 
@@ -60,6 +62,7 @@ export async function listWorkspaceHumanRoomMembersByUserIds(
       name: users.name,
       avatarText: users.avatarText,
       avatarTone: users.avatarTone,
+      avatar: users.avatar,
       role: workspaceMembers.role,
     })
     .from(workspaceMembers)
@@ -75,6 +78,7 @@ export async function listWorkspaceHumanRoomMembersByUserIds(
     role: formatWorkspaceRoleLabel(r.role),
     avatarText: r.avatarText,
     avatarTone: toAvatarTone(r.avatarTone),
+    avatar: r.avatar ?? null,
   }));
 }
 
@@ -96,6 +100,7 @@ export async function listWorkspaceMembersGrouped(
           email: users.email,
           avatarText: users.avatarText,
           avatarTone: users.avatarTone,
+          avatar: users.avatar,
         })
         .from(workspaceMembers)
         .innerJoin(users, eq(workspaceMembers.userId, users.id))
@@ -113,6 +118,7 @@ export async function listWorkspaceMembersGrouped(
           email: users.email,
           avatarText: users.avatarText,
           avatarTone: users.avatarTone,
+          avatar: users.avatar,
         })
         .from(workspaceMembers)
         .innerJoin(users, eq(workspaceMembers.userId, users.id))
@@ -131,6 +137,7 @@ export async function listWorkspaceMembersGrouped(
       email: r.email ?? undefined,
       avatarText: r.avatarText,
       avatarTone: toAvatarTone(r.avatarTone),
+      avatar: r.avatar ?? null,
       joinedAt: r.joinedAt.toISOString(),
     });
     grouped[r.workspaceId] = list;
@@ -197,6 +204,8 @@ export async function createWorkspaceRecord(input: {
     await tx.insert(rooms).values({
       id: roomId,
       workspaceId: id,
+      createdByUserId: input.ownerUser.id,
+      isDefault: true,
       name: "综合讨论群",
       description: `${input.name.trim()} 的默认群聊`,
       members,
@@ -216,6 +225,8 @@ export async function createWorkspaceRecord(input: {
     });
   });
 
+  await invalidateUserAuthCache(input.ownerUser.id);
+
   const nowIso = now.toISOString();
   return {
     workspace: {
@@ -228,6 +239,8 @@ export async function createWorkspaceRecord(input: {
     defaultRoom: {
       id: roomId,
       workspaceId: id,
+      createdByUserId: input.ownerUser.id,
+      isDefault: true,
       name: "综合讨论群",
       description: `${input.name.trim()} 的默认群聊`,
       members,

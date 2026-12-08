@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { and, asc, desc, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, ne } from "drizzle-orm";
 import { db } from "@/db";
 import {
   agentRuntimes,
   runtimeMachines,
   runtimeTokens,
   sandboxInstances,
+  users,
   workspaces,
 } from "@/db/schema";
 import {
@@ -14,7 +15,14 @@ import {
   publishWorkbenchEvent,
   touchMachineHeartbeat,
 } from "@/server/infra/realtime";
-import { getLocalCliDisplayName, isLocalCliProvider, type LocalCliProvider } from "@kova/protocol";
+import {
+  getLocalCliDisplayName,
+  hasWorkspacePermission,
+  isLocalCliProvider,
+  type LocalCliProvider,
+  type RuntimeVisibility,
+  type WorkspaceRole,
+} from "@kova/protocol";
 import { resolveActiveSandboxDriver, resolveSandboxIdleTimeoutSeconds } from "@kova/sandbox";
 import { DEFAULT_LOCAL_USER_ID } from "@kova/storage";
 import type {
@@ -51,6 +59,7 @@ function makeCanonicalSandboxMachineId(
 export async function listAllRuntimeMachinesAndTokens(options?: {
   userId?: string;
   workspaceIds?: string[];
+  rolesByWorkspace?: Record<string, WorkspaceRole>;
 }): Promise<{
   machines: RuntimeMachineItem[];
   tokens: RuntimeTokenItem[];
@@ -59,68 +68,104 @@ export async function listAllRuntimeMachinesAndTokens(options?: {
   const idleTtlSeconds = resolveSandboxIdleTimeoutSeconds();
   const userId = options?.userId?.trim() || DEFAULT_LOCAL_USER_ID;
   const wsFilter = options?.workspaceIds;
+  const rolesByWorkspace = options?.rolesByWorkspace;
   if (wsFilter && wsFilter.length === 0) {
     return { machines: [], tokens: [] };
   }
 
-  const [wsRows, machineRows, runtimeRows, tokenRows, sandboxRows] = await Promise.all([
-    wsFilter
-      ? db
-          .select({ id: workspaces.id, createdAt: workspaces.createdAt })
-          .from(workspaces)
-          .where(inArray(workspaces.id, wsFilter))
-      : db.select({ id: workspaces.id, createdAt: workspaces.createdAt }).from(workspaces),
-    wsFilter
-      ? db
-          .select()
-          .from(runtimeMachines)
-          .where(inArray(runtimeMachines.workspaceId, wsFilter))
-          .orderBy(asc(runtimeMachines.kind), desc(runtimeMachines.updatedAt))
-      : db
-          .select()
-          .from(runtimeMachines)
-          .orderBy(asc(runtimeMachines.kind), desc(runtimeMachines.updatedAt)),
-    wsFilter
-      ? db
-          .select()
-          .from(agentRuntimes)
-          .where(inArray(agentRuntimes.workspaceId, wsFilter))
-          .orderBy(asc(agentRuntimes.provider))
-      : db.select().from(agentRuntimes).orderBy(asc(agentRuntimes.provider)),
-    wsFilter
-      ? db
-          .select()
-          .from(runtimeTokens)
-          .where(and(isNull(runtimeTokens.revokedAt), inArray(runtimeTokens.workspaceId, wsFilter)))
-          .orderBy(desc(runtimeTokens.createdAt))
-      : db
-          .select()
-          .from(runtimeTokens)
-          .where(isNull(runtimeTokens.revokedAt))
-          .orderBy(desc(runtimeTokens.createdAt)),
-    wsFilter
-      ? db
-          .select()
-          .from(sandboxInstances)
-          .where(
-            and(
-              eq(sandboxInstances.provider, activeDriver),
-              eq(sandboxInstances.userId, userId),
-              inArray(sandboxInstances.workspaceId, wsFilter)
+  const adminManageSandboxWsIds = rolesByWorkspace
+    ? Object.entries(rolesByWorkspace)
+        .filter(
+          ([wsId, role]) =>
+            hasWorkspacePermission(role, "sandbox:manage_any") &&
+            (!wsFilter || wsFilter.includes(wsId))
+        )
+        .map(([wsId]) => wsId)
+    : [];
+
+  const [wsRows, machineRows, runtimeRows, tokenRows, sandboxRows, peerSandboxRows] =
+    await Promise.all([
+      wsFilter
+        ? db
+            .select({ id: workspaces.id, createdAt: workspaces.createdAt })
+            .from(workspaces)
+            .where(inArray(workspaces.id, wsFilter))
+        : db.select({ id: workspaces.id, createdAt: workspaces.createdAt }).from(workspaces),
+      wsFilter
+        ? db
+            .select()
+            .from(runtimeMachines)
+            .where(inArray(runtimeMachines.workspaceId, wsFilter))
+            .orderBy(asc(runtimeMachines.kind), desc(runtimeMachines.updatedAt))
+        : db
+            .select()
+            .from(runtimeMachines)
+            .orderBy(asc(runtimeMachines.kind), desc(runtimeMachines.updatedAt)),
+      wsFilter
+        ? db
+            .select()
+            .from(agentRuntimes)
+            .where(inArray(agentRuntimes.workspaceId, wsFilter))
+            .orderBy(asc(agentRuntimes.provider))
+        : db.select().from(agentRuntimes).orderBy(asc(agentRuntimes.provider)),
+      wsFilter
+        ? db
+            .select()
+            .from(runtimeTokens)
+            .where(
+              and(isNull(runtimeTokens.revokedAt), inArray(runtimeTokens.workspaceId, wsFilter))
             )
-          )
-      : db
-          .select()
-          .from(sandboxInstances)
-          .where(
-            and(eq(sandboxInstances.provider, activeDriver), eq(sandboxInstances.userId, userId))
-          ),
-  ]);
+            .orderBy(desc(runtimeTokens.createdAt))
+        : db
+            .select()
+            .from(runtimeTokens)
+            .where(isNull(runtimeTokens.revokedAt))
+            .orderBy(desc(runtimeTokens.createdAt)),
+      wsFilter
+        ? db
+            .select()
+            .from(sandboxInstances)
+            .where(
+              and(
+                eq(sandboxInstances.provider, activeDriver),
+                eq(sandboxInstances.userId, userId),
+                inArray(sandboxInstances.workspaceId, wsFilter)
+              )
+            )
+        : db
+            .select()
+            .from(sandboxInstances)
+            .where(
+              and(eq(sandboxInstances.provider, activeDriver), eq(sandboxInstances.userId, userId))
+            ),
+      adminManageSandboxWsIds.length > 0
+        ? db
+            .select({
+              sandbox: sandboxInstances,
+              ownerName: users.name,
+            })
+            .from(sandboxInstances)
+            .leftJoin(users, eq(sandboxInstances.userId, users.id))
+            .where(
+              and(
+                eq(sandboxInstances.provider, activeDriver),
+                inArray(sandboxInstances.workspaceId, adminManageSandboxWsIds),
+                ne(sandboxInstances.userId, userId),
+                inArray(sandboxInstances.status, ["starting", "running", "error"])
+              )
+            )
+        : Promise.resolve([]),
+    ]);
 
   const allMachineIds = Array.from(
     new Set([
       ...machineRows.filter((m) => m.kind !== "cloud").map((m) => m.id),
       ...wsRows.map((ws) => makeCanonicalSandboxMachineId(ws.id, userId)),
+      ...peerSandboxRows.map(
+        (row) =>
+          row.sandbox.machineId ||
+          makeCanonicalSandboxMachineId(row.sandbox.workspaceId, row.sandbox.userId)
+      ),
     ])
   );
   const heartbeats = await getMachineHeartbeats(allMachineIds);
@@ -146,36 +191,41 @@ export async function listAllRuntimeMachinesAndTokens(options?: {
 
   const machineRowById = new Map(machineRows.map((row) => [row.id, row]));
   const sandboxByWorkspace = new Map(sandboxRows.map((s) => [s.workspaceId, s]));
+  const wsCreatedAtById = new Map(wsRows.map((w) => [w.id, w.createdAt]));
 
-  const machines: RuntimeMachineItem[] = [];
-
-  // 1. Canonical per-user Cloud Harness entry for each workspace (isolated by `(workspaceId, userId)`)
-  for (const ws of wsRows) {
-    const sandbox = sandboxByWorkspace.get(ws.id);
-    const machineId = sandbox?.machineId || makeCanonicalSandboxMachineId(ws.id, userId);
+  const buildCloudSandboxMachine = (params: {
+    workspaceId: string;
+    ownerUserId: string;
+    ownerName?: string;
+    sandbox?: typeof sandboxInstances.$inferSelect;
+    fallbackCreatedAt: Date | string;
+  }): RuntimeMachineItem => {
+    const machineId =
+      params.sandbox?.machineId ||
+      makeCanonicalSandboxMachineId(params.workspaceId, params.ownerUserId);
     const dbMachine = machineRowById.get(machineId);
     const hb = heartbeats.get(machineId);
 
     let sandboxState: SandboxLifecycleState = "standby";
-    if (sandbox?.status === "starting") {
+    if (params.sandbox?.status === "starting") {
       sandboxState = "starting";
-    } else if (sandbox?.status === "error") {
+    } else if (params.sandbox?.status === "error") {
       sandboxState = "error";
-    } else if (sandbox?.status === "paused") {
+    } else if (params.sandbox?.status === "paused") {
       sandboxState = "paused";
-    } else if (hb?.alive) {
+    } else if (hb?.alive || params.sandbox?.status === "running") {
       sandboxState = "running";
     }
 
     const liveStatus: RuntimeStatus = sandboxState === "running" ? "online" : "offline";
     const probedRuntimes = runtimesByMachine.get(machineId) ?? [];
     const primaryPi = probedRuntimes.find((r) => r.provider === "pi") ?? probedRuntimes[0];
-    const nowIso = toIso(ws.createdAt);
+    const nowIso = toIso(params.fallbackCreatedAt);
 
     const canonicalRuntime: AgentRuntimeItem = {
       id: primaryPi?.id ?? `rt-${machineId}-pi`,
       machineId,
-      workspaceId: ws.id,
+      workspaceId: params.workspaceId,
       provider: "cloud-harness",
       displayName: "云端 Harness",
       binaryPath: primaryPi?.binaryPath,
@@ -186,13 +236,16 @@ export async function listAllRuntimeMachinesAndTokens(options?: {
       updatedAt: primaryPi?.updatedAt ?? nowIso,
     };
 
-    machines.push({
+    return {
       id: machineId,
-      workspaceId: ws.id,
-      tokenId: dbMachine?.tokenId ?? sandbox?.tokenId ?? undefined,
+      workspaceId: params.workspaceId,
+      tokenId: dbMachine?.tokenId ?? params.sandbox?.tokenId ?? undefined,
+      ownerUserId: params.ownerUserId,
+      ownerName: params.ownerName,
+      visibility: "private",
       kind: "cloud-sandbox",
       name: "云端 Harness",
-      hostname: dbMachine?.hostname ?? sandbox?.externalSandboxId ?? undefined,
+      hostname: dbMachine?.hostname ?? params.sandbox?.externalSandboxId ?? undefined,
       os: dbMachine?.os ?? "linux",
       arch: dbMachine?.arch ?? undefined,
       cwd: dbMachine?.cwd ?? "/work",
@@ -202,8 +255,8 @@ export async function listAllRuntimeMachinesAndTokens(options?: {
       lastSeenAt:
         hb?.updatedAt ?? (dbMachine?.lastSeenAt ? toIso(dbMachine.lastSeenAt) : undefined),
       createdAt: dbMachine ? toIso(dbMachine.createdAt) : nowIso,
-      updatedAt: sandbox
-        ? toIso(sandbox.updatedAt)
+      updatedAt: params.sandbox
+        ? toIso(params.sandbox.updatedAt)
         : dbMachine
           ? toIso(dbMachine.updatedAt)
           : nowIso,
@@ -211,14 +264,47 @@ export async function listAllRuntimeMachinesAndTokens(options?: {
       sandboxState,
       sandboxDriver: activeDriver,
       idleTtlSeconds,
-      lastActiveAt: sandbox ? toIso(sandbox.lastActiveAt) : undefined,
-      sandboxError: sandbox?.lastError ?? undefined,
-    });
+      lastActiveAt: params.sandbox ? toIso(params.sandbox.lastActiveAt) : undefined,
+      sandboxError: params.sandbox?.lastError ?? undefined,
+    };
+  };
+
+  const machines: RuntimeMachineItem[] = [];
+
+  // 1. Canonical per-user Cloud Harness entry for each workspace (isolated by `(workspaceId, userId)`)
+  for (const ws of wsRows) {
+    machines.push(
+      buildCloudSandboxMachine({
+        workspaceId: ws.id,
+        ownerUserId: userId,
+        sandbox: sandboxByWorkspace.get(ws.id),
+        fallbackCreatedAt: ws.createdAt,
+      })
+    );
+  }
+
+  // 1b. Admin/Owner visibility into other workspace members' active Cloud Harness sandboxes
+  for (const row of peerSandboxRows) {
+    machines.push(
+      buildCloudSandboxMachine({
+        workspaceId: row.sandbox.workspaceId,
+        ownerUserId: row.sandbox.userId,
+        ownerName: row.ownerName ?? row.sandbox.userId,
+        sandbox: row.sandbox,
+        fallbackCreatedAt: wsCreatedAtById.get(row.sandbox.workspaceId) ?? row.sandbox.createdAt,
+      })
+    );
   }
 
   // 2. Local bridged machines (@kova/runtime on user laptops/dev boxes)
   for (const row of machineRows) {
     if (row.kind !== "local") continue;
+    const visibility: RuntimeVisibility = row.visibility === "shared" ? "shared" : "private";
+    const ownerUserId = row.ownerUserId ?? undefined;
+    if (visibility !== "shared" && ownerUserId && ownerUserId !== userId) {
+      continue;
+    }
+
     const hb = heartbeats.get(row.id);
     const liveStatus: RuntimeStatus = hb?.alive ? "online" : "offline";
     const childRuntimes = (runtimesByMachine.get(row.id) ?? []).map((rt) => ({
@@ -230,6 +316,8 @@ export async function listAllRuntimeMachinesAndTokens(options?: {
       id: row.id,
       workspaceId: row.workspaceId,
       tokenId: row.tokenId ?? undefined,
+      ownerUserId,
+      visibility,
       kind: "local",
       name: row.name,
       hostname: row.hostname ?? undefined,
@@ -249,10 +337,16 @@ export async function listAllRuntimeMachinesAndTokens(options?: {
   // Hide auto-managed Cloud Harness internal tokens from the user's manual local-bridge token table
   const sandboxTokenIds = new Set(sandboxRows.map((s) => s.tokenId).filter(Boolean));
   const tokens: RuntimeTokenItem[] = tokenRows
-    .filter((t) => !sandboxTokenIds.has(t.id) && t.name !== "云端 Harness")
+    .filter((t) => {
+      if (sandboxTokenIds.has(t.id) || t.name === "云端 Harness") return false;
+      const role = rolesByWorkspace?.[t.workspaceId];
+      if (role === "owner" || role === "admin") return true;
+      return !t.ownerUserId || t.ownerUserId === userId;
+    })
     .map((t) => ({
       id: t.id,
       workspaceId: t.workspaceId,
+      ownerUserId: t.ownerUserId ?? undefined,
       name: t.name,
       tokenPrefix: t.tokenPrefix,
       lastUsedAt: t.lastUsedAt ? toIso(t.lastUsedAt) : undefined,
@@ -272,9 +366,56 @@ export async function getRuntimeMachineWorkspaceId(machineId: string): Promise<s
   return row?.workspaceId ?? null;
 }
 
+export async function getRuntimeMachineMeta(machineId: string): Promise<{
+  id: string;
+  workspaceId: string;
+  kind: string;
+  ownerUserId: string | null;
+  visibility: RuntimeVisibility;
+} | null> {
+  const [row] = await db
+    .select({
+      id: runtimeMachines.id,
+      workspaceId: runtimeMachines.workspaceId,
+      kind: runtimeMachines.kind,
+      ownerUserId: runtimeMachines.ownerUserId,
+      visibility: runtimeMachines.visibility,
+    })
+    .from(runtimeMachines)
+    .where(eq(runtimeMachines.id, machineId))
+    .limit(1);
+  if (!row) return null;
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    kind: row.kind,
+    ownerUserId: row.ownerUserId ?? null,
+    visibility: row.visibility === "shared" ? "shared" : "private",
+  };
+}
+
+export async function updateRuntimeMachineVisibility(
+  machineId: string,
+  visibility: RuntimeVisibility
+): Promise<{ workspaceId: string; ownerUserId?: string; visibility: RuntimeVisibility }> {
+  const [updated] = await db
+    .update(runtimeMachines)
+    .set({ visibility, updatedAt: new Date() })
+    .where(eq(runtimeMachines.id, machineId))
+    .returning();
+  if (!updated) {
+    throw new Error("Runtime machine not found");
+  }
+  return {
+    workspaceId: updated.workspaceId,
+    ownerUserId: updated.ownerUserId ?? undefined,
+    visibility: updated.visibility === "shared" ? "shared" : "private",
+  };
+}
+
 export async function deleteRuntimeMachineRecord(
   machineId: string
-): Promise<{ workspaceId: string }> {
+): Promise<{ workspaceId: string; ownerUserId?: string; visibility: RuntimeVisibility }> {
   const [existing] = await db
     .select()
     .from(runtimeMachines)
@@ -289,12 +430,17 @@ export async function deleteRuntimeMachineRecord(
 
   await forgetMachineHeartbeat(machineId);
   await db.delete(runtimeMachines).where(eq(runtimeMachines.id, machineId));
-  return { workspaceId: existing.workspaceId };
+  return {
+    workspaceId: existing.workspaceId,
+    ownerUserId: existing.ownerUserId ?? undefined,
+    visibility: existing.visibility === "shared" ? "shared" : "private",
+  };
 }
 
 export async function registerDaemonMachine(input: {
   workspaceId: string;
   tokenId: string;
+  ownerUserId?: string;
   machineId?: string;
   kind?: "local" | "cloud-sandbox";
   sandboxId?: string;
@@ -327,6 +473,8 @@ export async function registerDaemonMachine(input: {
       id: machineId,
       workspaceId: input.workspaceId,
       tokenId: input.tokenId,
+      ownerUserId: input.ownerUserId ?? null,
+      visibility: "private",
       kind: machineKind,
       name: displayName,
       hostname: input.hostname,
@@ -343,6 +491,7 @@ export async function registerDaemonMachine(input: {
       target: runtimeMachines.id,
       set: {
         tokenId: input.tokenId,
+        ...(input.ownerUserId ? { ownerUserId: input.ownerUserId } : {}),
         kind: machineKind,
         name: displayName,
         hostname: input.hostname,
@@ -447,11 +596,22 @@ export async function registerDaemonMachine(input: {
     }
   }
 
+  const [machineMeta] = await db
+    .select({ ownerUserId: runtimeMachines.ownerUserId, visibility: runtimeMachines.visibility })
+    .from(runtimeMachines)
+    .where(eq(runtimeMachines.id, machineId))
+    .limit(1);
+
   await touchMachineHeartbeat(machineId, 0);
   await publishWorkbenchEvent({
     type: "runtimes_changed",
     workspaceId: input.workspaceId,
     machineId,
+    userId:
+      machineKind === "cloud-sandbox" || machineMeta?.visibility !== "shared"
+        ? (machineMeta?.ownerUserId ?? input.ownerUserId)
+        : undefined,
+    isCloudSandbox: machineKind === "cloud-sandbox",
   });
 
   return { machineId, runtimes: registeredRuntimes };
@@ -466,6 +626,9 @@ export async function recordDaemonHeartbeat(
   const [existing] = await db
     .select({
       id: runtimeMachines.id,
+      kind: runtimeMachines.kind,
+      ownerUserId: runtimeMachines.ownerUserId,
+      visibility: runtimeMachines.visibility,
       status: runtimeMachines.status,
       lastSeenAt: runtimeMachines.lastSeenAt,
     })
@@ -495,6 +658,11 @@ export async function recordDaemonHeartbeat(
       type: "runtimes_changed",
       workspaceId,
       machineId,
+      userId:
+        existing.kind === "cloud-sandbox" || existing.visibility !== "shared"
+          ? (existing.ownerUserId ?? undefined)
+          : undefined,
+      isCloudSandbox: existing.kind === "cloud-sandbox",
     });
   }
 
@@ -540,6 +708,8 @@ export async function getAgentRuntimeWithMachine(runtimeId: string): Promise<{
     id: m.id,
     workspaceId: m.workspaceId,
     tokenId: m.tokenId ?? undefined,
+    ownerUserId: m.ownerUserId ?? undefined,
+    visibility: m.visibility === "shared" ? "shared" : "private",
     kind: m.kind as RuntimeMachineKind,
     name: m.name,
     hostname: m.hostname ?? undefined,

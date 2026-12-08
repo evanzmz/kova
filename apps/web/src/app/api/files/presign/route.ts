@@ -1,40 +1,51 @@
 import { NextResponse } from "next/server";
 import {
-  authErrorResponse,
-  requireAuthUser,
-  requireWorkspaceMember,
-} from "@/server/domains/auth/session";
-import { createPresignedWorkspaceUpload, WorkspaceFileError } from "@/server/domains/files/service";
+  assertFileUploadTargetAccessible,
+  requireAuthContext,
+  requireWorkspacePermission,
+} from "@/server/domains/auth/guard";
+import { authErrorResponse } from "@/server/domains/auth/session";
+import { createPresignedWorkspaceUpload } from "@/server/domains/files/service";
 
 export async function POST(request: Request): Promise<NextResponse> {
   try {
-    const user = await requireAuthUser();
+    const ctx = await requireAuthContext(request);
     const body = (await request.json()) as {
       workspaceId?: string;
       filename?: string;
       mimeType?: string;
       size?: number;
+      roomId?: string;
+      taskId?: string;
+      sessionId?: string;
+      visibilityScope?: "workspace" | "personal";
     };
 
     const workspaceId = body.workspaceId?.trim() ?? "";
     if (!workspaceId) {
       return NextResponse.json({ error: "缺少 workspaceId" }, { status: 400 });
     }
-    await requireWorkspaceMember(user.id, workspaceId);
+    requireWorkspacePermission(ctx, workspaceId, "file:upload");
+
+    const roomId = body.roomId?.trim() || undefined;
+    const taskId = body.taskId?.trim() || undefined;
+    const sessionId = body.sessionId?.trim() || undefined;
+    const visibilityScope = body.visibilityScope === "personal" ? "personal" : undefined;
+    await assertFileUploadTargetAccessible(ctx, workspaceId, { roomId, taskId, sessionId });
 
     const plan = await createPresignedWorkspaceUpload({
       workspaceId,
-      userId: user.id,
+      userId: ctx.user.id,
       filename: body.filename ?? "",
       mimeType: body.mimeType,
       size: typeof body.size === "number" ? body.size : undefined,
+      roomId,
+      sessionId,
+      visibilityScope,
     });
 
     return NextResponse.json({ ok: true, plan });
   } catch (error) {
-    if (error instanceof WorkspaceFileError) {
-      return NextResponse.json({ error: error.message }, { status: error.statusCode });
-    }
-    return authErrorResponse(error, "生成预签名上传地址失败");
+    return authErrorResponse(error, "生成预签名上传链接失败");
   }
 }

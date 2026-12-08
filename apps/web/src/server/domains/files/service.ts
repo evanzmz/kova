@@ -1,5 +1,11 @@
 import { randomUUID } from "node:crypto";
 import path from "node:path";
+import { and, eq, inArray } from "drizzle-orm";
+import { db } from "@/db";
+import { rooms, tasks, taskSessions } from "@/db/schema";
+import { isUserRoomMember } from "@/server/domains/auth/session";
+import { getRoomRecord, listUserRoomIds } from "@/server/domains/rooms/repo";
+import { getTaskMeta, getTaskSessionOwnerInfo } from "@/server/domains/tasks/repo";
 import { publishWorkbenchEvent } from "@/server/infra/realtime";
 import type {
   MessageAttachment,
@@ -15,11 +21,19 @@ import {
   getStorage,
   LocalFsStorage,
   normalizeStorageKey,
+  resolvePersonalArtifactKey,
+  resolvePersonalUploadKey,
+  resolveRoomArtifactKey,
+  resolveRoomUploadKey,
   resolveWorkspaceArtifactKey,
   resolveWorkspaceUploadKey,
   type StorageEntryStat,
+  userWorkspaceArtifactsPrefix,
+  userWorkspaceUploadsPrefix,
   workspaceArtifactsPrefix,
   workspaceFilesPrefix,
+  workspaceRoomArtifactsPrefix,
+  workspaceRoomUploadsPrefix,
   workspaceUploadsPrefix,
 } from "@kova/storage";
 import {
@@ -128,12 +142,59 @@ async function mirrorDeleteFromPodmanVolume(storageKey: string): Promise<void> {
   }
 }
 
-function computeSandboxUploadPath(workspaceId: string, storageKey: string): string {
+export type FileUploadVisibilityScope = "workspace" | "personal";
+
+function computeSandboxPath(workspaceId: string, userId: string, storageKey: string): string {
+  const userPrefix = `users/${userId}/`;
+  if (storageKey.startsWith(userPrefix)) {
+    return `/kova/user/${storageKey.slice(userPrefix.length)}`;
+  }
+  const wsPrefix = `workspaces/${workspaceId}/`;
+  if (storageKey.startsWith(wsPrefix)) {
+    return `/kova/workspace/${storageKey.slice(wsPrefix.length)}`;
+  }
   const uploadsPrefix = `${workspaceUploadsPrefix(workspaceId)}/`;
   const relative = storageKey.startsWith(uploadsPrefix)
     ? storageKey.slice(uploadsPrefix.length)
     : storageKey;
   return `/kova/workspace/uploads/${relative}`;
+}
+
+async function resolveUploadStorageKey(params: {
+  workspaceId: string;
+  userId: string;
+  fileId: string;
+  filename: string;
+  roomId?: string;
+  sessionId?: string;
+  visibilityScope?: FileUploadVisibilityScope;
+}): Promise<string> {
+  if (params.visibilityScope === "personal" || Boolean(params.sessionId)) {
+    return resolvePersonalUploadKey({
+      userId: params.userId,
+      workspaceId: params.workspaceId,
+      fileId: params.fileId,
+      filename: params.filename,
+    });
+  }
+
+  if (params.roomId) {
+    const room = await getRoomRecord(params.roomId);
+    if (room && !room.isDefault) {
+      return resolveRoomUploadKey({
+        workspaceId: params.workspaceId,
+        roomId: params.roomId,
+        fileId: params.fileId,
+        filename: params.filename,
+      });
+    }
+  }
+
+  return resolveWorkspaceUploadKey({
+    workspaceId: params.workspaceId,
+    fileId: params.fileId,
+    filename: params.filename,
+  });
 }
 
 /**
@@ -150,6 +211,7 @@ export async function uploadWorkspaceFile(params: {
   roomId?: string;
   taskId?: string;
   sessionId?: string;
+  visibilityScope?: FileUploadVisibilityScope;
 }): Promise<WorkspaceFileItem> {
   const workspaceId = params.workspaceId.trim();
   const userId = params.userId?.trim() || DEFAULT_LOCAL_USER_ID;
@@ -169,10 +231,14 @@ export async function uploadWorkspaceFile(params: {
   await ensureTenantDirectories(storage, { workspaceId, userId });
 
   const id = `file-${randomUUID().slice(0, 10)}`;
-  const storageKey = resolveWorkspaceUploadKey({
+  const storageKey = await resolveUploadStorageKey({
     workspaceId,
+    userId,
     fileId: id,
     filename,
+    roomId: params.roomId,
+    sessionId: params.sessionId,
+    visibilityScope: params.visibilityScope,
   });
 
   await storage.writeFile(storageKey, params.data);
@@ -187,7 +253,7 @@ export async function uploadWorkspaceFile(params: {
     mimeType: inferMimeType(filename, params.mimeType),
     size: params.data.byteLength,
     storageKey,
-    sandboxPath: computeSandboxUploadPath(workspaceId, storageKey),
+    sandboxPath: computeSandboxPath(workspaceId, userId, storageKey),
     driver: storage.driver,
     roomId: params.roomId ?? null,
     taskId: params.taskId ?? null,
@@ -207,6 +273,9 @@ export async function createPresignedWorkspaceUpload(params: {
   filename: string;
   mimeType?: string;
   size?: number;
+  roomId?: string;
+  sessionId?: string;
+  visibilityScope?: FileUploadVisibilityScope;
 }): Promise<PresignedUploadPlan> {
   const workspaceId = params.workspaceId.trim();
   const userId = params.userId?.trim() || DEFAULT_LOCAL_USER_ID;
@@ -223,12 +292,16 @@ export async function createPresignedWorkspaceUpload(params: {
   await ensureTenantDirectories(storage, { workspaceId, userId });
 
   const fileId = `file-${randomUUID().slice(0, 10)}`;
-  const storageKey = resolveWorkspaceUploadKey({
+  const storageKey = await resolveUploadStorageKey({
     workspaceId,
+    userId,
     fileId,
     filename,
+    roomId: params.roomId,
+    sessionId: params.sessionId,
+    visibilityScope: params.visibilityScope,
   });
-  const sandboxPath = computeSandboxUploadPath(workspaceId, storageKey);
+  const sandboxPath = computeSandboxPath(workspaceId, userId, storageKey);
   const expiresInSeconds = 900;
 
   if (storage.getPresignedUploadUrl) {
@@ -286,9 +359,13 @@ export async function completePresignedWorkspaceUpload(params: {
   }
 
   const normalizedKey = normalizeStorageKey(params.storageKey, false);
-  const allowedPrefix = `${workspaceUploadsPrefix(workspaceId)}/`;
-  if (!normalizedKey.startsWith(allowedPrefix)) {
-    throw new WorkspaceFileError("非法存储路径：不属于当前工作区上传目录", 403);
+  const allowedPrefixes = [
+    `${workspaceUploadsPrefix(workspaceId)}/`,
+    `${userWorkspaceUploadsPrefix(userId, workspaceId)}/`,
+    ...(params.roomId ? [`${workspaceRoomUploadsPrefix(workspaceId, params.roomId)}/`] : []),
+  ];
+  if (!allowedPrefixes.some((prefix) => normalizedKey.startsWith(prefix))) {
+    throw new WorkspaceFileError("非法存储路径：不属于当前工作区或个人上传目录", 403);
   }
 
   const storage = getStorage();
@@ -313,7 +390,7 @@ export async function completePresignedWorkspaceUpload(params: {
     mimeType: inferMimeType(filename, params.mimeType),
     size: stat.size,
     storageKey: normalizedKey,
-    sandboxPath: computeSandboxUploadPath(workspaceId, normalizedKey),
+    sandboxPath: computeSandboxPath(workspaceId, userId, normalizedKey),
     driver: storage.driver,
     roomId: params.roomId ?? null,
     taskId: params.taskId ?? null,
@@ -338,16 +415,36 @@ export async function registerWorkspaceArtifact(params: {
   sessionId?: string;
   runId?: string;
   sourceTool?: string;
+  isPersonalScope?: boolean;
 }): Promise<WorkspaceFileItem | null> {
   const workspaceId = params.workspaceId.trim();
   const userId = params.userId?.trim() || DEFAULT_LOCAL_USER_ID;
   const rawPath = params.rawFilePath.trim();
   if (!workspaceId || !rawPath) return null;
 
+  const personal = Boolean(params.isPersonalScope || params.sessionId);
+  const privateRoom =
+    !personal && params.roomId
+      ? await getRoomRecord(params.roomId).then((r) => Boolean(r && !r.isDefault))
+      : false;
+
   let storageKey: string | null = null;
   let sandboxPath: string | null = null;
 
-  if (rawPath.startsWith("/kova/workspace/artifacts/")) {
+  const personalArtifactsSandboxPrefix = `/kova/user/workspaces/${workspaceId}/artifacts/`;
+  const roomArtifactsSandboxPrefix = params.roomId
+    ? `/kova/workspace/rooms/${params.roomId}/artifacts/`
+    : null;
+
+  if (rawPath.startsWith(personalArtifactsSandboxPrefix)) {
+    const rel = normalizeStorageKey(rawPath.slice(personalArtifactsSandboxPrefix.length), false);
+    storageKey = `${userWorkspaceArtifactsPrefix(userId, workspaceId)}/${rel}`;
+    sandboxPath = `${personalArtifactsSandboxPrefix}${rel}`;
+  } else if (roomArtifactsSandboxPrefix && rawPath.startsWith(roomArtifactsSandboxPrefix)) {
+    const rel = normalizeStorageKey(rawPath.slice(roomArtifactsSandboxPrefix.length), false);
+    storageKey = `${workspaceRoomArtifactsPrefix(workspaceId, params.roomId!)}/${rel}`;
+    sandboxPath = `${roomArtifactsSandboxPrefix}${rel}`;
+  } else if (rawPath.startsWith("/kova/workspace/artifacts/")) {
     const rel = normalizeStorageKey(rawPath.slice("/kova/workspace/artifacts/".length), false);
     storageKey = `${workspaceArtifactsPrefix(workspaceId)}/${rel}`;
     sandboxPath = `/kova/workspace/artifacts/${rel}`;
@@ -356,19 +453,41 @@ export async function registerWorkspaceArtifact(params: {
     storageKey = `${workspaceFilesPrefix(workspaceId)}/${rel}`;
     sandboxPath = `/kova/workspace/files/${rel}`;
   } else if (!rawPath.startsWith("/")) {
-    // Relative path (e.g. `reports/summary.md` from `kova_write_volume_file(scope="artifacts")`)
     const rel = normalizeStorageKey(rawPath.replace(/^artifacts\//, ""), false);
-    storageKey = `${workspaceArtifactsPrefix(workspaceId)}/${rel}`;
-    sandboxPath = `/kova/workspace/artifacts/${rel}`;
+    if (personal) {
+      storageKey = `${userWorkspaceArtifactsPrefix(userId, workspaceId)}/${rel}`;
+      sandboxPath = `${personalArtifactsSandboxPrefix}${rel}`;
+    } else if (privateRoom && params.roomId) {
+      storageKey = `${workspaceRoomArtifactsPrefix(workspaceId, params.roomId)}/${rel}`;
+      sandboxPath = `${roomArtifactsSandboxPrefix}${rel}`;
+    } else {
+      storageKey = `${workspaceArtifactsPrefix(workspaceId)}/${rel}`;
+      sandboxPath = `/kova/workspace/artifacts/${rel}`;
+    }
   } else if (params.content !== undefined && params.runId) {
     const filename = path.basename(rawPath) || "artifact.txt";
-    storageKey = resolveWorkspaceArtifactKey({
-      workspaceId,
-      runId: params.runId,
-      filename,
-    });
-    const prefix = `${workspaceArtifactsPrefix(workspaceId)}/`;
-    sandboxPath = `/kova/workspace/artifacts/${storageKey.slice(prefix.length)}`;
+    if (personal) {
+      storageKey = resolvePersonalArtifactKey({
+        userId,
+        workspaceId,
+        runId: params.runId,
+        filename,
+      });
+    } else if (privateRoom && params.roomId) {
+      storageKey = resolveRoomArtifactKey({
+        workspaceId,
+        roomId: params.roomId,
+        runId: params.runId,
+        filename,
+      });
+    } else {
+      storageKey = resolveWorkspaceArtifactKey({
+        workspaceId,
+        runId: params.runId,
+        filename,
+      });
+    }
+    sandboxPath = computeSandboxPath(workspaceId, userId, storageKey);
   } else {
     // Non-volume sandbox path without payload (e.g. `/work/src/foo.ts`): skip `files` table
     return null;
@@ -514,31 +633,205 @@ export async function deleteWorkspaceFile(fileId: string): Promise<WorkspaceFile
   return existing;
 }
 
+function isPrivateConversationMessageId(messageId?: string | null): boolean {
+  return Boolean(
+    messageId &&
+    (messageId.startsWith("sec-") || messageId.startsWith("acm-") || messageId.startsWith("rtm-"))
+  );
+}
+
+/**
+ * Verifies that `file` in the viewer's workspace is readable by `userId`,
+ * enforcing private-room, private-task, private-session, and 1:1 message isolation.
+ */
+export async function assertWorkspaceFileVisible(
+  file: WorkspaceFileItem,
+  userId: string
+): Promise<void> {
+  if (
+    (file.storageKey.startsWith("users/") || isPrivateConversationMessageId(file.messageId)) &&
+    file.userId !== userId
+  ) {
+    throw new WorkspaceFileError("该文件属于他人私有对话附件，无权访问", 403);
+  }
+
+  if (file.sessionId) {
+    const sessionOwner = await getTaskSessionOwnerInfo(file.sessionId);
+    const ownerId = sessionOwner?.createdByUserId ?? file.userId;
+    if (ownerId !== userId) {
+      throw new WorkspaceFileError("该文件属于他人私有任务会话，无权访问", 403);
+    }
+  }
+
+  if (file.roomId) {
+    const room = await getRoomRecord(file.roomId);
+    if (room && !isUserRoomMember(room, userId)) {
+      throw new WorkspaceFileError("该文件属于私密群聊，你无权访问", 403);
+    }
+  }
+
+  if (file.taskId) {
+    const taskMeta = await getTaskMeta(file.taskId);
+    if (taskMeta?.roomId && taskMeta.roomId !== file.roomId) {
+      const taskRoom = await getRoomRecord(taskMeta.roomId);
+      if (taskRoom && !isUserRoomMember(taskRoom, userId)) {
+        throw new WorkspaceFileError("该文件关联任务属于私密群聊，你无权访问", 403);
+      }
+    }
+  }
+}
+
+/**
+ * Filters a list of workspace files down to those visible to `userId`.
+ */
+export async function filterVisibleWorkspaceFilesForUser(
+  workspaceId: string,
+  files: WorkspaceFileItem[],
+  userId: string
+): Promise<WorkspaceFileItem[]> {
+  if (files.length === 0) return [];
+
+  const taskIds = Array.from(new Set(files.map((f) => f.taskId).filter(Boolean) as string[]));
+  const sessionIds = Array.from(new Set(files.map((f) => f.sessionId).filter(Boolean) as string[]));
+
+  const [wsRooms, taskRows, sessionRows] = await Promise.all([
+    db
+      .select({ id: rooms.id, members: rooms.members })
+      .from(rooms)
+      .where(eq(rooms.workspaceId, workspaceId)),
+    taskIds.length > 0
+      ? db
+          .select({ id: tasks.id, roomId: tasks.roomId })
+          .from(tasks)
+          .where(and(eq(tasks.workspaceId, workspaceId), inArray(tasks.id, taskIds)))
+      : Promise.resolve([]),
+    sessionIds.length > 0
+      ? db
+          .select({ id: taskSessions.id, createdByUserId: taskSessions.createdByUserId })
+          .from(taskSessions)
+          .where(
+            and(eq(taskSessions.workspaceId, workspaceId), inArray(taskSessions.id, sessionIds))
+          )
+      : Promise.resolve([]),
+  ]);
+
+  const roomMap = new Map(wsRooms.map((r) => [r.id, r]));
+  const taskRoomMap = new Map(taskRows.map((t) => [t.id, t.roomId]));
+  const sessionOwnerMap = new Map(sessionRows.map((s) => [s.id, s.createdByUserId]));
+  const canSeeRoom = (roomId?: string) => {
+    if (!roomId) return true;
+    const room = roomMap.get(roomId);
+    return !room || isUserRoomMember(room, userId);
+  };
+
+  return files.filter((file) => {
+    if (
+      (file.storageKey.startsWith("users/") || isPrivateConversationMessageId(file.messageId)) &&
+      file.userId !== userId
+    ) {
+      return false;
+    }
+    if (file.sessionId) {
+      const ownerId = sessionOwnerMap.get(file.sessionId) ?? file.userId;
+      if (ownerId !== userId) return false;
+    }
+    if (!canSeeRoom(file.roomId)) return false;
+    if (file.taskId && !canSeeRoom(taskRoomMap.get(file.taskId))) return false;
+    return true;
+  });
+}
+
+/**
+ * Validates that every requested file ID exists in `params.workspaceId`, is readable
+ * by `params.userId`, and is not already bound to a different room/task/session/message.
+ */
+export async function assertAttachableWorkspaceFiles(params: {
+  workspaceId: string;
+  userId?: string;
+  fileIds?: string[];
+  roomId?: string;
+  taskId?: string;
+  sessionId?: string;
+  messageId?: string;
+}): Promise<WorkspaceFileItem[]> {
+  const cleanIds = Array.from(
+    new Set((params.fileIds ?? []).map((id) => id.trim()).filter(Boolean))
+  );
+  if (cleanIds.length === 0) return [];
+
+  const files = await listWorkspaceFilesByIds(params.workspaceId, cleanIds);
+  if (files.length !== cleanIds.length) {
+    throw new WorkspaceFileError("部分附件不存在或不属于当前工作区", 404);
+  }
+
+  let visibleRoomIdSet: Set<string> | null = null;
+  const ensureVisibleRoomSet = async () => {
+    if (visibleRoomIdSet) return visibleRoomIdSet;
+    const ids = params.userId ? await listUserRoomIds(params.userId, [params.workspaceId]) : [];
+    visibleRoomIdSet = new Set(ids);
+    return visibleRoomIdSet;
+  };
+
+  for (const file of files) {
+    if (file.roomId) {
+      if (!params.roomId || file.roomId !== params.roomId) {
+        throw new WorkspaceFileError("不能跨群聊或向私有会话绑定其他群聊的附件", 403);
+      }
+      if (params.userId) {
+        const visibleRooms = await ensureVisibleRoomSet();
+        if (!visibleRooms.has(file.roomId)) {
+          throw new WorkspaceFileError("你不是该群聊的成员，无权引用此附件", 403);
+        }
+      }
+    }
+
+    if (file.sessionId && (!params.sessionId || file.sessionId !== params.sessionId)) {
+      throw new WorkspaceFileError("不能跨任务会话引用附件", 403);
+    }
+
+    if (file.taskId && (!params.taskId || file.taskId !== params.taskId)) {
+      throw new WorkspaceFileError("不能跨任务引用附件", 403);
+    }
+
+    if (file.messageId && file.messageId !== params.messageId) {
+      throw new WorkspaceFileError("该附件已绑定至其他消息，无权重新绑定", 403);
+    }
+
+    if (!file.messageId && params.userId && file.userId !== params.userId) {
+      throw new WorkspaceFileError("仅附件上传者本人可将其附加到消息中", 403);
+    }
+  }
+
+  return files;
+}
+
 /**
  * Resolves uploaded file IDs into `MessageAttachment[]` and links them to the message/room/task context.
  */
 export async function resolveAndBindMessageAttachments(params: {
   workspaceId: string;
+  userId?: string;
   fileIds?: string[];
   roomId?: string;
   taskId?: string;
   sessionId?: string;
   messageId?: string;
 }): Promise<MessageAttachment[]> {
-  if (!params.fileIds || params.fileIds.length === 0) return [];
-  const files = await listWorkspaceFilesByIds(params.workspaceId, params.fileIds);
+  const files = await assertAttachableWorkspaceFiles(params);
   if (files.length === 0) return [];
 
-  await bindFilesToContext(
-    params.workspaceId,
-    files.map((f) => f.id),
-    {
-      roomId: params.roomId,
-      taskId: params.taskId,
-      sessionId: params.sessionId,
-      messageId: params.messageId,
-    }
-  );
+  if (params.roomId || params.taskId || params.sessionId || params.messageId) {
+    await bindFilesToContext(
+      params.workspaceId,
+      files.map((f) => f.id),
+      {
+        roomId: params.roomId,
+        taskId: params.taskId,
+        sessionId: params.sessionId,
+        messageId: params.messageId,
+      }
+    );
+  }
 
   return files.map(toMessageAttachment);
 }

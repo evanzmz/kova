@@ -37,6 +37,7 @@ interface TaskSidecarPanelProps {
   creatingSession?: boolean;
   onOpenAddAsset: () => void;
   onPreviewAsset: (asset: TaskAsset) => void;
+  canDeleteAsset?: (asset: TaskAsset) => boolean;
   onDeleteAsset: (assetId: string) => void;
 }
 
@@ -52,6 +53,7 @@ export function TaskSidecarPanel({
   creatingSession = false,
   onOpenAddAsset,
   onPreviewAsset,
+  canDeleteAsset,
   onDeleteAsset,
 }: TaskSidecarPanelProps): ReactElement {
   const [sidecarFilter, setSidecarFilter] = useState<SidecarFilter>("all");
@@ -123,7 +125,7 @@ export function TaskSidecarPanel({
                   aria-hidden="true"
                   className="size-3.5 shrink-0 text-muted-foreground"
                 />
-                <span>历史会话</span>
+                <span>我的会话</span>
                 <span className="rounded bg-muted px-1.5 py-0.5 text-[10.5px] font-medium text-muted-foreground tabular-nums">
                   {taskSessions.length}
                 </span>
@@ -304,19 +306,21 @@ export function TaskSidecarPanel({
                                 <span className="truncate text-xs font-medium text-foreground">
                                   {asset.title}
                                 </span>
-                                <Button
-                                  type="button"
-                                  variant="ghost"
-                                  size="icon-xs"
-                                  aria-label={`删除资产 ${asset.title}`}
-                                  className="size-5 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 hover:text-destructive"
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    onDeleteAsset(asset.id);
-                                  }}
-                                >
-                                  <Trash2Icon aria-hidden="true" className="size-3" />
-                                </Button>
+                                {(canDeleteAsset ? canDeleteAsset(asset) : true) && (
+                                  <Button
+                                    type="button"
+                                    variant="ghost"
+                                    size="icon-xs"
+                                    aria-label={`删除资产 ${asset.title}`}
+                                    className="size-5 shrink-0 text-muted-foreground opacity-0 transition-opacity group-hover:opacity-100 hover:text-destructive"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onDeleteAsset(asset.id);
+                                    }}
+                                  >
+                                    <Trash2Icon aria-hidden="true" className="size-3" />
+                                  </Button>
+                                )}
                               </div>
 
                               {subtitle && (

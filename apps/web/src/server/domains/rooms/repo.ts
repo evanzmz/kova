@@ -46,6 +46,7 @@ export async function createRoomRecord(input: {
   creatorUser: AuthUser;
   creatorRole?: WorkspaceRole;
   memberUserIds?: string[];
+  isDefault?: boolean;
 }): Promise<Room> {
   const [ws] = await db
     .select({ id: workspaces.id })
@@ -64,10 +65,13 @@ export async function createRoomRecord(input: {
   );
   const invitedMembers = await listWorkspaceHumanRoomMembersByUserIds(ws.id, extraUserIds);
   const members: RoomMember[] = [creatorMember, ...invitedMembers, DEFAULT_PI_AGENT_MEMBER];
+  const isDefault = Boolean(input.isDefault);
 
   await db.insert(rooms).values({
     id,
     workspaceId: ws.id,
+    createdByUserId: input.creatorUser.id,
+    isDefault,
     name: input.name.trim(),
     description: input.description?.trim() || null,
     announcement: null,
@@ -81,6 +85,8 @@ export async function createRoomRecord(input: {
   return {
     id,
     workspaceId: ws.id,
+    createdByUserId: input.creatorUser.id,
+    isDefault,
     name: input.name.trim(),
     description: input.description?.trim() || undefined,
     announcement: undefined,
@@ -99,6 +105,8 @@ export async function getRoomRecord(roomId: string): Promise<Room | null> {
   return {
     id: row.id,
     workspaceId: row.workspaceId,
+    createdByUserId: row.createdByUserId ?? undefined,
+    isDefault: row.isDefault,
     name: row.name,
     description: row.description ?? undefined,
     announcement: row.announcement ?? undefined,
@@ -143,6 +151,8 @@ export async function updateRoomRecord(
   return {
     id: updated.id,
     workspaceId: updated.workspaceId,
+    createdByUserId: updated.createdByUserId ?? undefined,
+    isDefault: updated.isDefault,
     name: updated.name,
     description: updated.description ?? undefined,
     announcement: updated.announcement ?? undefined,

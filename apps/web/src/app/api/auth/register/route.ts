@@ -15,6 +15,7 @@ export async function POST(request: Request): Promise<NextResponse> {
       password: body.password ?? "",
       name: body.name ?? "",
       inviteCode: body.inviteCode,
+      userAgent: request.headers.get("user-agent") ?? undefined,
     });
     return NextResponse.json({ ok: true, ...result }, { status: 201 });
   } catch (error) {

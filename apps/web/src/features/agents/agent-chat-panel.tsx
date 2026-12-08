@@ -7,6 +7,7 @@ import {
   LaptopIcon,
   RotateCcwIcon,
   SettingsIcon,
+  Share2Icon,
   Trash2Icon,
 } from "lucide-react";
 import { Fragment, type ReactElement, useEffect, useState } from "react";
@@ -15,10 +16,12 @@ import { ChatDatePill } from "@/components/chat/chat-date-pill";
 import { ChatMessage } from "@/components/chat/chat-message";
 import { ChatMessageText } from "@/components/chat/chat-message-text";
 import { ChatExecutionTrace } from "@/components/chat/chat-execution-trace";
+import { ChatResponseActions } from "@/components/chat/chat-response-actions";
 import { ChatTypingIndicator } from "@/components/chat/chat-typing-indicator";
 import { useChatScroll } from "@/components/chat/hooks/use-chat-scroll";
-import { getLocalCliBrandHint } from "@kova/protocol";
+import { getLocalCliBrandHint, hasWorkspacePermission, type WorkspaceRole } from "@kova/protocol";
 import { ProductBrandIcon } from "@/components/shared/brand-icons";
+import { MarkdownContent } from "@/components/shared/markdown-content";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -68,6 +71,8 @@ function resolveRuntimeBrandHint(provider: AgentRuntimeItem["provider"]): string
 
 interface AgentChatPanelProps {
   workspace: Workspace;
+  currentUserId?: string;
+  currentRole?: WorkspaceRole;
   targetKey: string;
   targetKind: "custom" | "runtime";
   customAgent?: CustomAgentItem;
@@ -98,11 +103,15 @@ interface AgentChatPanelProps {
   onAbortStreaming: () => void;
   onResetConversation: () => Promise<void>;
   onDeleteCustomAgent?: () => Promise<void>;
+  onRequestAgentShare?: (agentId: string) => Promise<{ ok: boolean; error?: string }>;
+  onUnshareAgent?: (agentId: string) => Promise<{ ok: boolean; error?: string }>;
   onOpenSettingsTab: (section?: SettingsSection) => void;
 }
 
 export function AgentChatPanel({
   workspace,
+  currentUserId,
+  currentRole = "owner",
   targetKey,
   targetKind,
   customAgent,
@@ -126,11 +135,35 @@ export function AgentChatPanel({
   onAbortStreaming,
   onResetConversation,
   onDeleteCustomAgent,
+  onRequestAgentShare,
+  onUnshareAgent,
   onOpenSettingsTab,
 }: AgentChatPanelProps): ReactElement {
   const [resetting, setResetting] = useState(false);
+  const [shareBusy, setShareBusy] = useState(false);
+  const [shareNotice, setShareNotice] = useState<string | null>(null);
 
   const isLocalRuntime = targetKind === "runtime";
+  const isCustomCreator = Boolean(
+    !isLocalRuntime && customAgent && currentUserId && customAgent.createdByUserId === currentUserId
+  );
+  const canManageCustomAgent = Boolean(
+    !isLocalRuntime &&
+    customAgent &&
+    (isCustomCreator || hasWorkspacePermission(currentRole, "agent:manage_any"))
+  );
+  const canRequestShare = Boolean(
+    isCustomCreator &&
+    customAgent &&
+    onRequestAgentShare &&
+    (customAgent.shareStatus === "private" || customAgent.shareStatus === "rejected")
+  );
+  const canUnshare = Boolean(
+    customAgent &&
+    onUnshareAgent &&
+    (isCustomCreator || hasWorkspacePermission(currentRole, "agent:review_share")) &&
+    (customAgent.shareStatus === "approved" || customAgent.shareStatus === "pending")
+  );
   const isLocalOnline = isLocalRuntime
     ? machine?.status === "online" && runtime?.status === "online"
     : true;
@@ -211,21 +244,66 @@ export function AgentChatPanel({
               <span>{machine?.name ?? "本地节点"}</span>
               <span>{isLocalOnline ? "在线" : "离线"}</span>
             </Badge>
-          ) : customAgent?.role ? (
-            <span className="hidden truncate text-xs text-muted-foreground sm:inline">
-              {customAgent.role}
-            </span>
           ) : (
-            <Badge
-              variant="secondary"
-              className="h-5 px-1.5 text-[10.5px] font-normal text-muted-foreground"
-            >
-              自定义智能体
-            </Badge>
+            <div className="flex min-w-0 items-center gap-2">
+              {customAgent?.role && (
+                <span className="hidden truncate text-xs text-muted-foreground sm:inline">
+                  {customAgent.role}
+                </span>
+              )}
+              {customAgent?.shareStatus && (
+                <Badge
+                  variant={
+                    customAgent.shareStatus === "approved"
+                      ? "success"
+                      : customAgent.shareStatus === "pending"
+                        ? "warning"
+                        : customAgent.shareStatus === "rejected"
+                          ? "destructive"
+                          : "outline"
+                  }
+                  className="h-5 px-1.5 text-[10.5px] font-normal"
+                  title={customAgent.shareRejectReason}
+                >
+                  {customAgent.shareStatus === "approved"
+                    ? "已共享"
+                    : customAgent.shareStatus === "pending"
+                      ? "待管理员审批"
+                      : customAgent.shareStatus === "rejected"
+                        ? "分享被拒绝"
+                        : "仅自己可用"}
+                </Badge>
+              )}
+            </div>
           )}
         </div>
 
         <div className="flex shrink-0 items-center gap-1">
+          {shareNotice && (
+            <span className="hidden text-[11px] text-muted-foreground md:inline">
+              {shareNotice}
+            </span>
+          )}
+          {canRequestShare && customAgent && (
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              disabled={shareBusy}
+              onClick={() => {
+                setShareBusy(true);
+                setShareNotice(null);
+                void onRequestAgentShare?.(customAgent.id).then((res) => {
+                  setShareBusy(false);
+                  setShareNotice(res.ok ? "已提交分享申请" : (res.error ?? "申请失败"));
+                });
+              }}
+              className="h-7 gap-1 px-2 text-xs"
+            >
+              <Share2Icon aria-hidden="true" className="size-3" />
+              <span>申请分享</span>
+            </Button>
+          )}
           {messages.length > 0 && (
             <Button
               type="button"
@@ -244,33 +322,53 @@ export function AgentChatPanel({
             </Button>
           )}
 
-          {!isLocalRuntime && onDeleteCustomAgent && (
-            <Menu>
-              <MenuTrigger
-                render={
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="icon-xs"
-                    aria-label="智能体操作"
-                    className="size-7 text-muted-foreground hover:text-foreground"
-                  />
-                }
-              >
-                <EllipsisIcon aria-hidden="true" className="size-3.5" />
-              </MenuTrigger>
-              <MenuPopup align="end" className="w-36">
-                <MenuItem
-                  closeOnClick
-                  variant="destructive"
-                  onClick={() => void onDeleteCustomAgent()}
+          {!isLocalRuntime &&
+            customAgent &&
+            (canUnshare || (canManageCustomAgent && onDeleteCustomAgent)) && (
+              <Menu>
+                <MenuTrigger
+                  render={
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label="智能体操作"
+                      className="size-7 text-muted-foreground hover:text-foreground"
+                    />
+                  }
                 >
-                  <Trash2Icon aria-hidden="true" className="size-3.5" />
-                  删除智能体
-                </MenuItem>
-              </MenuPopup>
-            </Menu>
-          )}
+                  <EllipsisIcon aria-hidden="true" className="size-3.5" />
+                </MenuTrigger>
+                <MenuPopup align="end" className="w-40">
+                  {canUnshare && (
+                    <MenuItem
+                      closeOnClick
+                      disabled={shareBusy}
+                      onClick={() => {
+                        setShareBusy(true);
+                        void onUnshareAgent?.(customAgent.id).then((res) => {
+                          setShareBusy(false);
+                          if (!res.ok) setShareNotice(res.error ?? "操作失败");
+                        });
+                      }}
+                    >
+                      <Share2Icon aria-hidden="true" className="size-3.5" />
+                      {customAgent.shareStatus === "pending" ? "撤回分享申请" : "转为仅自己可用"}
+                    </MenuItem>
+                  )}
+                  {canManageCustomAgent && onDeleteCustomAgent && (
+                    <MenuItem
+                      closeOnClick
+                      variant="destructive"
+                      onClick={() => void onDeleteCustomAgent()}
+                    >
+                      <Trash2Icon aria-hidden="true" className="size-3.5" />
+                      删除智能体
+                    </MenuItem>
+                  )}
+                </MenuPopup>
+              </Menu>
+            )}
         </div>
       </header>
 
@@ -421,7 +519,7 @@ export function AgentChatPanel({
                       ) : undefined
                     }
                   >
-                    <div className="space-y-2">
+                    <div className="min-w-0 space-y-2">
                       {(message.thinking ||
                         (message.toolCalls && message.toolCalls.length > 0)) && (
                         <ChatExecutionTrace
@@ -430,7 +528,15 @@ export function AgentChatPanel({
                           hasAnswer={Boolean(message.content)}
                         />
                       )}
-                      {message.content && <ChatMessageText text={message.content} />}
+                      {message.content &&
+                        (message.senderKind === "agent" ? (
+                          <>
+                            <MarkdownContent content={message.content} />
+                            <ChatResponseActions content={message.content} />
+                          </>
+                        ) : (
+                          <ChatMessageText text={message.content} />
+                        ))}
                       {message.attachments && message.attachments.length > 0 && (
                         <MessageAttachments
                           attachments={message.attachments}
@@ -478,14 +584,16 @@ export function AgentChatPanel({
                     )
                   }
                 >
-                  <div className="space-y-2">
+                  <div className="min-w-0 space-y-2">
                     <ChatExecutionTrace
                       thinking={streaming.thinking}
                       toolCalls={streaming.toolCalls}
                       isStreaming
                       hasAnswer={Boolean(streaming.content)}
                     />
-                    {streaming.content ? <ChatMessageText text={streaming.content} /> : null}
+                    {streaming.content ? (
+                      <MarkdownContent content={streaming.content} isStreaming />
+                    ) : null}
                   </div>
                 </ChatMessage>
               ) : (

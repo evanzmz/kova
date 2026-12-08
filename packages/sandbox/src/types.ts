@@ -4,6 +4,15 @@ export const SANDBOX_WORK_DIR = "/work";
 export const SANDBOX_PI_AGENT_DIR = "/kova/user/.pi-agent";
 export const SANDBOX_PI_SESSION_DIR = "/kova/user/sessions";
 
+/**
+ * Resolves the workspace-scoped Pi config directory inside `/kova/user/.pi-agent/<workspaceId>`
+ * so concurrent Cloud Sandboxes for the same user across multiple workspaces never overwrite each other.
+ */
+export function resolveSandboxPiAgentDir(workspaceId?: string): string {
+  const cleaned = workspaceId?.trim().replace(/[^a-zA-Z0-9._-]+/g, "_") ?? "";
+  return cleaned ? `${SANDBOX_PI_AGENT_DIR}/${cleaned}` : SANDBOX_PI_AGENT_DIR;
+}
+
 export type CloudSandboxDriver = "podman" | "cubesandbox";
 
 export interface CubeSandboxEnvConfig {
@@ -42,6 +51,7 @@ export interface StartOrResumeSandboxInput {
   userVolumeId: string;
   workspaceVolumeId: string;
   workspaceReadOnly?: boolean;
+  piAgentDir?: string;
   runtimeBridge: {
     serverUrl: string;
     rawToken?: string;

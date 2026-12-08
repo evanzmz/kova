@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, or } from "drizzle-orm";
 import { db } from "@/db";
 import { modelProviders } from "@/db/schema";
 import { decryptSecret, encryptSecret, maskApiKey } from "@/server/infra/crypto";
@@ -15,8 +15,10 @@ import {
   type ModelProviderItem,
   type ProviderApiProtocol,
   type ProviderPresetKey,
+  type ProviderScope,
   type ProviderStoredCompatConfig,
   type UpdateModelProviderInput,
+  type WorkspaceRole,
 } from "@kova/protocol";
 
 export interface DecryptedModelProviderRecord {
@@ -127,9 +129,12 @@ function mapRowToItem(row: typeof modelProviders.$inferSelect): ModelProviderIte
   const models = Array.isArray(row.models) ? normalizeModels(row.models) : [];
   const storedCompat = normalizeStoredCompatConfig(row.compatConfig);
   const hasApiKey = Boolean(row.encryptedApiKey);
+  const scope: ProviderScope = row.scope === "user" ? "user" : "workspace";
   return {
     id: row.id,
     workspaceId: row.workspaceId,
+    scope,
+    ownerUserId: row.ownerUserId ?? null,
     providerKey: row.providerKey,
     preset: row.preset as ProviderPresetKey,
     name: row.name,
@@ -156,28 +161,152 @@ function mapRowToItem(row: typeof modelProviders.$inferSelect): ModelProviderIte
   };
 }
 
-export async function listModelProviders(workspaceId?: string): Promise<ModelProviderItem[]> {
+/**
+ * Applies role- & ownership-based visibility and secret redaction for a viewer:
+ * - Personal providers (`scope === "user"`): only visible to `ownerUserId === viewerUserId`.
+ * - Workspace providers (`scope === "workspace"`):
+ *   - `owner` / `admin`: full config (never plaintext key, masked key & baseUrl visible).
+ *   - `member`: only enabled providers with models, with `baseUrl`, `apiKeyMasked`, `headers`,
+ *     `compat`, and `lastTestMessage` redacted.
+ */
+export function sanitizeModelProviderForViewer(
+  item: ModelProviderItem,
+  viewerRole: WorkspaceRole | undefined,
+  viewerUserId: string
+): ModelProviderItem | null {
+  if (!viewerRole) return null;
+
+  if (item.scope === "user") {
+    return item.ownerUserId === viewerUserId ? item : null;
+  }
+
+  if (viewerRole === "owner" || viewerRole === "admin") {
+    return item;
+  }
+
+  if (!item.enabled || item.models.length === 0) {
+    return null;
+  }
+
+  return {
+    id: item.id,
+    workspaceId: item.workspaceId,
+    scope: "workspace",
+    ownerUserId: null,
+    redacted: true,
+    providerKey: item.providerKey,
+    preset: item.preset,
+    name: item.name,
+    api: item.api,
+    baseUrl: "",
+    apiKeyMasked: "团队托管",
+    hasApiKey: item.hasApiKey,
+    models: item.models,
+    defaultModelId: item.defaultModelId,
+    enabled: item.enabled,
+    isDefault: item.isDefault,
+    lastTestStatus: item.lastTestStatus,
+    createdAt: item.createdAt,
+    updatedAt: item.updatedAt,
+  };
+}
+
+export async function listModelProviders(
+  workspaceId?: string,
+  options?: { userId?: string }
+): Promise<ModelProviderItem[]> {
+  const userId = options?.userId?.trim();
+  const scopeFilter = userId
+    ? or(
+        eq(modelProviders.scope, "workspace"),
+        and(eq(modelProviders.scope, "user"), eq(modelProviders.ownerUserId, userId))
+      )
+    : eq(modelProviders.scope, "workspace");
+
   const rows = workspaceId
     ? await db
         .select()
         .from(modelProviders)
-        .where(eq(modelProviders.workspaceId, workspaceId))
-        .orderBy(desc(modelProviders.isDefault), asc(modelProviders.createdAt))
+        .where(and(eq(modelProviders.workspaceId, workspaceId), scopeFilter))
+        .orderBy(
+          desc(modelProviders.scope),
+          desc(modelProviders.isDefault),
+          asc(modelProviders.createdAt)
+        )
     : await db
         .select()
         .from(modelProviders)
-        .orderBy(desc(modelProviders.isDefault), asc(modelProviders.createdAt));
+        .where(scopeFilter)
+        .orderBy(
+          desc(modelProviders.scope),
+          desc(modelProviders.isDefault),
+          asc(modelProviders.createdAt)
+        );
 
   return rows.map(mapRowToItem);
 }
 
-export async function listDecryptedEnabledProviders(
-  workspaceId: string
-): Promise<DecryptedModelProviderRecord[]> {
+export async function listModelProvidersForViewer(params: {
+  workspaceIds: string[];
+  rolesByWorkspace: Record<string, WorkspaceRole>;
+  userId: string;
+}): Promise<ModelProviderItem[]> {
+  if (params.workspaceIds.length === 0) return [];
   const rows = await db
     .select()
     .from(modelProviders)
-    .where(and(eq(modelProviders.workspaceId, workspaceId), eq(modelProviders.enabled, true)))
+    .where(
+      and(
+        inArray(modelProviders.workspaceId, params.workspaceIds),
+        or(
+          eq(modelProviders.scope, "workspace"),
+          and(eq(modelProviders.scope, "user"), eq(modelProviders.ownerUserId, params.userId))
+        )
+      )
+    )
+    .orderBy(
+      desc(modelProviders.scope),
+      desc(modelProviders.isDefault),
+      asc(modelProviders.createdAt)
+    );
+
+  const visible: ModelProviderItem[] = [];
+  for (const row of rows) {
+    const item = mapRowToItem(row);
+    const sanitized = sanitizeModelProviderForViewer(
+      item,
+      params.rolesByWorkspace[item.workspaceId],
+      params.userId
+    );
+    if (sanitized) {
+      visible.push(sanitized);
+    }
+  }
+  return visible;
+}
+
+export async function listDecryptedEnabledProviders(
+  workspaceId: string,
+  userId?: string
+): Promise<DecryptedModelProviderRecord[]> {
+  const cleanUserId = userId?.trim();
+  const scopeFilter = cleanUserId
+    ? or(
+        eq(modelProviders.scope, "workspace"),
+        and(eq(modelProviders.scope, "user"), eq(modelProviders.ownerUserId, cleanUserId))
+      )
+    : eq(modelProviders.scope, "workspace");
+
+  const rows = await db
+    .select()
+    .from(modelProviders)
+    .where(
+      and(
+        eq(modelProviders.workspaceId, workspaceId),
+        eq(modelProviders.enabled, true),
+        scopeFilter
+      )
+    )
     .orderBy(desc(modelProviders.isDefault), asc(modelProviders.createdAt));
 
   const results: DecryptedModelProviderRecord[] = [];
@@ -195,7 +324,44 @@ export async function listDecryptedEnabledProviders(
       console.error(`[providers] Failed to decrypt API key for provider ${row.id}:`, error);
     }
   }
+
+  // Personal providers sort ahead of workspace providers so personal defaults take precedence.
+  results.sort((a, b) => {
+    if (a.item.scope !== b.item.scope) {
+      return a.item.scope === "user" ? -1 : 1;
+    }
+    if (a.item.isDefault !== b.item.isDefault) {
+      return a.item.isDefault ? -1 : 1;
+    }
+    return a.item.createdAt.localeCompare(b.item.createdAt);
+  });
+
   return results;
+}
+
+export async function getProviderMeta(providerId: string): Promise<{
+  id: string;
+  workspaceId: string;
+  scope: ProviderScope;
+  ownerUserId: string | null;
+} | null> {
+  const [row] = await db
+    .select({
+      id: modelProviders.id,
+      workspaceId: modelProviders.workspaceId,
+      scope: modelProviders.scope,
+      ownerUserId: modelProviders.ownerUserId,
+    })
+    .from(modelProviders)
+    .where(eq(modelProviders.id, providerId))
+    .limit(1);
+  if (!row) return null;
+  return {
+    id: row.id,
+    workspaceId: row.workspaceId,
+    scope: row.scope === "user" ? "user" : "workspace",
+    ownerUserId: row.ownerUserId ?? null,
+  };
 }
 
 export async function getProviderWorkspaceId(providerId: string): Promise<string | null> {
@@ -225,7 +391,7 @@ export async function getDecryptedProviderById(
 }
 
 export async function createModelProviderRecord(
-  input: CreateModelProviderInput
+  input: CreateModelProviderInput & { ownerUserId?: string | null }
 ): Promise<ModelProviderItem> {
   const normalizedModels = normalizeModels(input.models);
   if (normalizedModels.length === 0) {
@@ -240,6 +406,10 @@ export async function createModelProviderRecord(
   if (!rawApiKey && !keyless) {
     throw new Error("API Key 不能为空");
   }
+
+  const scope: ProviderScope = input.scope === "user" && input.ownerUserId ? "user" : "workspace";
+  const ownerUserId = scope === "user" ? (input.ownerUserId ?? null) : null;
+  const scopeOwnerKey = scope === "user" && ownerUserId ? ownerUserId : "workspace";
 
   const defaultModelId =
     input.defaultModelId && normalizedModels.some((m) => m.id === input.defaultModelId)
@@ -260,18 +430,32 @@ export async function createModelProviderRecord(
   const id = `mp-${randomUUID().slice(0, 8)}`;
 
   const created = await db.transaction(async (tx) => {
-    const existingRows = await tx
+    const allWsRows = await tx
       .select({
         id: modelProviders.id,
+        scopeOwnerKey: modelProviders.scopeOwnerKey,
         providerKey: modelProviders.providerKey,
         isDefault: modelProviders.isDefault,
         enabled: modelProviders.enabled,
       })
       .from(modelProviders)
-      .where(eq(modelProviders.workspaceId, input.workspaceId));
+      .where(
+        and(
+          eq(modelProviders.workspaceId, input.workspaceId),
+          or(
+            eq(modelProviders.scopeOwnerKey, "workspace"),
+            eq(modelProviders.scopeOwnerKey, scopeOwnerKey)
+          )
+        )
+      );
 
-    const existingKeys = new Set(existingRows.map((r) => r.providerKey));
-    const baseKey = slugifyProviderKey(input.providerKey || input.preset || input.name);
+    // Avoid providerKey collision with both workspace and user entries so `.pi-agent/models.json` stays distinct
+    const existingKeys = new Set(allWsRows.map((r) => r.providerKey));
+    const rawBaseKey = slugifyProviderKey(input.providerKey || input.preset || input.name);
+    const baseKey =
+      scope === "user" && !rawBaseKey.startsWith("my-")
+        ? `my-${rawBaseKey}`.slice(0, 32)
+        : rawBaseKey;
     let providerKey = baseKey;
     let suffix = 2;
     while (existingKeys.has(providerKey)) {
@@ -279,14 +463,20 @@ export async function createModelProviderRecord(
       suffix += 1;
     }
 
-    const hasExistingDefault = existingRows.some((r) => r.isDefault && r.enabled);
+    const sameScopeRows = allWsRows.filter((r) => r.scopeOwnerKey === scopeOwnerKey);
+    const hasExistingDefault = sameScopeRows.some((r) => r.isDefault && r.enabled);
     const shouldBeDefault = enabled && (Boolean(input.isDefault) || !hasExistingDefault);
 
     if (shouldBeDefault) {
       await tx
         .update(modelProviders)
         .set({ isDefault: false, updatedAt: now })
-        .where(eq(modelProviders.workspaceId, input.workspaceId));
+        .where(
+          and(
+            eq(modelProviders.workspaceId, input.workspaceId),
+            eq(modelProviders.scopeOwnerKey, scopeOwnerKey)
+          )
+        );
     }
 
     const [inserted] = await tx
@@ -294,6 +484,9 @@ export async function createModelProviderRecord(
       .values({
         id,
         workspaceId: input.workspaceId,
+        scope,
+        ownerUserId,
+        scopeOwnerKey,
         providerKey,
         preset: input.preset,
         name: input.name.trim(),
@@ -401,7 +594,12 @@ export async function updateModelProviderRecord(
       await tx
         .update(modelProviders)
         .set({ isDefault: false, updatedAt: now })
-        .where(eq(modelProviders.workspaceId, existing.workspaceId));
+        .where(
+          and(
+            eq(modelProviders.workspaceId, existing.workspaceId),
+            eq(modelProviders.scopeOwnerKey, existing.scopeOwnerKey)
+          )
+        );
     }
 
     const [saved] = await tx
@@ -410,7 +608,7 @@ export async function updateModelProviderRecord(
       .where(eq(modelProviders.id, providerId))
       .returning();
 
-    // If this provider used to be default and was disabled/unset, promote another enabled provider.
+    // If this provider used to be default and was disabled/unset, promote another enabled provider in the SAME scope.
     if (existing.isDefault && !nextIsDefault) {
       const [fallback] = await tx
         .select({ id: modelProviders.id })
@@ -418,6 +616,7 @@ export async function updateModelProviderRecord(
         .where(
           and(
             eq(modelProviders.workspaceId, existing.workspaceId),
+            eq(modelProviders.scopeOwnerKey, existing.scopeOwnerKey),
             eq(modelProviders.enabled, true)
           )
         )
@@ -440,7 +639,7 @@ export async function updateModelProviderRecord(
 
 export async function deleteModelProviderRecord(
   providerId: string
-): Promise<{ workspaceId: string }> {
+): Promise<{ workspaceId: string; scope: ProviderScope; ownerUserId: string | null }> {
   const now = new Date();
 
   return db.transaction(async (tx) => {
@@ -463,6 +662,7 @@ export async function deleteModelProviderRecord(
         .where(
           and(
             eq(modelProviders.workspaceId, existing.workspaceId),
+            eq(modelProviders.scopeOwnerKey, existing.scopeOwnerKey),
             eq(modelProviders.enabled, true)
           )
         )
@@ -477,7 +677,11 @@ export async function deleteModelProviderRecord(
       }
     }
 
-    return { workspaceId: existing.workspaceId };
+    return {
+      workspaceId: existing.workspaceId,
+      scope: existing.scope === "user" ? "user" : "workspace",
+      ownerUserId: existing.ownerUserId ?? null,
+    };
   });
 }
 

@@ -1,13 +1,26 @@
 export type WorkspaceRole = "owner" | "admin" | "member";
 
+export type AgentShareStatus = "private" | "pending" | "approved" | "rejected";
+
+export type RuntimeVisibility = "private" | "shared";
+
+export type UserAvatarTone = "neutral" | "blue" | "violet" | "emerald" | "amber";
+
 export interface AuthUser {
   id: string;
   handle: string;
   name: string;
   email: string | null;
   avatarText: string;
-  avatarTone: "neutral" | "blue" | "violet" | "emerald" | "amber";
+  avatarTone: UserAvatarTone;
+  avatar?: string | null;
   createdAt: string;
+}
+
+export interface UpdateUserProfileInput {
+  name?: string;
+  avatar?: string | null;
+  avatarTone?: UserAvatarTone;
 }
 
 export interface WorkspaceMemberItem {
@@ -19,7 +32,8 @@ export interface WorkspaceMemberItem {
   name: string;
   email?: string;
   avatarText: string;
-  avatarTone: "neutral" | "blue" | "violet" | "emerald" | "amber";
+  avatarTone: UserAvatarTone;
+  avatar?: string | null;
   joinedAt: string;
 }
 

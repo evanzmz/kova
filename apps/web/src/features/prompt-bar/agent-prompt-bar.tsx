@@ -51,10 +51,12 @@ export interface AgentPromptBarProps {
   contextUsage?: ContextUsageSnapshot | null;
   /** Optional `@` triggers (e.g. room members in group chats). */
   extraTriggers?: readonly ComposerTrigger[];
+  /** Whether to show the model / thinking selector in the bottom toolbar (defaults to false for group chat `room`). */
+  showModelSelector?: boolean;
   /** Local CLI runtime override indicator for Task Sessions targeting local bridged CLI. */
   localRuntimeLabel?: string | null;
   localRuntimeBrandHint?: string | null;
-  onSelectModelAndThinking: (patch: {
+  onSelectModelAndThinking?: (patch: {
     providerId: string | null;
     modelId: string | null;
     thinkingLevel?: ThinkingLevel;
@@ -84,6 +86,7 @@ export function AgentPromptBar({
   enabledWorkspaceConnectorIds,
   contextUsage,
   extraTriggers,
+  showModelSelector,
   localRuntimeLabel,
   localRuntimeBrandHint,
   onSelectModelAndThinking,
@@ -95,9 +98,10 @@ export function AgentPromptBar({
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const shouldShowModelSelector = showModelSelector ?? surface !== "room";
   const isLocalRuntime = Boolean(localRuntimeLabel);
   const hasEnabledProvider = providers.some((p) => p.enabled && p.models.length > 0);
-  const inputBlocked = !isLocalRuntime && !hasEnabledProvider;
+  const inputBlocked = shouldShowModelSelector && !isLocalRuntime && !hasEnabledProvider;
 
   const {
     canAttach,
@@ -115,7 +119,10 @@ export function AgentPromptBar({
     handleDrop,
   } = usePromptAttachments({
     workspaceId,
-    uploadContext,
+    uploadContext: {
+      ...uploadContext,
+      visibilityScope: surface === "room" ? "workspace" : "personal",
+    },
     disabled: inputBlocked,
     isBusy,
     allowSendWhileBusy,
@@ -248,11 +255,15 @@ export function AgentPromptBar({
             <ComposerList>
               {(item) => (
                 <ComposerItem key={item.id} value={item}>
-                  <Avatar aria-hidden="true" className="size-5">
-                    <AvatarFallback className="bg-muted text-[10px] font-semibold">
-                      {item.kind === "agent" ? "AI" : item.label.slice(0, 1).toUpperCase()}
-                    </AvatarFallback>
-                  </Avatar>
+                  {item.icon ? (
+                    item.icon
+                  ) : (
+                    <Avatar aria-hidden="true" className="size-5">
+                      <AvatarFallback className="bg-muted text-[10px] font-semibold">
+                        {item.kind === "agent" ? "AI" : item.label.slice(0, 1).toUpperCase()}
+                      </AvatarFallback>
+                    </Avatar>
+                  )}
                   <span className="font-medium">@{item.label}</span>
                   {item.description && (
                     <span className="ms-auto truncate text-xs text-muted-foreground">
@@ -280,6 +291,7 @@ export function AgentPromptBar({
           prefs={prefs}
           enabledWorkspaceConnectorIds={enabledWorkspaceConnectorIds}
           contextUsage={contextUsage}
+          showModelSelector={shouldShowModelSelector}
           localRuntimeLabel={localRuntimeLabel}
           localRuntimeBrandHint={localRuntimeBrandHint}
           plusMenuOpen={plusMenuOpen}

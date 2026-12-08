@@ -1,6 +1,11 @@
 "use client";
 
-import { getLocalCliBrandHint } from "@kova/protocol";
+import {
+  canEditTask,
+  getLocalCliBrandHint,
+  hasWorkspacePermission,
+  type WorkspaceRole,
+} from "@kova/protocol";
 
 import {
   ArrowLeftIcon,
@@ -28,6 +33,8 @@ import {
 } from "lucide-react";
 import { type FormEvent, Fragment, type ReactElement, useMemo, useState } from "react";
 import { ProductBrandIcon } from "@/components/shared/brand-icons";
+import { isKovaAgentIdentity, KovaAvatar } from "@/components/shared/kova-mascot";
+import { UserAvatar } from "@/components/shared/user-avatar";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Field, FieldLabel } from "@/components/ui/field";
@@ -53,7 +60,7 @@ import {
   getDayKey,
 } from "@/lib/time-utils";
 import { cn } from "@/lib/utils";
-import type { CreateTaskInput } from "@/stores/workbench/types";
+import type { CreateTaskInput, RoomSidePanelTab } from "@/stores/workbench/types";
 import type { WorkspaceMemberItem } from "@kova/protocol";
 import {
   TASK_COLUMNS,
@@ -70,7 +77,7 @@ import {
   type TaskStatus,
 } from "@/types/workbench";
 
-export type RoomSidePanelTab = "tasks" | "announcement" | "history" | "members" | "settings";
+export type { RoomSidePanelTab };
 
 export type AddRoomMemberInput =
   | { kind: "custom_agent"; agentId: string }
@@ -87,6 +94,7 @@ export interface RoomSidePanelProps {
   sessionCountByTaskId: Record<string, number>;
   defaultAssigneeName: string;
   currentUserId?: string;
+  currentRole?: WorkspaceRole;
   canDeleteRoom: boolean;
   isBusy: boolean;
   workspaceAgents: CustomAgentItem[];
@@ -167,6 +175,7 @@ interface RoomTasksViewProps {
   roomName: string;
   tasks: TaskItem[];
   sessionCountByTaskId: Record<string, number>;
+  canEditTask: (task: TaskItem) => boolean;
   onOpenTask: (task: TaskItem) => void;
   onUpdateTaskStatus: (taskId: string, status: TaskStatus) => Promise<void> | void;
   onRequestCreate: (status?: TaskStatus) => void;
@@ -176,6 +185,7 @@ function RoomTasksView({
   roomName,
   tasks,
   sessionCountByTaskId,
+  canEditTask: canEditTaskItem,
   onOpenTask,
   onUpdateTaskStatus,
   onRequestCreate,
@@ -302,43 +312,52 @@ function RoomTasksView({
                         className="px-1.5 py-2 text-center align-middle"
                         onClick={(event) => event.stopPropagation()}
                       >
-                        <Menu>
-                          <MenuTrigger
-                            render={
-                              <button
-                                type="button"
-                                aria-label={`更改状态（当前：${TASK_STATUS_LABEL[task.status]}）`}
-                                title={`状态：${TASK_STATUS_LABEL[task.status]}（点击切换）`}
-                                onClick={(event) => event.stopPropagation()}
-                                className="inline-flex size-6 items-center justify-center rounded-md transition-colors hover:bg-muted"
-                              />
-                            }
+                        {canEditTaskItem(task) ? (
+                          <Menu>
+                            <MenuTrigger
+                              render={
+                                <button
+                                  type="button"
+                                  aria-label={`更改状态（当前：${TASK_STATUS_LABEL[task.status]}）`}
+                                  title={`状态：${TASK_STATUS_LABEL[task.status]}（点击切换）`}
+                                  onClick={(event) => event.stopPropagation()}
+                                  className="inline-flex size-6 items-center justify-center rounded-md transition-colors hover:bg-muted"
+                                />
+                              }
+                            >
+                              <TaskStatusIcon status={task.status} className="size-3.5" />
+                            </MenuTrigger>
+                            <MenuPopup
+                              align="start"
+                              className="w-36"
+                              onClick={(event) => event.stopPropagation()}
+                            >
+                              {TASK_COLUMNS.map((col) => (
+                                <MenuItem
+                                  key={col.status}
+                                  closeOnClick
+                                  onClick={() => void onUpdateTaskStatus(task.id, col.status)}
+                                >
+                                  <TaskStatusIcon status={col.status} className="size-3.5" />
+                                  <span className="flex-1">{col.label}</span>
+                                  {task.status === col.status && (
+                                    <CheckIcon
+                                      aria-hidden="true"
+                                      className="size-3 text-foreground"
+                                    />
+                                  )}
+                                </MenuItem>
+                              ))}
+                            </MenuPopup>
+                          </Menu>
+                        ) : (
+                          <span
+                            title={`状态：${TASK_STATUS_LABEL[task.status]}（仅创建人、负责人或管理员可修改）`}
+                            className="inline-flex size-6 items-center justify-center rounded-md opacity-80"
                           >
                             <TaskStatusIcon status={task.status} className="size-3.5" />
-                          </MenuTrigger>
-                          <MenuPopup
-                            align="start"
-                            className="w-36"
-                            onClick={(event) => event.stopPropagation()}
-                          >
-                            {TASK_COLUMNS.map((col) => (
-                              <MenuItem
-                                key={col.status}
-                                closeOnClick
-                                onClick={() => void onUpdateTaskStatus(task.id, col.status)}
-                              >
-                                <TaskStatusIcon status={col.status} className="size-3.5" />
-                                <span className="flex-1">{col.label}</span>
-                                {task.status === col.status && (
-                                  <CheckIcon
-                                    aria-hidden="true"
-                                    className="size-3 text-foreground"
-                                  />
-                                )}
-                              </MenuItem>
-                            ))}
-                          </MenuPopup>
-                        </Menu>
+                          </span>
+                        )}
                       </TableCell>
 
                       <TableCell className="min-w-0 px-2 py-2 align-middle">
@@ -408,6 +427,8 @@ function RoomTasksView({
 interface RoomSettingsOverviewSectionProps {
   room: Room;
   currentUserId?: string;
+  canManageRoom: boolean;
+  canManageAnyRoom: boolean;
   workspaceMachines: RuntimeMachineItem[];
   onTabChange: (tab: RoomSidePanelTab) => void;
   onMentionMember: (member: RoomMember) => void;
@@ -417,6 +438,8 @@ interface RoomSettingsOverviewSectionProps {
 function RoomSettingsOverviewSection({
   room,
   currentUserId,
+  canManageRoom,
+  canManageAnyRoom,
   workspaceMachines,
   onTabChange,
   onMentionMember,
@@ -523,6 +546,8 @@ function RoomSettingsOverviewSection({
                     <span className="flex size-7 items-center justify-center rounded-lg border bg-background">
                       <ProductBrandIcon hint={agent.brandHint} className="size-4" />
                     </span>
+                  ) : isKovaAgentIdentity(agent) ? (
+                    <KovaAvatar className="size-7 rounded-lg" />
                   ) : (
                     <span
                       className={cn(
@@ -578,7 +603,7 @@ function RoomSettingsOverviewSection({
                   >
                     <AtSignIcon aria-hidden="true" className="size-3.5" />
                   </button>
-                  {agentMembers.length > 1 && (
+                  {canManageRoom && agentMembers.length > 1 && (
                     <button
                       type="button"
                       aria-label={`移出 ${agent.name}`}
@@ -606,16 +631,18 @@ function RoomSettingsOverviewSection({
             </div>
             <p className="mt-0.5 text-[10.5px] text-muted-foreground">仅受邀成员可见此群聊</p>
           </div>
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            onClick={() => onTabChange("members")}
-            className="h-6 gap-1 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
-          >
-            <PlusIcon aria-hidden="true" className="size-3" />
-            邀请
-          </Button>
+          {canManageRoom && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              onClick={() => onTabChange("members")}
+              className="h-6 gap-1 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+            >
+              <PlusIcon aria-hidden="true" className="size-3" />
+              邀请
+            </Button>
+          )}
         </div>
 
         <div className="space-y-1.5">
@@ -626,9 +653,15 @@ function RoomSettingsOverviewSection({
                 key={member.id}
                 className="group flex items-center gap-2.5 rounded-xl border border-border/75 bg-background/85 px-2.5 py-2 text-xs transition-colors hover:border-border"
               >
-                <span className="flex size-6.5 shrink-0 items-center justify-center rounded-full bg-muted text-[10px] font-semibold text-foreground">
-                  {member.avatarText}
-                </span>
+                <UserAvatar
+                  name={member.name}
+                  avatar={member.avatar}
+                  avatarText={member.avatarText}
+                  avatarTone={member.avatarTone}
+                  decorative
+                  className="size-6.5 shrink-0"
+                  fallbackClassName="text-[10px]"
+                />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5">
                     <span className="truncate font-medium text-foreground">{member.name}</span>
@@ -653,17 +686,18 @@ function RoomSettingsOverviewSection({
                   >
                     <AtSignIcon aria-hidden="true" className="size-3.5" />
                   </button>
-                  {humanMembers.length > 1 && (
-                    <button
-                      type="button"
-                      aria-label={isMe ? "退出群聊" : `移出 ${member.name}`}
-                      title={isMe ? "退出群聊" : "移出群聊"}
-                      onClick={() => void onRemoveMember(member.id)}
-                      className="flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-                    >
-                      <XIcon aria-hidden="true" className="size-3.5" />
-                    </button>
-                  )}
+                  {humanMembers.length > 1 &&
+                    (room.isDefault ? canManageAnyRoom : isMe || canManageRoom) && (
+                      <button
+                        type="button"
+                        aria-label={isMe ? "退出群聊" : `移出 ${member.name}`}
+                        title={isMe ? "退出群聊" : "移出群聊"}
+                        onClick={() => void onRemoveMember(member.id)}
+                        className="flex size-6 items-center justify-center rounded-md text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                      >
+                        <XIcon aria-hidden="true" className="size-3.5" />
+                      </button>
+                    )}
                 </div>
               </div>
             );
@@ -676,10 +710,15 @@ function RoomSettingsOverviewSection({
 
 interface RoomAnnouncementViewProps {
   room: Room;
+  canManageRoom: boolean;
   onUpdateRoom: RoomSidePanelProps["onUpdateRoom"];
 }
 
-function RoomAnnouncementView({ room, onUpdateRoom }: RoomAnnouncementViewProps): ReactElement {
+function RoomAnnouncementView({
+  room,
+  canManageRoom,
+  onUpdateRoom,
+}: RoomAnnouncementViewProps): ReactElement {
   const [draft, setDraft] = useState(room.announcement ?? "");
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState<{ tone: "info" | "error"; text: string } | null>(null);
@@ -739,6 +778,7 @@ function RoomAnnouncementView({ room, onUpdateRoom }: RoomAnnouncementViewProps)
           <FieldLabel>置顶公告内容</FieldLabel>
           <Textarea
             value={draft}
+            disabled={!canManageRoom}
             onChange={(e) => setDraft(e.target.value)}
             placeholder="输入团队约定、当前版本分支或协作规范…"
             rows={7}
@@ -749,25 +789,27 @@ function RoomAnnouncementView({ room, onUpdateRoom }: RoomAnnouncementViewProps)
           群公告不仅向所有成员置顶展示，还会自动注入群内 AI 智能体的系统上下文。
         </div>
 
-        <div className="flex items-center justify-between gap-2 pt-1">
-          {room.announcement ? (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              disabled={saving}
-              onClick={() => void handleClear()}
-              className="text-muted-foreground hover:text-destructive"
-            >
-              清空公告
+        {canManageRoom && (
+          <div className="flex items-center justify-between gap-2 pt-1">
+            {room.announcement ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={saving}
+                onClick={() => void handleClear()}
+                className="text-muted-foreground hover:text-destructive"
+              >
+                清空公告
+              </Button>
+            ) : (
+              <span />
+            )}
+            <Button type="submit" size="sm" disabled={saving}>
+              {saving ? "保存中..." : "保存公告"}
             </Button>
-          ) : (
-            <span />
-          )}
-          <Button type="submit" size="sm" disabled={saving}>
-            {saving ? "保存中..." : "保存公告"}
-          </Button>
-        </div>
+          </div>
+        )}
       </Form>
 
       <div className="border-t pt-3 text-[11px] text-muted-foreground">
@@ -1028,6 +1070,7 @@ function RoomMembersView({
   const customAgentItems = useMemo(
     () =>
       workspaceAgents
+        .filter((a) => !a.createdByUserId || a.shareStatus === "approved")
         .filter((a) => !q || `${a.name} ${a.handle} ${a.role}`.toLowerCase().includes(q))
         .map((a) => ({
           agent: a,
@@ -1264,9 +1307,15 @@ function RoomMembersView({
                   key={member.userId}
                   className="flex items-center gap-2.5 rounded-xl border bg-background/85 px-2.5 py-2 text-xs"
                 >
-                  <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-muted text-[10px] font-semibold">
-                    {member.avatarText}
-                  </span>
+                  <UserAvatar
+                    name={member.name}
+                    avatar={member.avatar}
+                    avatarText={member.avatarText}
+                    avatarTone={member.avatarTone}
+                    decorative
+                    className="size-7 shrink-0"
+                    fallbackClassName="text-[10px]"
+                  />
                   <div className="min-w-0 flex-1">
                     <div className="truncate font-medium text-foreground">{member.name}</div>
                     <div className="truncate font-mono text-[10.5px] text-muted-foreground">
@@ -1318,6 +1367,8 @@ function RoomMembersView({
 interface RoomSettingsViewProps {
   room: Room;
   currentUserId?: string;
+  canManageRoom: boolean;
+  canManageAnyRoom: boolean;
   canDeleteRoom: boolean;
   isBusy: boolean;
   workspaceMachines: RuntimeMachineItem[];
@@ -1333,6 +1384,8 @@ interface RoomSettingsViewProps {
 function RoomSettingsView({
   room,
   currentUserId,
+  canManageRoom,
+  canManageAnyRoom,
   canDeleteRoom,
   isBusy,
   workspaceMachines,
@@ -1422,10 +1475,18 @@ function RoomSettingsView({
 
       {/* 群名称与简介 */}
       <Form className="space-y-3" onSubmit={handleSaveBasic}>
+        {!canManageRoom && (
+          <div className="rounded-lg border border-dashed bg-muted/20 px-3 py-2 text-[11px] text-muted-foreground">
+            {room.isDefault
+              ? "工作区默认群仅工作区管理员或所有者可编辑设置与管理成员。"
+              : "仅群创建人或工作区管理员可修改群设置与清空上下文。"}
+          </div>
+        )}
         <Field>
           <FieldLabel>群聊名称</FieldLabel>
           <Input
             value={name}
+            disabled={!canManageRoom}
             onChange={(e) => setName(e.target.value)}
             placeholder="输入群聊名称"
             required
@@ -1435,15 +1496,18 @@ function RoomSettingsView({
           <FieldLabel>群简介</FieldLabel>
           <Input
             value={description}
+            disabled={!canManageRoom}
             onChange={(e) => setDescription(e.target.value)}
             placeholder="简要说明该群聊的协作主题"
           />
         </Field>
-        <div className="flex justify-end">
-          <Button type="submit" size="sm" disabled={!name.trim() || saving}>
-            {saving ? "保存中..." : "保存基本信息"}
-          </Button>
-        </div>
+        {canManageRoom && (
+          <div className="flex justify-end">
+            <Button type="submit" size="sm" disabled={!name.trim() || saving}>
+              {saving ? "保存中..." : "保存基本信息"}
+            </Button>
+          </div>
+        )}
       </Form>
 
       {/* AI 回复策略 */}
@@ -1452,6 +1516,7 @@ function RoomSettingsView({
         <div className="grid grid-cols-2 gap-2">
           <button
             type="button"
+            disabled={!canManageRoom}
             onClick={() => void onUpdateRoom({ aiReplyMode: "mention" })}
             className={cn(
               "flex flex-col items-start gap-1 rounded-xl border p-2.5 text-left transition-colors",
@@ -1473,6 +1538,7 @@ function RoomSettingsView({
 
           <button
             type="button"
+            disabled={!canManageRoom}
             onClick={() => void onUpdateRoom({ aiReplyMode: "auto" })}
             className={cn(
               "flex flex-col items-start gap-1 rounded-xl border p-2.5 text-left transition-colors",
@@ -1499,6 +1565,8 @@ function RoomSettingsView({
       <RoomSettingsOverviewSection
         room={room}
         currentUserId={currentUserId}
+        canManageRoom={canManageRoom}
+        canManageAnyRoom={canManageAnyRoom}
         workspaceMachines={workspaceMachines}
         onTabChange={onTabChange}
         onMentionMember={onMentionMember}
@@ -1506,53 +1574,57 @@ function RoomSettingsView({
       />
 
       {/* 会话维护 */}
-      <div className="space-y-2 border-t pt-4">
-        <div className="text-xs font-medium text-foreground">会话维护</div>
-        {confirmReset ? (
-          <div className="space-y-2 rounded-xl border border-amber-500/35 bg-amber-500/[0.07] p-3 text-xs">
-            <p className="font-medium text-foreground">确定要清空全部消息与上下文吗？</p>
-            <p className="text-[11px] text-muted-foreground">
-              会保留群成员与设置，仅清空当前群聊历史记录与 AI 会话状态。
-            </p>
-            <div className="flex items-center justify-end gap-2 pt-1">
-              <Button
-                type="button"
-                variant="ghost"
-                size="xs"
-                disabled={resetting}
-                onClick={() => setConfirmReset(false)}
-              >
-                取消
-              </Button>
-              <Button
-                type="button"
-                variant="destructive"
-                size="xs"
-                disabled={resetting || isBusy}
-                onClick={() => void handleResetConfirm()}
-              >
-                {resetting ? "清空中..." : "确认清空"}
-              </Button>
+      {canManageRoom && (
+        <div className="space-y-2 border-t pt-4">
+          <div className="text-xs font-medium text-foreground">会话维护</div>
+          {confirmReset ? (
+            <div className="space-y-2 rounded-xl border border-amber-500/35 bg-amber-500/[0.07] p-3 text-xs">
+              <p className="font-medium text-foreground">确定要清空全部消息与上下文吗？</p>
+              <p className="text-[11px] text-muted-foreground">
+                会保留群成员与设置，仅清空当前群聊历史记录与 AI 会话状态。
+              </p>
+              <div className="flex items-center justify-end gap-2 pt-1">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  disabled={resetting}
+                  onClick={() => setConfirmReset(false)}
+                >
+                  取消
+                </Button>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="xs"
+                  disabled={resetting || isBusy}
+                  onClick={() => void handleResetConfirm()}
+                >
+                  {resetting ? "清空中..." : "确认清空"}
+                </Button>
+              </div>
             </div>
-          </div>
-        ) : (
-          <button
-            type="button"
-            disabled={isBusy || resetting}
-            onClick={() => setConfirmReset(true)}
-            className="flex w-full items-center gap-2.5 rounded-xl border border-border/80 bg-background/85 px-3 py-2.5 text-left transition-colors hover:border-foreground/25 hover:bg-accent/40 disabled:opacity-50"
-          >
-            <RotateCcwIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-            <div className="min-w-0 flex-1">
-              <div className="text-xs font-medium text-foreground">清空当前群聊上下文</div>
-              <div className="text-[11px] text-muted-foreground">保留成员与配置，重新开始对话</div>
-            </div>
-          </button>
-        )}
-      </div>
+          ) : (
+            <button
+              type="button"
+              disabled={isBusy || resetting}
+              onClick={() => setConfirmReset(true)}
+              className="flex w-full items-center gap-2.5 rounded-xl border border-border/80 bg-background/85 px-3 py-2.5 text-left transition-colors hover:border-foreground/25 hover:bg-accent/40 disabled:opacity-50"
+            >
+              <RotateCcwIcon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-medium text-foreground">清空当前群聊上下文</div>
+                <div className="text-[11px] text-muted-foreground">
+                  保留成员与配置，重新开始对话
+                </div>
+              </div>
+            </button>
+          )}
+        </div>
+      )}
 
       {/* 危险操作 */}
-      {canDeleteRoom && (
+      {!room.isDefault && canDeleteRoom && (
         <div className="space-y-2 border-t pt-4">
           <div className="text-xs font-medium text-destructive">危险操作</div>
           {confirmDelete ? (
@@ -1608,6 +1680,7 @@ export function RoomSidePanel({
   sessionCountByTaskId,
   defaultAssigneeName,
   currentUserId,
+  currentRole = "owner",
   canDeleteRoom,
   isBusy,
   workspaceAgents,
@@ -1627,6 +1700,20 @@ export function RoomSidePanel({
 }: RoomSidePanelProps): ReactElement {
   const [createOpen, setCreateOpen] = useState(false);
   const [createStatus, setCreateStatus] = useState<TaskStatus>("todo");
+
+  const canManageAnyRoom = hasWorkspacePermission(currentRole, "room:manage_any");
+  const canManageRoom = room.isDefault
+    ? canManageAnyRoom
+    : canManageAnyRoom || Boolean(currentUserId && room.createdByUserId === currentUserId);
+  const currentWorkspaceMember = workspaceMembers.find((m) => m.userId === currentUserId);
+  const taskActor = currentUserId
+    ? {
+        id: currentUserId,
+        name: currentWorkspaceMember?.name,
+        handle: currentWorkspaceMember?.handle,
+      }
+    : null;
+  const canEditRoomTask = (task: TaskItem): boolean => canEditTask(currentRole, task, taskActor);
 
   const openCreateDialog = (status: TaskStatus = "todo"): void => {
     setCreateStatus(status);
@@ -1688,6 +1775,7 @@ export function RoomSidePanel({
             roomName={room.name}
             tasks={tasks}
             sessionCountByTaskId={sessionCountByTaskId}
+            canEditTask={canEditRoomTask}
             onOpenTask={onOpenTask}
             onUpdateTaskStatus={onUpdateTaskStatus}
             onRequestCreate={openCreateDialog}
@@ -1697,29 +1785,39 @@ export function RoomSidePanel({
           <RoomAnnouncementView
             key={`ann:${room.updatedAt}:${room.announcement ?? ""}`}
             room={room}
+            canManageRoom={canManageRoom}
             onUpdateRoom={onUpdateRoom}
           />
         )}
         {tab === "history" && (
           <RoomHistoryView messages={messages} onJumpToMessage={onJumpToMessage} />
         )}
-        {tab === "members" && (
-          <RoomMembersView
-            room={room}
-            workspaceAgents={workspaceAgents}
-            workspaceMachines={workspaceMachines}
-            workspaceMembers={workspaceMembers}
-            onAddMember={onAddMember}
-            onOpenSettingsTab={onOpenSettingsTab}
-            onTabChange={onTabChange}
-          />
-        )}
+        {tab === "members" &&
+          (canManageRoom ? (
+            <RoomMembersView
+              room={room}
+              workspaceAgents={workspaceAgents}
+              workspaceMachines={workspaceMachines}
+              workspaceMembers={workspaceMembers}
+              onAddMember={onAddMember}
+              onOpenSettingsTab={onOpenSettingsTab}
+              onTabChange={onTabChange}
+            />
+          ) : (
+            <div className="p-4 text-xs text-muted-foreground">
+              {room.isDefault
+                ? "工作区默认群聊仅管理员或所有者可添加群成员或智能体。"
+                : "仅群创建人或工作区管理员可向本群添加新成员或智能体。"}
+            </div>
+          ))}
         {tab === "settings" && (
           <RoomSettingsView
             key={`set:${room.id}:${room.updatedAt}`}
             room={room}
             currentUserId={currentUserId}
-            canDeleteRoom={canDeleteRoom}
+            canManageRoom={canManageRoom}
+            canManageAnyRoom={canManageAnyRoom}
+            canDeleteRoom={!room.isDefault && canDeleteRoom && canManageRoom}
             isBusy={isBusy}
             workspaceMachines={workspaceMachines}
             onTabChange={onTabChange}

@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { type FormEvent, type ReactElement, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { MarkdownContent } from "@/components/shared/markdown-content";
 import {
   Dialog,
   DialogClose,
@@ -291,9 +292,15 @@ export function TaskAssetPreviewDialog({
               )}
 
               {asset.content ? (
-                <div className="max-h-[380px] overflow-y-auto rounded-lg border bg-muted/25 p-3.5 text-xs leading-relaxed whitespace-pre-wrap text-foreground">
-                  {asset.content}
-                </div>
+                asset.kind === "file" && !/\.(md|markdown|mdx)$/i.test(asset.pathOrUrl ?? "") ? (
+                  <pre className="max-h-[380px] overflow-y-auto rounded-lg border bg-muted/25 p-3.5 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap text-foreground">
+                    {asset.content}
+                  </pre>
+                ) : (
+                  <div className="max-h-[380px] overflow-y-auto rounded-lg border bg-muted/25 p-3.5 text-foreground">
+                    <MarkdownContent content={asset.content} variant="compact" />
+                  </div>
+                )
               ) : (
                 !asset.pathOrUrl && (
                   <p className="text-xs text-muted-foreground">该资产暂无更多详细内容。</p>

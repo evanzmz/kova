@@ -1,9 +1,5 @@
-import { getTaskSessionWorkspaceId } from "@/server/domains/tasks/repo";
-import {
-  authErrorResponse,
-  requireAuthUser,
-  requireWorkspaceMember,
-} from "@/server/domains/auth/session";
+import { requireAuthContext, requireTaskSessionAccess } from "@/server/domains/auth/guard";
+import { authErrorResponse } from "@/server/domains/auth/session";
 import { createTaskSessionMessageStreamResponse } from "@/server/domains/tasks/session-service";
 import type { ThinkingLevel } from "@kova/protocol";
 
@@ -20,25 +16,15 @@ export async function POST(
   context: { params: Promise<{ sessionId: string }> }
 ): Promise<Response> {
   try {
-    const user = await requireAuthUser();
+    const ctx = await requireAuthContext(request);
     const { sessionId } = await context.params;
-    const workspaceId = await getTaskSessionWorkspaceId(sessionId);
-    if (!workspaceId) {
-      return Response.json({ error: "任务会话不存在" }, { status: 404 });
-    }
-    await requireWorkspaceMember(user.id, workspaceId);
+    await requireTaskSessionAccess(ctx, sessionId);
 
-    let body: SendTaskSessionMessageBody;
-    try {
-      body = (await request.json()) as SendTaskSessionMessageBody;
-    } catch {
-      return Response.json({ error: "请求体格式无效" }, { status: 400 });
-    }
-
-    return createTaskSessionMessageStreamResponse({
+    const body = (await request.json()) as SendTaskSessionMessageBody;
+    return await createTaskSessionMessageStreamResponse({
       sessionId,
-      user,
-      userId: user.id,
+      user: ctx.user,
+      userId: ctx.user.id,
       content: body.content ?? "",
       attachmentFileIds: body.attachmentFileIds,
       modelOverride: body.modelOverride ?? null,

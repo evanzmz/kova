@@ -11,6 +11,7 @@ import { SettingsTab } from "@/features/settings/settings-tab";
 import {
   type ExecutionSurface,
   getDefaultWorkspaceConnectorIds,
+  hasWorkspacePermission,
   type ThinkingLevel,
 } from "@kova/protocol";
 import { useWorkbenchStore } from "@/stores/workbench-store";
@@ -26,6 +27,7 @@ import type {
 } from "@/types/workbench";
 import { BrowserTabBar } from "./browser-tab-bar";
 import { GroupChatPanel } from "@/features/chat/group-chat-panel";
+import { RoomThreadTab } from "@/features/chat/room-thread-tab";
 import { LeftNavSidebar } from "./left-nav-sidebar";
 import { TaskBoardPanel } from "@/features/tasks/task-board-panel";
 import { TaskDetailTab } from "@/features/tasks/task-detail-tab";
@@ -57,6 +59,8 @@ export function KovaWorkbench(): ReactElement {
   const historyIndex = useWorkbenchStore((s) => s.historyIndex);
   const sidebarOpen = useWorkbenchStore((s) => s.sidebarOpen);
   const settingsSection = useWorkbenchStore((s) => s.settingsSection);
+  const roomRightPanelByRoom = useWorkbenchStore((s) => s.roomRightPanelByRoom);
+  const highlightedRoomMessageByRoom = useWorkbenchStore((s) => s.highlightedRoomMessageByRoom);
 
   const executionPrefsByScope = useWorkbenchStore((s) => s.executionPrefsByScope);
   const enabledConnectorsByWorkspace = useWorkbenchStore((s) => s.enabledConnectorsByWorkspace);
@@ -67,6 +71,7 @@ export function KovaWorkbench(): ReactElement {
   const errorByRoom = useWorkbenchStore((s) => s.errorByRoom);
   const draftsByRoomThread = useWorkbenchStore((s) => s.draftsByRoomThread);
   const streamingByRoomThread = useWorkbenchStore((s) => s.streamingByRoomThread);
+  const loadingByRoomThread = useWorkbenchStore((s) => s.loadingByRoomThread);
   const errorByRoomThread = useWorkbenchStore((s) => s.errorByRoomThread);
   const streamingByRoomTeamTask = useWorkbenchStore((s) => s.streamingByRoomTeamTask);
   const errorByRoomTeamTask = useWorkbenchStore((s) => s.errorByRoomTeamTask);
@@ -81,6 +86,7 @@ export function KovaWorkbench(): ReactElement {
   const errorByAgentChat = useWorkbenchStore((s) => s.errorByAgentChat);
 
   const fetchState = useWorkbenchStore((s) => s.fetchState);
+  const updateProfile = useWorkbenchStore((s) => s.updateProfile);
   const logout = useWorkbenchStore((s) => s.logout);
   const connectRealtime = useWorkbenchStore((s) => s.connectRealtime);
   const selectWorkspace = useWorkbenchStore((s) => s.selectWorkspace);
@@ -95,6 +101,9 @@ export function KovaWorkbench(): ReactElement {
   const openSettingsTab = useWorkbenchStore((s) => s.openSettingsTab);
   const setSettingsSection = useWorkbenchStore((s) => s.setSettingsSection);
   const openRoomTab = useWorkbenchStore((s) => s.openRoomTab);
+  const setRoomRightPanel = useWorkbenchStore((s) => s.setRoomRightPanel);
+  const openRoomThreadTab = useWorkbenchStore((s) => s.openRoomThreadTab);
+  const jumpToRoomMessage = useWorkbenchStore((s) => s.jumpToRoomMessage);
   const openAgentTab = useWorkbenchStore((s) => s.openAgentTab);
   const openBoardTab = useWorkbenchStore((s) => s.openBoardTab);
   const openFilesTab = useWorkbenchStore((s) => s.openFilesTab);
@@ -133,6 +142,13 @@ export function KovaWorkbench(): ReactElement {
   const setSecretaryDraft = useWorkbenchStore((s) => s.setSecretaryDraft);
   const createCustomAgent = useWorkbenchStore((s) => s.createCustomAgent);
   const deleteCustomAgent = useWorkbenchStore((s) => s.deleteCustomAgent);
+  const requestAgentShare = useWorkbenchStore((s) => s.requestAgentShare);
+  const reviewAgentShare = useWorkbenchStore((s) => s.reviewAgentShare);
+  const unshareAgent = useWorkbenchStore((s) => s.unshareAgent);
+  const updateWorkspace = useWorkbenchStore((s) => s.updateWorkspace);
+  const deleteWorkspace = useWorkbenchStore((s) => s.deleteWorkspace);
+  const transferWorkspaceOwnership = useWorkbenchStore((s) => s.transferWorkspaceOwnership);
+  const removeWorkspaceMember = useWorkbenchStore((s) => s.removeWorkspaceMember);
   const sendAgentChatMessage = useWorkbenchStore((s) => s.sendAgentChatMessage);
   const abortAgentChatStreaming = useWorkbenchStore((s) => s.abortAgentChatStreaming);
   const resetAgentChat = useWorkbenchStore((s) => s.resetAgentChat);
@@ -343,6 +359,35 @@ export function KovaWorkbench(): ReactElement {
 
   const streamingRoomIds = useMemo(() => new Set(Object.keys(streamingByRoom)), [streamingByRoom]);
 
+  const streamingRoomThreadIds = useMemo(() => {
+    const ids = new Set<string>(Object.keys(streamingByRoomThread));
+    if (store?.threadsByRoom) {
+      for (const room of workspaceRooms) {
+        const threads = store.threadsByRoom[room.id] ?? [];
+        for (const thread of threads) {
+          if (thread.status === "running") {
+            ids.add(thread.id);
+            continue;
+          }
+          if (thread.kind === "team") {
+            const teamTasks = store.teamTasksByThread?.[thread.id] ?? [];
+            if (
+              teamTasks.some(
+                (t) =>
+                  t.status === "running" ||
+                  t.status === "queued" ||
+                  Boolean(streamingByRoomTeamTask[t.id])
+              )
+            ) {
+              ids.add(thread.id);
+            }
+          }
+        }
+      }
+    }
+    return ids;
+  }, [store, workspaceRooms, streamingByRoomThread, streamingByRoomTeamTask]);
+
   const streamingTaskSessionIds = useMemo(
     () => new Set(Object.keys(streamingByTaskSession)),
     [streamingByTaskSession]
@@ -415,6 +460,9 @@ export function KovaWorkbench(): ReactElement {
   }
 
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0];
+  const activeRoomPanel =
+    activeTab?.kind === "room" ? roomRightPanelByRoom[activeTab.roomId] : undefined;
+  const activeRoomThreadId = activeRoomPanel?.kind === "thread" ? activeRoomPanel.threadId : null;
   const activeChatRoom =
     activeTab?.kind === "room" ? (roomsById[activeTab.roomId] ?? fallbackRoom) : fallbackRoom;
   const activeTask = activeTab?.kind === "task" ? tasksById[activeTab.taskId] : undefined;
@@ -422,6 +470,25 @@ export function KovaWorkbench(): ReactElement {
     activeTab?.kind === "task-session" ? taskSessionsById[activeTab.sessionId] : undefined;
   const activeSessionTask =
     activeTab?.kind === "task-session" ? tasksById[activeTab.taskId] : undefined;
+  const activeRoomThreadRoom =
+    activeTab?.kind === "room-thread" ? roomsById[activeTab.roomId] : undefined;
+  const activeRoomThread =
+    activeTab?.kind === "room-thread"
+      ? (store.threadsByRoom?.[activeTab.roomId] ?? []).find((t) => t.id === activeTab.threadId)
+      : undefined;
+  const activeRoomThreadTriggerMsg =
+    activeRoomThreadRoom && activeRoomThread
+      ? (store.messagesByRoom[activeRoomThreadRoom.id] ?? []).find(
+          (m) => m.id === activeRoomThread.triggerMessageId
+        )
+      : undefined;
+  const activeRoomThreadContextMsgs = (() => {
+    if (!activeRoomThreadRoom || !activeRoomThread) return undefined;
+    const roomMsgs = store.messagesByRoom[activeRoomThreadRoom.id] ?? [];
+    const idx = roomMsgs.findIndex((m) => m.id === activeRoomThread.triggerMessageId);
+    if (idx === -1) return undefined;
+    return roomMsgs.slice(Math.max(0, idx - 3), idx + 1);
+  })();
   const defaultHumanName =
     currentUser?.name ?? fallbackRoom?.members.find((m) => m.kind === "human")?.name ?? "me";
   const activeWorkspaceMembers = store.membersByWorkspace?.[activeWorkspace.id] ?? [];
@@ -497,15 +564,18 @@ export function KovaWorkbench(): ReactElement {
             activeWorkspace={activeWorkspace}
             workspaceMembers={activeWorkspaceMembers}
             rooms={workspaceRooms}
+            threadsByRoom={store.threadsByRoom ?? {}}
             customAgents={workspaceCustomAgents}
             taskSessions={workspaceTaskSessions}
             tasksById={tasksById}
             runtimeMachines={workspaceRuntimeMachines}
             activeTabId={activeTab?.id ?? ""}
+            activeRoomThreadId={activeRoomThreadId}
             taskCount={workspaceTasks.length}
             fileCount={workspaceFiles.length}
             unreadByRoom={unreadByRoom}
             streamingRoomIds={streamingRoomIds}
+            streamingRoomThreadIds={streamingRoomThreadIds}
             streamingTaskSessionIds={streamingTaskSessionIds}
             streamingAgentChatKeys={streamingAgentChatKeys}
             secretaryStreaming={Boolean(streamingBySecretary[activeWorkspace.id])}
@@ -517,6 +587,7 @@ export function KovaWorkbench(): ReactElement {
             onOpenBoardTab={openBoardTab}
             onOpenFilesTab={openFilesTab}
             onOpenRoomTab={openRoomTab}
+            onOpenRoomThread={openRoomThreadTab}
             onOpenAgentTab={openAgentTab}
             onOpenTaskSessionTab={openTaskSessionTab}
             onCreateRoom={createRoom}
@@ -532,6 +603,7 @@ export function KovaWorkbench(): ReactElement {
             activeTabId={activeTab?.id ?? ""}
             rooms={workspaceRooms}
             roomsById={roomsById}
+            threadsByRoom={store.threadsByRoom ?? {}}
             customAgentsById={customAgentsById}
             runtimesById={runtimesById}
             tasksById={tasksById}
@@ -575,6 +647,8 @@ export function KovaWorkbench(): ReactElement {
             ) : activeTab.kind === "files" ? (
               <WorkspaceFilesPanel
                 workspace={activeWorkspace}
+                currentUserId={currentUser?.id}
+                currentRole={store.rolesByWorkspace?.[activeWorkspace.id] ?? "member"}
                 files={workspaceFiles}
                 roomsById={roomsById}
                 tasksById={tasksById}
@@ -586,7 +660,11 @@ export function KovaWorkbench(): ReactElement {
             ) : activeTab.kind === "settings" ? (
               <SettingsTab
                 workspace={activeWorkspace}
+                currentRole={store.rolesByWorkspace?.[activeWorkspace.id] ?? "member"}
                 currentUser={currentUser}
+                members={activeWorkspaceMembers}
+                customAgents={workspaceCustomAgents}
+                workspaceCount={store.workspaces.length}
                 memberCount={activeWorkspaceMemberCount}
                 activeSection={settingsSection}
                 providers={workspaceProviders}
@@ -596,6 +674,12 @@ export function KovaWorkbench(): ReactElement {
                 enabledConnectorIds={workspaceEnabledConnectors}
                 piInfo={workspacePiInfo}
                 onSelectSection={setSettingsSection}
+                onUpdateWorkspace={updateWorkspace}
+                onDeleteWorkspace={deleteWorkspace}
+                onTransferOwnership={transferWorkspaceOwnership}
+                onLeaveWorkspace={removeWorkspaceMember}
+                onReviewAgentShare={reviewAgentShare}
+                onUnshareAgent={unshareAgent}
                 onCreateProvider={createModelProvider}
                 onUpdateProvider={updateModelProvider}
                 onDeleteProvider={deleteModelProvider}
@@ -605,6 +689,7 @@ export function KovaWorkbench(): ReactElement {
                 onUpdateDecisionConfig={updateDecisionConfig}
                 onTestDecisionConfig={testDecisionConfig}
                 onToggleWorkspaceConnector={toggleWorkspaceConnector}
+                onUpdateProfile={updateProfile}
               />
             ) : activeTab.kind === "agent" ? (
               (() => {
@@ -623,6 +708,8 @@ export function KovaWorkbench(): ReactElement {
                   <AgentChatPanel
                     key={targetKey}
                     workspace={activeWorkspace}
+                    currentUserId={currentUser?.id}
+                    currentRole={store.rolesByWorkspace?.[activeWorkspace.id] ?? "member"}
                     targetKey={targetKey}
                     targetKind={activeTab.targetKind}
                     customAgent={customAgent}
@@ -651,6 +738,8 @@ export function KovaWorkbench(): ReactElement {
                     onDeleteCustomAgent={
                       customAgent ? () => deleteCustomAgent(customAgent.id) : undefined
                     }
+                    onRequestAgentShare={requestAgentShare}
+                    onUnshareAgent={unshareAgent}
                   />
                 );
               })()
@@ -703,12 +792,82 @@ export function KovaWorkbench(): ReactElement {
                   handleSaveSnippetAsset(activeSessionTask, activeSession, msg)
                 }
               />
+            ) : activeTab.kind === "room-thread" && activeRoomThread && activeRoomThreadRoom ? (
+              <RoomThreadTab
+                key={activeRoomThread.id}
+                room={activeRoomThreadRoom}
+                thread={activeRoomThread}
+                triggerMessage={activeRoomThreadTriggerMsg}
+                contextMessages={activeRoomThreadContextMsgs}
+                teamTasks={store.teamTasksByThread?.[activeRoomThread.id] ?? []}
+                messages={store.threadMessagesByThread?.[activeRoomThread.id] ?? []}
+                isLoadingMessages={Boolean(loadingByRoomThread[activeRoomThread.id])}
+                streaming={streamingByRoomThread[activeRoomThread.id] ?? null}
+                streamingByTeamTask={streamingByRoomTeamTask}
+                errorBanner={errorByRoomThread[activeRoomThread.id] ?? null}
+                errorByTeamTask={errorByRoomTeamTask}
+                currentUserId={currentUser?.id}
+                {...getSurfaceExecutionProps(
+                  `room-thread:${activeRoomThread.id}`,
+                  "room_thread",
+                  activeRoomThread.id
+                )}
+                draft={draftsByRoomThread[activeRoomThread.id] ?? []}
+                onDraftChange={(val) => setRoomThreadDraft(activeRoomThread.id, val)}
+                onLoadMessages={() =>
+                  loadRoomThreadMessages(activeRoomThreadRoom.id, activeRoomThread.id)
+                }
+                onSendMessage={(content, attachmentFileIds) =>
+                  sendRoomThreadMessage(
+                    activeRoomThreadRoom.id,
+                    activeRoomThread.id,
+                    content,
+                    attachmentFileIds
+                  )
+                }
+                onAbortStreaming={() => abortRoomThreadStreaming(activeRoomThread.id)}
+                onPreviewShare={() =>
+                  previewRoomThreadShare(activeRoomThreadRoom.id, activeRoomThread.id)
+                }
+                onPublishShare={(content) =>
+                  publishRoomThreadShare(activeRoomThreadRoom.id, activeRoomThread.id, content)
+                }
+                onBackToRoom={() => openRoomTab(activeRoomThreadRoom.id)}
+                onJumpToTriggerMessage={(messageId) =>
+                  jumpToRoomMessage(activeRoomThreadRoom.id, messageId)
+                }
+              />
+            ) : activeTab.kind === "room-thread" ? (
+              <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+                <p className="text-sm font-medium text-foreground">该会话已不存在或无权访问</p>
+                <button
+                  type="button"
+                  onClick={() =>
+                    activeRoomThreadRoom ? openRoomTab(activeRoomThreadRoom.id) : openSecretaryTab()
+                  }
+                  className="rounded-lg border bg-background px-3 py-1.5 text-xs font-medium text-foreground hover:bg-accent"
+                >
+                  {activeRoomThreadRoom ? `返回 #${activeRoomThreadRoom.name}` : "返回 kova"}
+                </button>
+              </div>
             ) : activeChatRoom ? (
               <GroupChatPanel
                 key={activeChatRoom.id}
                 room={activeChatRoom}
                 currentUserId={currentUser?.id}
-                canDeleteRoom
+                currentRole={store.rolesByWorkspace?.[activeChatRoom.workspaceId] ?? "member"}
+                canDeleteRoom={
+                  !activeChatRoom.isDefault &&
+                  (hasWorkspacePermission(
+                    store.rolesByWorkspace?.[activeChatRoom.workspaceId] ?? "member",
+                    "room:manage_any"
+                  ) ||
+                    Boolean(currentUser?.id && activeChatRoom.createdByUserId === currentUser.id))
+                }
+                rightPanelMode={roomRightPanelByRoom[activeChatRoom.id]}
+                onRightPanelModeChange={(mode) => setRoomRightPanel(activeChatRoom.id, mode)}
+                highlightedExternalMessageId={highlightedRoomMessageByRoom[activeChatRoom.id]}
+                onOpenThreadInTab={(threadId) => openRoomThreadTab(activeChatRoom.id, threadId)}
                 workspaceAgents={workspaceCustomAgents}
                 workspaceMachines={workspaceRuntimeMachines}
                 workspaceMembers={activeWorkspaceMembers}
@@ -719,6 +878,7 @@ export function KovaWorkbench(): ReactElement {
                 threads={store.threadsByRoom?.[activeChatRoom.id] ?? []}
                 teamTasksByThread={store.teamTasksByThread ?? {}}
                 threadMessagesByThread={store.threadMessagesByThread ?? {}}
+                loadingByThread={loadingByRoomThread}
                 streaming={streamingByRoom[activeChatRoom.id] ?? null}
                 streamingByThread={streamingByRoomThread}
                 streamingByTeamTask={streamingByRoomTeamTask}

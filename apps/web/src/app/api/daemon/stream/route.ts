@@ -1,4 +1,4 @@
-import { authenticateDaemonRequest } from "@/server/infra/daemon-auth";
+import { authenticateMachineDaemonRequest } from "@/server/infra/daemon-auth";
 import { subscribeDaemonEvents } from "@/server/infra/realtime";
 
 const encoder = new TextEncoder();
@@ -8,7 +8,7 @@ function encodeSse(event: string, data: unknown): Uint8Array {
 }
 
 export async function GET(request: Request): Promise<Response> {
-  const auth = await authenticateDaemonRequest(request);
+  const auth = await authenticateMachineDaemonRequest(request);
   if (!auth) {
     return Response.json({ error: "无效或已吊销的运行时凭证" }, { status: 401 });
   }

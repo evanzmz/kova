@@ -56,7 +56,7 @@ async function applyPiConfigToAdapter(
     enabledRecords: Awaited<ReturnType<typeof listDecryptedEnabledProviders>>;
   }
 ): Promise<{ syncedProviderCount: number; defaultProviderKey?: string; defaultModelId?: string }> {
-  const prefix = userPiAgentPrefix(params.userId);
+  const prefix = userPiAgentPrefix(params.userId, params.workspaceId);
   await adapter.ensureDir(prefix);
 
   const modelsKey = `${prefix}/models.json`;
@@ -135,7 +135,10 @@ async function applyPiConfigToAdapter(
     };
   }
 
-  const defaultRec = activeRecords.find((r) => r.item.isDefault) ?? activeRecords[0];
+  const defaultRec =
+    activeRecords.find((r) => r.item.scope === "user" && r.item.isDefault) ??
+    activeRecords.find((r) => r.item.scope === "workspace" && r.item.isDefault) ??
+    activeRecords[0];
   const defaultModelId =
     defaultRec.item.defaultModelId &&
     defaultRec.item.models.some((m) => m.id === defaultRec.item.defaultModelId)
@@ -191,7 +194,7 @@ export async function syncWorkspaceProvidersToPiAgentVolume(
   workspaceId: string,
   userId = DEFAULT_LOCAL_USER_ID
 ): Promise<PiProviderSyncResult> {
-  const enabledRecords = await listDecryptedEnabledProviders(workspaceId);
+  const enabledRecords = await listDecryptedEnabledProviders(workspaceId, userId);
   const primaryStorage = getStorage();
   const sandboxDriver = resolveActiveSandboxDriver();
 

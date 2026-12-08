@@ -1,19 +1,15 @@
 import { NextResponse } from "next/server";
 import {
-  authErrorResponse,
-  requireAuthUser,
-  requireRoomMember,
-  requireWorkspaceMember,
-} from "@/server/domains/auth/session";
-import {
-  completePresignedWorkspaceUpload,
-  WorkspaceFileError,
-} from "@/server/domains/files/service";
-import { getRoomRecord } from "@/server/domains/rooms/repo";
+  assertFileUploadTargetAccessible,
+  requireAuthContext,
+  requireWorkspacePermission,
+} from "@/server/domains/auth/guard";
+import { authErrorResponse } from "@/server/domains/auth/session";
+import { completePresignedWorkspaceUpload } from "@/server/domains/files/service";
 
 export async function POST(request: Request): Promise<NextResponse> {
   try {
-    const user = await requireAuthUser();
+    const ctx = await requireAuthContext(request);
     const body = (await request.json()) as {
       workspaceId?: string;
       fileId?: string;
@@ -29,34 +25,27 @@ export async function POST(request: Request): Promise<NextResponse> {
     if (!workspaceId) {
       return NextResponse.json({ error: "缺少 workspaceId" }, { status: 400 });
     }
-    await requireWorkspaceMember(user.id, workspaceId);
+    requireWorkspacePermission(ctx, workspaceId, "file:upload");
 
     const roomId = body.roomId?.trim() || undefined;
-    if (roomId) {
-      const room = await getRoomRecord(roomId);
-      if (!room || room.workspaceId !== workspaceId) {
-        return NextResponse.json({ error: "群聊不存在" }, { status: 404 });
-      }
-      requireRoomMember(room, user.id);
-    }
+    const taskId = body.taskId?.trim() || undefined;
+    const sessionId = body.sessionId?.trim() || undefined;
+    await assertFileUploadTargetAccessible(ctx, workspaceId, { roomId, taskId, sessionId });
 
     const file = await completePresignedWorkspaceUpload({
       workspaceId,
-      userId: user.id,
+      userId: ctx.user.id,
       fileId: body.fileId ?? "",
       storageKey: body.storageKey ?? "",
       filename: body.filename ?? "",
       mimeType: body.mimeType,
       roomId,
-      taskId: body.taskId,
-      sessionId: body.sessionId,
+      taskId,
+      sessionId,
     });
 
     return NextResponse.json({ ok: true, file }, { status: 201 });
   } catch (error) {
-    if (error instanceof WorkspaceFileError) {
-      return NextResponse.json({ error: error.message }, { status: error.statusCode });
-    }
     return authErrorResponse(error, "确认上传文件失败");
   }
 }

@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { authenticateDaemonRequest } from "@/server/infra/daemon-auth";
+import { requireInternalToolAuth } from "@/server/infra/daemon-auth";
 import {
   getInternalTaskDetail,
   InternalToolError,
@@ -10,14 +10,19 @@ export async function GET(
   request: Request,
   context: { params: Promise<{ taskId: string }> }
 ): Promise<NextResponse> {
-  const auth = await authenticateDaemonRequest(request);
-  if (!auth) {
-    return NextResponse.json({ error: "无效或已吊销的运行时凭证" }, { status: 401 });
+  const guard = await requireInternalToolAuth(request, { connectorId: "workspace-ops" });
+  if (!guard.ok) {
+    return guard.response;
   }
+  const { auth } = guard;
 
   try {
     const { taskId } = await context.params;
-    const task = await getInternalTaskDetail(auth.workspaceId, decodeURIComponent(taskId));
+    const task = await getInternalTaskDetail(
+      auth.workspaceId,
+      decodeURIComponent(taskId),
+      auth.userId
+    );
     return NextResponse.json({ task });
   } catch (error) {
     const status = error instanceof InternalToolError ? error.statusCode : 500;
@@ -30,10 +35,14 @@ export async function PATCH(
   request: Request,
   context: { params: Promise<{ taskId: string }> }
 ): Promise<NextResponse> {
-  const auth = await authenticateDaemonRequest(request);
-  if (!auth) {
-    return NextResponse.json({ error: "无效或已吊销的运行时凭证" }, { status: 401 });
+  const guard = await requireInternalToolAuth(request, {
+    connectorId: "workspace-ops",
+    permission: "task:update",
+  });
+  if (!guard.ok) {
+    return guard.response;
   }
+  const { auth } = guard;
 
   try {
     const { taskId } = await context.params;
@@ -45,7 +54,10 @@ export async function PATCH(
       dueDate?: string;
       assigneeName?: string;
     };
-    const task = await updateInternalTask(auth.workspaceId, decodeURIComponent(taskId), body);
+    const task = await updateInternalTask(auth.workspaceId, decodeURIComponent(taskId), body, {
+      userId: auth.userId,
+      role: auth.role,
+    });
     return NextResponse.json({ task });
   } catch (error) {
     const status = error instanceof InternalToolError ? error.statusCode : 500;

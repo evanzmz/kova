@@ -1,17 +1,21 @@
 import { NextResponse } from "next/server";
-import { authenticateDaemonRequest } from "@/server/infra/daemon-auth";
+import { TEAM_CAPTAIN_CONNECTOR_ID } from "@kova/protocol";
+import { requireInternalToolAuth } from "@/server/infra/daemon-auth";
 import { cancelTeamTask, TeamOrchestrationError } from "@/server/domains/rooms/team-orchestrator";
 
 export async function POST(
   request: Request,
   context: { params: Promise<{ threadId: string; taskId: string }> }
 ): Promise<NextResponse> {
-  const auth = await authenticateDaemonRequest(request);
-  if (!auth) {
-    return NextResponse.json({ error: "无效或已吊销的运行时凭证" }, { status: 401 });
-  }
-
   const { threadId, taskId } = await context.params;
+  const guard = await requireInternalToolAuth(request, {
+    connectorId: TEAM_CAPTAIN_CONNECTOR_ID,
+    requireThreadScopeMatch: threadId,
+  });
+  if (!guard.ok) {
+    return guard.response;
+  }
+  const { auth } = guard;
   try {
     const body = (await request.json().catch(() => ({}))) as {
       reason?: string;

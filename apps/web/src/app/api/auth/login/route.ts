@@ -13,6 +13,7 @@ export async function POST(request: Request): Promise<NextResponse> {
       email: body.email ?? "",
       password: body.password ?? "",
       inviteCode: body.inviteCode,
+      userAgent: request.headers.get("user-agent") ?? undefined,
     });
     return NextResponse.json({ ok: true, ...result });
   } catch (error) {

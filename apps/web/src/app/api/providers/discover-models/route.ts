@@ -1,29 +1,35 @@
 import { NextResponse } from "next/server";
+import { requireAuthContext, requireWorkspacePermission } from "@/server/domains/auth/guard";
+import { authErrorResponse } from "@/server/domains/auth/session";
 import {
-  authErrorResponse,
-  requireAuthUser,
-  requireWorkspaceMember,
-} from "@/server/domains/auth/session";
-import { discoverWorkspaceProviderModels } from "@/server/domains/providers/service";
+  discoverWorkspaceProviderModels,
+  requireProviderManageAccess,
+} from "@/server/domains/providers/service";
 import type { DiscoverProviderModelsInput } from "@kova/protocol";
 
 export async function POST(request: Request): Promise<NextResponse> {
   try {
-    const user = await requireAuthUser();
+    const ctx = await requireAuthContext(request);
     const body = (await request.json()) as Partial<DiscoverProviderModelsInput>;
 
-    if (!body.workspaceId?.trim()) {
+    const workspaceId = body.workspaceId?.trim();
+    if (!workspaceId) {
       return NextResponse.json({ error: "缺少 workspaceId" }, { status: 400 });
     }
-    await requireWorkspaceMember(user.id, body.workspaceId.trim());
+    requireWorkspacePermission(ctx, workspaceId, "provider:manage_own");
+
+    const providerId = body.providerId?.trim() || undefined;
+    if (providerId) {
+      await requireProviderManageAccess(ctx, providerId, workspaceId);
+    }
 
     if (!body.baseUrl?.trim()) {
       return NextResponse.json({ error: "请先输入 Base URL" }, { status: 400 });
     }
 
     const result = await discoverWorkspaceProviderModels({
-      workspaceId: body.workspaceId.trim(),
-      providerId: body.providerId?.trim() || undefined,
+      workspaceId,
+      providerId,
       preset: body.preset,
       api: body.api ?? "openai-completions",
       baseUrl: body.baseUrl.trim(),

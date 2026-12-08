@@ -1,5 +1,5 @@
 import { randomBytes, randomUUID } from "node:crypto";
-import { and, asc, desc, eq, isNotNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { cookies } from "next/headers";
 import { db } from "@/db";
 import {
@@ -15,19 +15,25 @@ import { publishWorkbenchEvent } from "@/server/infra/realtime";
 import type {
   AuthUser,
   InvitePreviewInfo,
+  UpdateUserProfileInput,
   WorkspaceInviteItem,
   WorkspaceMemberItem,
   WorkspaceRole,
 } from "@kova/protocol";
-import type { RoomMember } from "@/types/workbench";
+import type { Room, RoomMember } from "@/types/workbench";
+import { invalidateUserAuthCache, invalidateWorkspaceAuthCache } from "./authz-cache";
+import { verifyAccessJwt } from "./jwt";
 import { hashPassword, verifyPassword } from "./password";
 import {
+  ACCESS_COOKIE_NAME,
   AuthError,
-  clearSessionCookie,
+  clearAuthCookies,
   createAuthSession,
+  deleteSessionById,
   deleteSessionByRawToken,
+  REFRESH_COOKIE_NAME,
   SESSION_COOKIE_NAME,
-  setSessionCookie,
+  setAuthCookies,
 } from "./session";
 
 const AVATAR_TONES: ReadonlyArray<AuthUser["avatarTone"]> = [
@@ -95,6 +101,7 @@ function toRoomMember(user: AuthUser, role: WorkspaceRole): RoomMember {
     role: role === "owner" ? "Owner" : role === "admin" ? "Admin" : "Member",
     avatarText: user.avatarText,
     avatarTone: user.avatarTone,
+    avatar: user.avatar ?? null,
   };
 }
 
@@ -124,6 +131,56 @@ export async function syncUserIntoWorkspaceRooms(
       .update(rooms)
       .set({ members: nextMembers, updatedAt: new Date() })
       .where(eq(rooms.id, room.id));
+  }
+}
+
+/**
+ * Adds a newly invited workspace member ONLY to the workspace's default room(s) (`isDefault = true`),
+ * preserving invite-only privacy for all other rooms in the workspace.
+ */
+export async function syncUserIntoDefaultWorkspaceRoom(
+  workspaceId: string,
+  user: AuthUser,
+  role: WorkspaceRole
+): Promise<void> {
+  const defaultRooms = await db
+    .select()
+    .from(rooms)
+    .where(and(eq(rooms.workspaceId, workspaceId), eq(rooms.isDefault, true)));
+  if (defaultRooms.length === 0) return;
+
+  const memberEntry = toRoomMember(user, role);
+  const now = new Date();
+
+  for (const room of defaultRooms) {
+    const current = Array.isArray(room.members) ? room.members : [];
+    if (current.some((m) => m.id === user.id || m.handle === user.handle)) {
+      continue;
+    }
+
+    const humans = current.filter((m) => m.kind === "human");
+    const agentList = current.filter((m) => m.kind === "agent");
+    const nextMembers = [...humans, memberEntry, ...agentList];
+
+    await db
+      .update(rooms)
+      .set({ members: nextMembers, updatedAt: now })
+      .where(eq(rooms.id, room.id));
+
+    const updatedRoom: Room = {
+      id: room.id,
+      workspaceId: room.workspaceId,
+      createdByUserId: room.createdByUserId ?? undefined,
+      isDefault: room.isDefault,
+      name: room.name,
+      description: room.description ?? undefined,
+      announcement: room.announcement ?? undefined,
+      aiReplyMode: room.aiReplyMode === "auto" ? "auto" : "mention",
+      members: nextMembers,
+      createdAt: room.createdAt.toISOString(),
+      updatedAt: now.toISOString(),
+    };
+    await publishWorkbenchEvent({ type: "room_updated", room: updatedRoom });
   }
 }
 
@@ -190,6 +247,8 @@ async function createStarterWorkspaceForUser(user: AuthUser): Promise<string> {
     await tx.insert(rooms).values({
       id: roomId,
       workspaceId: wsId,
+      createdByUserId: user.id,
+      isDefault: true,
       name: "综合讨论",
       description: "产品、研发与 AI 实时协作群聊",
       members: defaultRoomMembers,
@@ -235,6 +294,7 @@ async function claimExistingWorkspacesForFirstOwner(user: AuthUser): Promise<num
     .set({ userId: user.id })
     .where(eq(secretaryMessages.userId, "user-me"));
 
+  await invalidateUserAuthCache(user.id);
   return existingWorkspaces.length;
 }
 
@@ -243,6 +303,7 @@ export async function registerUserWithEmail(input: {
   password: string;
   name: string;
   inviteCode?: string;
+  userAgent?: string;
 }): Promise<{ user: AuthUser; joinedWorkspaceId?: string }> {
   const email = normalizeEmail(input.email ?? "");
   const password = input.password ?? "";
@@ -306,6 +367,7 @@ export async function registerUserWithEmail(input: {
     email: inserted.email ?? null,
     avatarText: inserted.avatarText,
     avatarTone,
+    avatar: inserted.avatar ?? null,
     createdAt: inserted.createdAt.toISOString(),
   };
 
@@ -323,8 +385,13 @@ export async function registerUserWithEmail(input: {
     joinedWorkspaceId = await createStarterWorkspaceForUser(authUser);
   }
 
-  const session = await createAuthSession(authUser.id);
-  await setSessionCookie(session.rawToken, session.expiresAt);
+  await invalidateUserAuthCache(authUser.id);
+  const session = await createAuthSession(authUser.id, { userAgent: input.userAgent });
+  await setAuthCookies({
+    accessJwt: session.accessJwt,
+    rawRefreshToken: session.rawToken,
+    refreshExpiresAt: session.expiresAt,
+  });
 
   return { user: authUser, joinedWorkspaceId };
 }
@@ -333,6 +400,7 @@ export async function loginUserWithEmail(input: {
   email: string;
   password: string;
   inviteCode?: string;
+  userAgent?: string;
 }): Promise<{ user: AuthUser; joinedWorkspaceId?: string }> {
   const email = normalizeEmail(input.email ?? "");
   const password = input.password ?? "";
@@ -360,6 +428,7 @@ export async function loginUserWithEmail(input: {
     email: row.email ?? null,
     avatarText: row.avatarText,
     avatarTone,
+    avatar: row.avatar ?? null,
     createdAt: row.createdAt.toISOString(),
   };
 
@@ -369,19 +438,184 @@ export async function loginUserWithEmail(input: {
     joinedWorkspaceId = accepted.workspaceId;
   }
 
-  const session = await createAuthSession(authUser.id);
-  await setSessionCookie(session.rawToken, session.expiresAt);
+  await invalidateUserAuthCache(authUser.id);
+  const session = await createAuthSession(authUser.id, { userAgent: input.userAgent });
+  await setAuthCookies({
+    accessJwt: session.accessJwt,
+    rawRefreshToken: session.rawToken,
+    refreshExpiresAt: session.expiresAt,
+  });
 
   return { user: authUser, joinedWorkspaceId };
 }
 
 export async function logoutCurrentUser(): Promise<void> {
   const cookieStore = await cookies();
-  const rawToken = cookieStore.get(SESSION_COOKIE_NAME)?.value?.trim();
-  if (rawToken) {
-    await deleteSessionByRawToken(rawToken).catch(() => {});
+  const rawRefresh =
+    cookieStore.get(REFRESH_COOKIE_NAME)?.value?.trim() ||
+    cookieStore.get(SESSION_COOKIE_NAME)?.value?.trim();
+  if (rawRefresh) {
+    await deleteSessionByRawToken(rawRefresh).catch(() => {});
+  } else {
+    const accessToken = cookieStore.get(ACCESS_COOKIE_NAME)?.value?.trim();
+    if (accessToken) {
+      const claims = await verifyAccessJwt(accessToken);
+      if (claims?.sessionId) {
+        await deleteSessionById(claims.sessionId).catch(() => {});
+      }
+    }
   }
-  await clearSessionCookie();
+  await clearAuthCookies();
+}
+
+const PIXEL_ART_AVATAR_PREFIX = "dicebear:pixel-art:";
+
+function normalizeAvatarInput(raw: string | null): string | null {
+  if (raw === null) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  if (!trimmed.startsWith(PIXEL_ART_AVATAR_PREFIX)) {
+    throw new AuthError("不支持的头像格式", 400);
+  }
+  const seed = trimmed.slice(PIXEL_ART_AVATAR_PREFIX.length).trim();
+  if (!seed || seed.length > 64 || /[\u0000-\u001f\u007f]/.test(seed)) {
+    throw new AuthError("头像种子长度需在 1~64 个字符之间", 400);
+  }
+  return `${PIXEL_ART_AVATAR_PREFIX}${seed}`;
+}
+
+export async function updateUserProfile(
+  userId: string,
+  input: UpdateUserProfileInput
+): Promise<AuthUser> {
+  const [existing] = await db.select().from(users).where(eq(users.id, userId)).limit(1);
+  if (!existing) {
+    throw new AuthError("用户不存在", 404);
+  }
+
+  let nextName = existing.name;
+  let nextAvatarText = existing.avatarText;
+  if (input.name !== undefined) {
+    const cleanName = input.name.trim();
+    if (!cleanName || cleanName.length > 48) {
+      throw new AuthError("请输入 1~48 个字符的昵称", 400);
+    }
+    nextName = cleanName;
+    nextAvatarText = cleanName.slice(0, 1).toUpperCase() || "U";
+  }
+
+  let nextAvatarTone: AuthUser["avatarTone"] =
+    existing.avatarTone === "blue" ||
+    existing.avatarTone === "violet" ||
+    existing.avatarTone === "emerald" ||
+    existing.avatarTone === "amber"
+      ? existing.avatarTone
+      : "neutral";
+  if (input.avatarTone !== undefined) {
+    if (!AVATAR_TONES.includes(input.avatarTone)) {
+      throw new AuthError("无效的头像背景色调", 400);
+    }
+    nextAvatarTone = input.avatarTone;
+  }
+
+  let nextAvatar: string | null = existing.avatar ?? null;
+  if (input.avatar !== undefined) {
+    nextAvatar = normalizeAvatarInput(input.avatar);
+  }
+
+  const now = new Date();
+  const [updated] = await db
+    .update(users)
+    .set({
+      name: nextName,
+      avatarText: nextAvatarText,
+      avatarTone: nextAvatarTone,
+      avatar: nextAvatar,
+      updatedAt: now,
+    })
+    .where(eq(users.id, userId))
+    .returning();
+
+  const authUser: AuthUser = {
+    id: updated.id,
+    handle: updated.handle,
+    name: updated.name,
+    email: updated.email ?? null,
+    avatarText: updated.avatarText,
+    avatarTone: nextAvatarTone,
+    avatar: updated.avatar ?? null,
+    createdAt: updated.createdAt.toISOString(),
+  };
+
+  // Sync updated profile across rooms in workspaces the user belongs to
+  const memberships = await db
+    .select({ workspaceId: workspaceMembers.workspaceId })
+    .from(workspaceMembers)
+    .where(eq(workspaceMembers.userId, userId));
+  const workspaceIds = memberships.map((m) => m.workspaceId);
+
+  if (workspaceIds.length > 0) {
+    const wsRooms = await db.select().from(rooms).where(inArray(rooms.workspaceId, workspaceIds));
+
+    for (const roomRow of wsRooms) {
+      const currentMembers = Array.isArray(roomRow.members) ? roomRow.members : [];
+      let changed = false;
+      const nextMembers = currentMembers.map((member) => {
+        if (member.kind === "human" && member.id === userId) {
+          if (
+            member.name !== authUser.name ||
+            member.avatarText !== authUser.avatarText ||
+            member.avatarTone !== authUser.avatarTone ||
+            (member.avatar ?? null) !== (authUser.avatar ?? null)
+          ) {
+            changed = true;
+            return {
+              ...member,
+              name: authUser.name,
+              avatarText: authUser.avatarText,
+              avatarTone: authUser.avatarTone,
+              avatar: authUser.avatar ?? null,
+            };
+          }
+        }
+        return member;
+      });
+
+      if (changed) {
+        await db
+          .update(rooms)
+          .set({ members: nextMembers, updatedAt: now })
+          .where(eq(rooms.id, roomRow.id));
+
+        const updatedRoom: Room = {
+          id: roomRow.id,
+          workspaceId: roomRow.workspaceId,
+          createdByUserId: roomRow.createdByUserId ?? undefined,
+          isDefault: roomRow.isDefault,
+          name: roomRow.name,
+          description: roomRow.description ?? undefined,
+          announcement: roomRow.announcement ?? undefined,
+          aiReplyMode: roomRow.aiReplyMode === "auto" ? "auto" : "mention",
+          members: nextMembers,
+          createdAt: roomRow.createdAt.toISOString(),
+          updatedAt: now.toISOString(),
+        };
+        await publishWorkbenchEvent({ type: "room_updated", room: updatedRoom });
+      }
+    }
+
+    await Promise.all(
+      workspaceIds.map((workspaceId) =>
+        publishWorkbenchEvent({
+          type: "workspace_members_changed",
+          workspaceId,
+        })
+      )
+    );
+  }
+
+  await invalidateUserAuthCache(userId);
+  return authUser;
 }
 
 export async function listWorkspaceMembers(workspaceId: string): Promise<WorkspaceMemberItem[]> {
@@ -397,6 +631,7 @@ export async function listWorkspaceMembers(workspaceId: string): Promise<Workspa
       email: users.email,
       avatarText: users.avatarText,
       avatarTone: users.avatarTone,
+      avatar: users.avatar,
     })
     .from(workspaceMembers)
     .innerJoin(users, eq(workspaceMembers.userId, users.id))
@@ -418,6 +653,7 @@ export async function listWorkspaceMembers(workspaceId: string): Promise<Workspa
     r.avatarTone === "amber"
       ? r.avatarTone
       : "neutral") as AuthUser["avatarTone"],
+    avatar: r.avatar ?? null,
     joinedAt: r.joinedAt.toISOString(),
   }));
 }
@@ -502,7 +738,23 @@ export async function createWorkspaceInvite(params: {
   };
 }
 
-export async function revokeWorkspaceInvite(workspaceId: string, inviteId: string): Promise<void> {
+export async function revokeWorkspaceInvite(
+  workspaceId: string,
+  inviteId: string,
+  actorRole: WorkspaceRole
+): Promise<void> {
+  const [invite] = await db
+    .select()
+    .from(workspaceInvites)
+    .where(and(eq(workspaceInvites.id, inviteId), eq(workspaceInvites.workspaceId, workspaceId)))
+    .limit(1);
+  if (!invite) {
+    throw new AuthError("邀请链接不存在", 404);
+  }
+  if (invite.role === "admin" && actorRole !== "owner") {
+    throw new AuthError("仅工作区所有者可吊销管理员邀请链接", 403);
+  }
+
   await db
     .update(workspaceInvites)
     .set({ revokedAt: new Date() })
@@ -601,10 +853,18 @@ export async function acceptWorkspaceInvite(params: {
       ? existingMembership.role
       : preview.role;
 
+  await invalidateUserAuthCache(params.user.id);
+  if (!existingMembership) {
+    await syncUserIntoDefaultWorkspaceRoom(preview.workspaceId, params.user, effectiveRole);
+  }
+
   await publishWorkbenchEvent({
     type: "workspace_members_changed",
     workspaceId: preview.workspaceId,
   });
+
+  // Also ensure workspace cache consistency
+  void invalidateWorkspaceAuthCache(preview.workspaceId).catch(() => {});
 
   return {
     workspaceId: preview.workspaceId,

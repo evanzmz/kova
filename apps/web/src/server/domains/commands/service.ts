@@ -1,5 +1,11 @@
 import { inspectAgentSession } from "@/server/agent";
-import { requireRoomMember, requireWorkspaceMember } from "@/server/domains/auth/session";
+import {
+  requireRoomMember,
+  requireRoomThreadOwner,
+  requireTaskSessionOwner,
+  requireWorkspaceMember,
+} from "@/server/domains/auth/session";
+import { resolveAccessibleAgentChatTarget } from "@/server/domains/agents/service";
 import { getRoomRecord } from "@/server/domains/rooms/repo";
 import { getRoomTeamTaskRecord, getRoomThreadRecord } from "@/server/domains/rooms/threads-repo";
 import { getTaskSessionWithTask } from "@/server/domains/tasks/repo";
@@ -44,6 +50,7 @@ async function resolveScopeMetadata(
   if (scopeType === "secretary") {
     const workspaceId = (workspaceIdHint || scopeId).trim();
     if (!workspaceId) throw new Error("缺少工作区 ID");
+    await requireWorkspaceMember(userId, workspaceId);
     return {
       scopeKey: makeSecretaryScopeKey(workspaceId, userId),
       workspaceId,
@@ -54,6 +61,8 @@ async function resolveScopeMetadata(
   if (scopeType === "agent_chat") {
     const workspaceId = (workspaceIdHint || "").trim();
     if (!workspaceId) throw new Error("缺少工作区 ID");
+    await requireWorkspaceMember(userId, workspaceId);
+    await resolveAccessibleAgentChatTarget(workspaceId, scopeId, userId);
     return {
       scopeKey: makeAgentChatScopeKey(workspaceId, userId, scopeId),
       workspaceId,
@@ -68,6 +77,7 @@ async function resolveScopeMetadata(
     if (!room) throw new Error("群聊不存在");
     await requireWorkspaceMember(userId, room.workspaceId);
     requireRoomMember(room, userId);
+    requireRoomThreadOwner(thread, userId);
     return {
       scopeKey: makeRoomThreadScopeKey(thread.id),
       workspaceId: thread.workspaceId,
@@ -78,10 +88,15 @@ async function resolveScopeMetadata(
   if (scopeType === "room_team_task") {
     const task = await getRoomTeamTaskRecord(scopeId);
     if (!task) throw new Error("协作子任务不存在");
-    const room = await getRoomRecord(task.roomId);
+    const [room, thread] = await Promise.all([
+      getRoomRecord(task.roomId),
+      getRoomThreadRecord(task.threadId),
+    ]);
     if (!room) throw new Error("群聊不存在");
+    if (!thread || thread.roomId !== room.id) throw new Error("二级会话不存在");
     await requireWorkspaceMember(userId, room.workspaceId);
     requireRoomMember(room, userId);
+    requireRoomThreadOwner(thread, userId);
     return {
       scopeKey: makeRoomTeamTaskScopeKey(task.id),
       workspaceId: task.workspaceId,
@@ -103,6 +118,14 @@ async function resolveScopeMetadata(
 
   const loaded = await getTaskSessionWithTask(scopeId);
   if (!loaded) throw new Error("任务会话不存在");
+  await requireWorkspaceMember(userId, loaded.session.workspaceId);
+  if (loaded.task?.roomId) {
+    const taskRoom = await getRoomRecord(loaded.task.roomId);
+    if (taskRoom) {
+      requireRoomMember(taskRoom, userId);
+    }
+  }
+  requireTaskSessionOwner(loaded.session, userId);
   return {
     scopeKey: makeTaskSessionScopeKey(loaded.session.id),
     workspaceId: loaded.session.workspaceId,

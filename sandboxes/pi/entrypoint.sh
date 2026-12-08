@@ -3,6 +3,7 @@ set -euo pipefail
 
 mkdir -p \
   /kova/user/.pi-agent \
+  "${PI_CODING_AGENT_DIR:-/kova/user/.pi-agent}" \
   /kova/user/sessions \
   /kova/user/files \
   /kova/user/agents \
@@ -11,6 +12,7 @@ mkdir -p \
   /kova/workspace/files \
   /kova/workspace/uploads \
   /kova/workspace/artifacts \
+  /kova/workspace/rooms \
   /kova/workspace/agents \
   /kova/workspace/skills \
   /work

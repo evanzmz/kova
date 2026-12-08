@@ -52,7 +52,7 @@ import type {
   RuntimeProvider,
   RuntimeTokenItem,
 } from "@/types/workbench";
-import { getLocalCliBrandHint } from "@kova/protocol";
+import { getLocalCliBrandHint, hasWorkspacePermission } from "@kova/protocol";
 import { ProductBrandIcon } from "@/components/shared/brand-icons";
 import { formatRelativeUpdate } from "@/lib/time-utils";
 
@@ -86,16 +86,28 @@ export function RuntimesPanel({
   piInfo,
   embedded = false,
 }: RuntimesPanelProps): ReactElement {
+  const currentUser = useWorkbenchStore((s) => s.currentUser);
+  const activeWorkspaceId = useWorkbenchStore((s) => s.activeWorkspaceId);
+  const rolesByWorkspace = useWorkbenchStore((s) => s.store?.rolesByWorkspace);
   const refreshRuntimes = useWorkbenchStore((s) => s.refreshRuntimes);
   const createRuntimeToken = useWorkbenchStore((s) => s.createRuntimeToken);
   const revokeRuntimeToken = useWorkbenchStore((s) => s.revokeRuntimeToken);
   const deleteRuntimeMachine = useWorkbenchStore((s) => s.deleteRuntimeMachine);
+  const updateRuntimeMachineVisibility = useWorkbenchStore((s) => s.updateRuntimeMachineVisibility);
   const wakeCloudSandbox = useWorkbenchStore((s) => s.wakeCloudSandbox);
   const stopCloudSandbox = useWorkbenchStore((s) => s.stopCloudSandbox);
+  const reapCloudSandboxes = useWorkbenchStore((s) => s.reapCloudSandboxes);
   const openBoardTab = useWorkbenchStore((s) => s.openBoardTab);
+
+  const currentRole = rolesByWorkspace?.[activeWorkspaceId] ?? "member";
+  const canManageAnyRuntime = hasWorkspacePermission(currentRole, "runtime:manage_any");
+  const canShareMachine = hasWorkspacePermission(currentRole, "runtime:share_machine");
+  const canManageAnySandbox = hasWorkspacePermission(currentRole, "sandbox:manage_any");
+  const canReapSandboxes = hasWorkspacePermission(currentRole, "sandbox:reap_all");
 
   const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
   const [refreshing, setRefreshing] = useState(false);
+  const [reapingSandboxes, setReapingSandboxes] = useState(false);
   const [sandboxBusyId, setSandboxBusyId] = useState<string | null>(null);
   const [sandboxNotice, setSandboxNotice] = useState<string | null>(null);
 
@@ -288,7 +300,7 @@ export function RuntimesPanel({
         <div className={cn("w-full space-y-6", !embedded && "mx-auto max-w-5xl")}>
           {/* Group 1: Cloud Harness Sandbox (On-Demand Podman / CubeSandbox) */}
           <div className="space-y-2.5">
-            <div className="flex items-center justify-between px-1">
+            <div className="flex flex-wrap items-center justify-between gap-2 px-1">
               <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
                 <CloudIcon aria-hidden="true" className="size-3.5" />
                 <span>云端 Harness（按需沙箱）</span>
@@ -296,13 +308,49 @@ export function RuntimesPanel({
                   {cloudMachines.length}
                 </span>
               </div>
-              <span className="text-[11px] text-muted-foreground">
-                对话时按需拉起 · 挂载卷持久化会话 · 超时不活跃自动释放
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] text-muted-foreground">
+                  对话时按需拉起 · 挂载卷持久化会话 · 超时不活跃自动释放
+                </span>
+                {canReapSandboxes && activeWorkspaceId && (
+                  <Button
+                    type="button"
+                    size="xs"
+                    variant="outline"
+                    disabled={reapingSandboxes}
+                    className="h-6.5 gap-1 px-2 text-[11px]"
+                    onClick={async () => {
+                      setSandboxNotice(null);
+                      setReapingSandboxes(true);
+                      try {
+                        const res = await reapCloudSandboxes(activeWorkspaceId);
+                        if (!res.ok) {
+                          setSandboxNotice(res.error ?? "回收空闲沙箱失败");
+                        } else {
+                          const total = (res.released ?? 0) + (res.reconciled ?? 0);
+                          setSandboxNotice(
+                            total > 0
+                              ? `已在本工作区回收/清理 ${total} 个空闲或异常沙箱`
+                              : "当前工作区暂无超时空闲沙箱"
+                          );
+                        }
+                      } finally {
+                        setReapingSandboxes(false);
+                      }
+                    }}
+                  >
+                    <RefreshCwIcon
+                      aria-hidden="true"
+                      className={cn("size-3", reapingSandboxes && "animate-spin")}
+                    />
+                    回收空闲沙箱
+                  </Button>
+                )}
+              </div>
             </div>
 
             {sandboxNotice && (
-              <div className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive-foreground">
+              <div className="rounded-lg border border-border bg-muted/50 px-3 py-2 text-xs text-foreground">
                 {sandboxNotice}
               </div>
             )}
@@ -314,7 +362,7 @@ export function RuntimesPanel({
                     <TableHead>沙箱节点</TableHead>
                     <TableHead className="w-[210px]">驱动与保活策略</TableHead>
                     <TableHead className="w-[140px]">状态</TableHead>
-                    <TableHead className="w-[120px] text-right">操作</TableHead>
+                    <TableHead className="w-[132px] text-right">操作</TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -324,6 +372,11 @@ export function RuntimesPanel({
                     const isBusy = sandboxBusyId === machine.id || state === "starting";
                     const driverLabel =
                       machine.sandboxDriver === "cubesandbox" ? "CubeSandbox" : "Podman";
+                    const isPeerSandbox = Boolean(
+                      machine.ownerUserId &&
+                      currentUser?.id &&
+                      machine.ownerUserId !== currentUser.id
+                    );
                     return (
                       <TableRow key={machine.id}>
                         <TableCell>
@@ -334,17 +387,27 @@ export function RuntimesPanel({
                             <div className="min-w-0">
                               <div className="flex items-center gap-1.5">
                                 <span className="text-sm font-medium text-foreground">
-                                  {machine.name}
+                                  {isPeerSandbox
+                                    ? `${machine.ownerName || machine.ownerUserId} 的云端 Harness`
+                                    : machine.name}
                                 </span>
-                                <Badge variant="secondary" className="h-4.5 px-1.5 text-[10px]">
-                                  默认
-                                </Badge>
+                                {isPeerSandbox ? (
+                                  <Badge variant="outline" className="h-4.5 px-1.5 text-[10px]">
+                                    成员沙箱
+                                  </Badge>
+                                ) : (
+                                  <Badge variant="secondary" className="h-4.5 px-1.5 text-[10px]">
+                                    我的沙箱
+                                  </Badge>
+                                )}
                                 <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
                                   {driverLabel}
                                 </span>
                               </div>
                               <p className="truncate text-xs text-muted-foreground">
-                                独立隔离沙箱（Pi CLI + 挂载卷 /kova/user 与 /kova/workspace）
+                                {isPeerSandbox
+                                  ? `成员 ${machine.ownerName || machine.ownerUserId} 在当前工作区运行中的隔离沙箱`
+                                  : "独立隔离沙箱（Pi CLI + 私有 /kova/user 与共享 /kova/workspace）"}
                               </p>
                               {machine.sandboxError && state === "error" && (
                                 <p className="mt-0.5 truncate text-[11px] text-destructive">
@@ -393,7 +456,33 @@ export function RuntimesPanel({
                           )}
                         </TableCell>
                         <TableCell className="text-right">
-                          {state === "running" ? (
+                          {isPeerSandbox ? (
+                            canManageAnySandbox && (
+                              <Button
+                                type="button"
+                                size="xs"
+                                variant="destructive-outline"
+                                disabled={sandboxBusyId === machine.id}
+                                className="h-7 gap-1 px-2.5 text-xs"
+                                onClick={async () => {
+                                  setSandboxNotice(null);
+                                  setSandboxBusyId(machine.id);
+                                  try {
+                                    const res = await stopCloudSandbox(
+                                      machine.workspaceId,
+                                      machine.ownerUserId
+                                    );
+                                    if (!res.ok && res.error) setSandboxNotice(res.error);
+                                  } finally {
+                                    setSandboxBusyId(null);
+                                  }
+                                }}
+                              >
+                                <PowerIcon aria-hidden="true" className="size-3" />
+                                强制停止
+                              </Button>
+                            )
+                          ) : state === "running" ? (
                             <Button
                               type="button"
                               size="xs"
@@ -511,6 +600,11 @@ export function RuntimesPanel({
                   <TableBody>
                     {localMachines.map((machine) => {
                       const isOnline = machine.status === "online";
+                      const isOwnMachine =
+                        !machine.ownerUserId ||
+                        Boolean(currentUser?.id && machine.ownerUserId === currentUser.id);
+                      const canDeleteMachine = canManageAnyRuntime || isOwnMachine;
+                      const canToggleShare = isOwnMachine && canShareMachine;
                       return (
                         <TableRow key={machine.id}>
                           <TableCell>
@@ -522,10 +616,16 @@ export function RuntimesPanel({
                                 />
                               </span>
                               <div className="min-w-0">
-                                <div className="flex items-center gap-1.5">
+                                <div className="flex flex-wrap items-center gap-1.5">
                                   <span className="truncate text-sm font-medium text-foreground">
                                     {machine.name}
                                   </span>
+                                  <Badge
+                                    variant={machine.visibility === "shared" ? "info" : "outline"}
+                                    size="sm"
+                                  >
+                                    {machine.visibility === "shared" ? "团队共享" : "仅自己可用"}
+                                  </Badge>
                                   {machine.os && (
                                     <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
                                       {machine.os}
@@ -602,31 +702,50 @@ export function RuntimesPanel({
                             </div>
                           </TableCell>
                           <TableCell className="text-right">
-                            <Menu>
-                              <MenuTrigger
-                                render={
-                                  <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="icon-xs"
-                                    aria-label="机器操作"
-                                    className="size-6 text-muted-foreground"
-                                  />
-                                }
-                              >
-                                <EllipsisIcon aria-hidden="true" className="size-3.5" />
-                              </MenuTrigger>
-                              <MenuPopup align="end" className="w-32">
-                                <MenuItem
-                                  closeOnClick
-                                  variant="destructive"
-                                  onClick={() => void deleteRuntimeMachine(machine.id)}
+                            {(canToggleShare || canDeleteMachine) && (
+                              <Menu>
+                                <MenuTrigger
+                                  render={
+                                    <Button
+                                      type="button"
+                                      variant="ghost"
+                                      size="icon-xs"
+                                      aria-label="机器操作"
+                                      className="size-6 text-muted-foreground"
+                                    />
+                                  }
                                 >
-                                  <Trash2Icon aria-hidden="true" className="size-3.5" />
-                                  移除机器
-                                </MenuItem>
-                              </MenuPopup>
-                            </Menu>
+                                  <EllipsisIcon aria-hidden="true" className="size-3.5" />
+                                </MenuTrigger>
+                                <MenuPopup align="end" className="w-40">
+                                  {canToggleShare && (
+                                    <MenuItem
+                                      closeOnClick
+                                      onClick={() =>
+                                        void updateRuntimeMachineVisibility(
+                                          machine.id,
+                                          machine.visibility === "shared" ? "private" : "shared"
+                                        )
+                                      }
+                                    >
+                                      {machine.visibility === "shared"
+                                        ? "设为仅自己可用"
+                                        : "设为团队共享"}
+                                    </MenuItem>
+                                  )}
+                                  {canDeleteMachine && (
+                                    <MenuItem
+                                      closeOnClick
+                                      variant="destructive"
+                                      onClick={() => void deleteRuntimeMachine(machine.id)}
+                                    >
+                                      <Trash2Icon aria-hidden="true" className="size-3.5" />
+                                      移除机器
+                                    </MenuItem>
+                                  )}
+                                </MenuPopup>
+                              </Menu>
+                            )}
                           </TableCell>
                         </TableRow>
                       );
@@ -659,32 +778,42 @@ export function RuntimesPanel({
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {tokens.map((tok) => (
-                      <TableRow key={tok.id}>
-                        <TableCell className="text-xs font-medium text-foreground">
-                          {tok.name}
-                        </TableCell>
-                        <TableCell className="font-mono text-xs text-muted-foreground">
-                          {tok.tokenPrefix}••••
-                        </TableCell>
-                        <TableCell className="text-xs text-muted-foreground">
-                          {tok.lastUsedAt
-                            ? formatRelativeUpdate(tok.lastUsedAt).replace(/^更新于\s*/, "")
-                            : "未使用"}
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="xs"
-                            className="h-6 px-2 text-xs text-muted-foreground hover:text-destructive"
-                            onClick={() => void revokeRuntimeToken(tok.id)}
-                          >
-                            吊销
-                          </Button>
-                        </TableCell>
-                      </TableRow>
-                    ))}
+                    {tokens.map((tok) => {
+                      const isOwnToken =
+                        !tok.ownerUserId ||
+                        Boolean(currentUser?.id && tok.ownerUserId === currentUser.id);
+                      const canRevoke = canManageAnyRuntime || isOwnToken;
+                      return (
+                        <TableRow key={tok.id}>
+                          <TableCell className="text-xs font-medium text-foreground">
+                            {tok.name}
+                          </TableCell>
+                          <TableCell className="font-mono text-xs text-muted-foreground">
+                            {tok.tokenPrefix}••••
+                          </TableCell>
+                          <TableCell className="text-xs text-muted-foreground">
+                            {tok.lastUsedAt
+                              ? formatRelativeUpdate(tok.lastUsedAt).replace(/^更新于\s*/, "")
+                              : "未使用"}
+                          </TableCell>
+                          <TableCell className="text-right">
+                            {canRevoke ? (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="xs"
+                                className="h-6 px-2 text-xs text-muted-foreground hover:text-destructive"
+                                onClick={() => void revokeRuntimeToken(tok.id)}
+                              >
+                                吊销
+                              </Button>
+                            ) : (
+                              <span className="text-[11px] text-muted-foreground">—</span>
+                            )}
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
                   </TableBody>
                 </Table>
               </Frame>

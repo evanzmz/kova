@@ -1,7 +1,7 @@
 "use client";
 
-import { CheckCircle2Icon, PlugIcon, SparklesIcon } from "lucide-react";
-import type { ReactElement } from "react";
+import { CheckCircle2Icon, LockIcon, PlugIcon, SparklesIcon } from "lucide-react";
+import { type ReactElement, useState } from "react";
 import { Badge } from "@/components/ui/badge";
 import { Switch } from "@/components/ui/switch";
 import { ProductBrandIcon } from "@/components/shared/brand-icons";
@@ -11,15 +11,31 @@ import { BUILTIN_CONNECTOR_PRESETS } from "@kova/protocol";
 interface ConnectorsSectionProps {
   workspaceId: string;
   enabledConnectorIds: string[];
-  onToggleConnector: (workspaceId: string, connectorId: string, enabled: boolean) => void;
+  canManage?: boolean;
+  onToggleConnector: (
+    workspaceId: string,
+    connectorId: string,
+    enabled: boolean
+  ) => Promise<{ ok: boolean; error?: string }> | void;
 }
 
 export function ConnectorsSection({
   workspaceId,
   enabledConnectorIds,
+  canManage = true,
   onToggleConnector,
 }: ConnectorsSectionProps): ReactElement {
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const effectiveSet = new Set(enabledConnectorIds);
+
+  const handleToggle = async (connectorId: string, checked: boolean): Promise<void> => {
+    if (!canManage) return;
+    setErrorMsg(null);
+    const result = await onToggleConnector(workspaceId, connectorId, checked);
+    if (result && !result.ok) {
+      setErrorMsg(result.error ?? "更新连接器状态失败");
+    }
+  };
 
   const builtinPresets = BUILTIN_CONNECTOR_PRESETS.filter((item) => item.kind === "builtin");
   const mcpPresets = BUILTIN_CONNECTOR_PRESETS.filter((item) => item.kind === "mcp-preset");
@@ -34,6 +50,19 @@ export function ConnectorsSection({
           连接器」中按当前会话单独开关。
         </p>
       </div>
+
+      {!canManage && (
+        <div className="flex items-center gap-2 rounded-xl border border-dashed bg-muted/20 px-3.5 py-2.5 text-xs text-muted-foreground">
+          <LockIcon aria-hidden="true" className="size-3.5 shrink-0" />
+          <span>当前身份仅可查看已启用的工作区连接器；如需修改全局开关请联系管理员或所有者。</span>
+        </div>
+      )}
+
+      {errorMsg && (
+        <div className="rounded-xl border border-destructive/30 bg-destructive/10 px-3.5 py-2.5 text-xs text-destructive">
+          {errorMsg}
+        </div>
+      )}
 
       {/* Built-in Connectors */}
       <div className="space-y-2.5">
@@ -82,8 +111,9 @@ export function ConnectorsSection({
 
                 <Switch
                   checked={enabled}
+                  disabled={!canManage}
                   aria-label={`启用或停用 ${item.name}`}
-                  onCheckedChange={(checked) => onToggleConnector(workspaceId, item.id, checked)}
+                  onCheckedChange={(checked) => void handleToggle(item.id, checked)}
                 />
               </div>
             );
@@ -133,8 +163,9 @@ export function ConnectorsSection({
 
                 <Switch
                   checked={enabled}
+                  disabled={!canManage}
                   aria-label={`启用或停用 ${item.name}`}
-                  onCheckedChange={(checked) => onToggleConnector(workspaceId, item.id, checked)}
+                  onCheckedChange={(checked) => void handleToggle(item.id, checked)}
                 />
               </div>
             );

@@ -13,6 +13,48 @@ import {
 import type { StreamingDraftState, WorkbenchGet, WorkbenchSet } from "../types";
 
 export function createAgentChatSlice(set: WorkbenchSet, get: WorkbenchGet) {
+  const upsertAgentInStore = (agent: CustomAgentItem): void => {
+    set((state) => {
+      if (!state.store) return state;
+      const existing = state.store.agents ?? [];
+      const idx = existing.findIndex((a) => a.id === agent.id);
+      return {
+        store: {
+          ...state.store,
+          agents:
+            idx >= 0 ? existing.map((a) => (a.id === agent.id ? agent : a)) : [...existing, agent],
+        },
+      };
+    });
+  };
+
+  const mutateAgentShare = async (
+    agentId: string,
+    payload: { action: "request" | "approve" | "reject" | "unshare"; reason?: string }
+  ): Promise<{ ok: boolean; agent?: CustomAgentItem; error?: string }> => {
+    try {
+      const res = await fetch(`/api/agents/${encodeURIComponent(agentId)}/share`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        agent?: CustomAgentItem;
+        error?: string;
+      };
+      if (!res.ok || !data.agent) {
+        return { ok: false, error: data.error ?? `操作智能体分享状态失败 (${res.status})` };
+      }
+      upsertAgentInStore(data.agent);
+      return { ok: true, agent: data.agent };
+    } catch (error) {
+      return {
+        ok: false,
+        error: error instanceof Error ? error.message : "操作智能体分享状态失败",
+      };
+    }
+  };
+
   return {
     draftsByAgentChat: {} as Record<string, ComposerValue>,
     streamingByAgentChat: {} as Record<string, StreamingDraftState>,
@@ -58,6 +100,42 @@ export function createAgentChatSlice(set: WorkbenchSet, get: WorkbenchGet) {
         };
       }
     },
+
+    updateCustomAgent: async (
+      agentId: string,
+      patch: {
+        name?: string;
+        role?: string;
+        systemPrompt?: string;
+        avatarTone?: CustomAgentItem["avatarTone"];
+      }
+    ): Promise<{ ok: boolean; agent?: CustomAgentItem; error?: string }> => {
+      try {
+        const res = await fetch(`/api/agents/${encodeURIComponent(agentId)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(patch),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          agent?: CustomAgentItem;
+          error?: string;
+        };
+        if (!res.ok || !data.agent) {
+          return { ok: false, error: data.error ?? `更新智能体失败 (${res.status})` };
+        }
+        upsertAgentInStore(data.agent);
+        return { ok: true, agent: data.agent };
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : "更新智能体失败" };
+      }
+    },
+
+    requestAgentShare: (agentId: string) => mutateAgentShare(agentId, { action: "request" }),
+
+    reviewAgentShare: (agentId: string, decision: "approve" | "reject", reason?: string) =>
+      mutateAgentShare(agentId, { action: decision, reason }),
+
+    unshareAgent: (agentId: string) => mutateAgentShare(agentId, { action: "unshare" }),
 
     deleteCustomAgent: async (agentId: string): Promise<void> => {
       const response = await fetch(`/api/agents/${encodeURIComponent(agentId)}`, {

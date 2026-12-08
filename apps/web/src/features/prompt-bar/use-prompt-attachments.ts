@@ -29,6 +29,7 @@ interface UsePromptAttachmentsParams {
     roomId?: string;
     taskId?: string;
     sessionId?: string;
+    visibilityScope?: "workspace" | "personal";
   };
   disabled: boolean;
   isBusy: boolean;
@@ -100,6 +101,7 @@ export function usePromptAttachments({
         roomId: uploadContext?.roomId,
         taskId: uploadContext?.taskId,
         sessionId: uploadContext?.sessionId,
+        visibilityScope: uploadContext?.visibilityScope,
       })
         .then((saved) => {
           setPendingUploads((prev) =>

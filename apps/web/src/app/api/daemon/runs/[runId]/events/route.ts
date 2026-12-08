@@ -1,6 +1,6 @@
 import path from "node:path";
 import { NextResponse } from "next/server";
-import { authenticateDaemonRequest } from "@/server/infra/daemon-auth";
+import { authenticateMachineDaemonRequest } from "@/server/infra/daemon-auth";
 import { publishWorkbenchEvent } from "@/server/infra/realtime";
 import { getAgentRunById, touchAgentRunEventActivity } from "@/server/domains/runtimes";
 import {
@@ -24,7 +24,7 @@ export async function POST(
   request: Request,
   context: { params: Promise<{ runId: string }> }
 ): Promise<NextResponse> {
-  const auth = await authenticateDaemonRequest(request);
+  const auth = await authenticateMachineDaemonRequest(request);
   if (!auth) {
     return NextResponse.json({ error: "无效或已吊销的运行时凭证" }, { status: 401 });
   }
@@ -49,12 +49,14 @@ export async function POST(
       if (rawEvent.type === "file_asset" && rawEvent.filePath) {
         const artifact = await registerWorkspaceArtifact({
           workspaceId: run.workspaceId,
+          userId: run.userId,
           rawFilePath: rawEvent.filePath,
           roomId: run.scopeType === "room" ? run.scopeId : undefined,
           taskId: run.taskId,
           sessionId: run.scopeType === "task_session" ? run.scopeId : undefined,
           runId: run.id,
           sourceTool: rawEvent.sourceTool ?? run.provider,
+          isPersonalScope: run.scopeType !== "room",
         }).catch(() => null);
 
         if (run.taskId) {
@@ -84,6 +86,7 @@ export async function POST(
         if (normalized.type === "agent_start") {
           await publishWorkbenchEvent({
             type: "task_session_stream_start",
+            userId: run.userId,
             sessionId: run.scopeId,
             agentName: normalized.agentName,
             agentHandle: normalized.agentHandle,
@@ -95,6 +98,7 @@ export async function POST(
         if (delta) {
           await publishWorkbenchEvent({
             type: "task_session_stream_delta",
+            userId: run.userId,
             sessionId: run.scopeId,
             text: delta,
           });
@@ -104,6 +108,7 @@ export async function POST(
         if (thinkingDelta) {
           await publishWorkbenchEvent({
             type: "task_session_stream_thinking",
+            userId: run.userId,
             sessionId: run.scopeId,
             text: thinkingDelta,
           });
@@ -113,6 +118,7 @@ export async function POST(
         if (trace) {
           await publishWorkbenchEvent({
             type: "task_session_stream_tool",
+            userId: run.userId,
             sessionId: run.scopeId,
             trace,
           });
@@ -125,6 +131,7 @@ export async function POST(
             type: "room_thread_stream_start",
             roomId: thread.roomId,
             threadId: thread.id,
+            userId: thread.createdByUserId,
             agentName: run.agentName || normalized.agentName,
             agentHandle: run.agentHandle || normalized.agentHandle,
             modelLabel: normalized.modelLabel,
@@ -137,6 +144,7 @@ export async function POST(
             type: "room_thread_stream_delta",
             roomId: thread.roomId,
             threadId: thread.id,
+            userId: thread.createdByUserId,
             text: delta,
           });
           continue;
@@ -147,6 +155,7 @@ export async function POST(
             type: "room_thread_stream_thinking",
             roomId: thread.roomId,
             threadId: thread.id,
+            userId: thread.createdByUserId,
             text: thinkingDelta,
           });
           continue;
@@ -157,6 +166,7 @@ export async function POST(
             type: "room_thread_stream_tool",
             roomId: thread.roomId,
             threadId: thread.id,
+            userId: thread.createdByUserId,
             trace,
           });
           if (trace.status === "running") {
@@ -181,12 +191,15 @@ export async function POST(
       } else if (run.scopeType === "room_team_task") {
         const teamTask = await getRoomTeamTaskRecord(run.scopeId);
         if (!teamTask) continue;
+        const parentThread = await getRoomThreadRecord(teamTask.threadId);
+        const threadOwnerId = parentThread?.createdByUserId ?? run.userId;
         if (normalized.type === "agent_start") {
           await publishWorkbenchEvent({
             type: "room_team_task_stream_start",
             roomId: teamTask.roomId,
             threadId: teamTask.threadId,
             taskId: teamTask.id,
+            userId: threadOwnerId,
             agentName: run.agentName || teamTask.assigneeName,
             agentHandle: run.agentHandle || teamTask.assigneeHandle,
             modelLabel: normalized.modelLabel,
@@ -200,6 +213,7 @@ export async function POST(
             roomId: teamTask.roomId,
             threadId: teamTask.threadId,
             taskId: teamTask.id,
+            userId: threadOwnerId,
             text: delta,
           });
           continue;
@@ -211,6 +225,7 @@ export async function POST(
             roomId: teamTask.roomId,
             threadId: teamTask.threadId,
             taskId: teamTask.id,
+            userId: threadOwnerId,
             text: thinkingDelta,
           });
           continue;
@@ -222,6 +237,7 @@ export async function POST(
             roomId: teamTask.roomId,
             threadId: teamTask.threadId,
             taskId: teamTask.id,
+            userId: threadOwnerId,
             trace,
           });
           if (trace.status === "running") {
@@ -235,6 +251,7 @@ export async function POST(
                 type: "room_team_task_updated",
                 roomId: teamTask.roomId,
                 threadId: teamTask.threadId,
+                userId: threadOwnerId,
                 task: updatedTask,
               });
             }

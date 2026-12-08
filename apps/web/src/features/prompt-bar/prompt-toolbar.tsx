@@ -66,13 +66,14 @@ export interface PromptBarInnerToolbarProps {
   prefs?: SessionExecutionPreferences;
   enabledWorkspaceConnectorIds?: string[];
   contextUsage?: ContextUsageSnapshot | null;
+  showModelSelector?: boolean;
   localRuntimeLabel?: string | null;
   localRuntimeBrandHint?: string | null;
   plusMenuOpen: boolean;
   setPlusMenuOpen: (open: boolean) => void;
   modelMenuOpen: boolean;
   setModelMenuOpen: (open: boolean) => void;
-  onSelectModelAndThinking: (patch: {
+  onSelectModelAndThinking?: (patch: {
     providerId: string | null;
     modelId: string | null;
     thinkingLevel?: ThinkingLevel;
@@ -97,6 +98,7 @@ export function PromptBarInnerToolbar({
   prefs,
   enabledWorkspaceConnectorIds,
   contextUsage,
+  showModelSelector = surface !== "room",
   localRuntimeLabel,
   localRuntimeBrandHint,
   plusMenuOpen,
@@ -268,123 +270,98 @@ export function PromptBarInnerToolbar({
           </Button>
         )}
 
-        {isLocalRuntime ? (
-          <div
-            title={`当前由本地 ${localRuntimeLabel} 接管执行`}
-            className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-xs text-muted-foreground"
-          >
-            <ProductBrandIcon hint={localRuntimeBrandHint} className="size-3.5" />
-            <span className="font-medium text-foreground/90">{localRuntimeLabel}</span>
-            <LaptopIcon aria-hidden="true" className="size-3 opacity-70" />
-          </div>
-        ) : effectiveSelection ? (
-          <Menu open={modelMenuOpen} onOpenChange={setModelMenuOpen}>
-            <MenuTrigger
-              render={
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="xs"
-                  className="h-7 max-w-[260px] gap-1.5 rounded-lg px-2 text-xs font-normal text-muted-foreground hover:text-foreground"
-                />
-              }
+        {showModelSelector &&
+          (isLocalRuntime ? (
+            <div
+              title={`当前由本地 ${localRuntimeLabel} 接管执行`}
+              className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-xs text-muted-foreground"
             >
-              <ProductBrandIcon
-                hint={effectiveSelection.provider.preset || effectiveSelection.provider.providerKey}
-                className="size-3.5"
-              />
-              <span className="truncate font-medium text-foreground">
-                {effectiveSelection.model.name}
-              </span>
-              {selectedThinkingMode === "toggle" ? (
-                <span className="shrink-0 font-normal text-muted-foreground">
-                  {isThinkingEnabled ? "思考开" : "思考关"}
+              <ProductBrandIcon hint={localRuntimeBrandHint} className="size-3.5" />
+              <span className="font-medium text-foreground/90">{localRuntimeLabel}</span>
+              <LaptopIcon aria-hidden="true" className="size-3 opacity-70" />
+            </div>
+          ) : effectiveSelection ? (
+            <Menu open={modelMenuOpen} onOpenChange={setModelMenuOpen}>
+              <MenuTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    className="h-7 max-w-[260px] gap-1.5 rounded-lg px-2 text-xs font-normal text-muted-foreground hover:text-foreground"
+                  />
+                }
+              >
+                <ProductBrandIcon
+                  hint={
+                    effectiveSelection.provider.preset || effectiveSelection.provider.providerKey
+                  }
+                  className="size-3.5"
+                />
+                <span className="truncate font-medium text-foreground">
+                  {effectiveSelection.model.name}
                 </span>
-              ) : selectedThinkingMode === "effort" ? (
-                <span className="shrink-0 font-normal text-muted-foreground">
-                  {getThinkingLevelLabel(effectiveThinkingLevel)}
-                </span>
-              ) : null}
-              <ChevronDownIcon aria-hidden="true" className="size-3 shrink-0 opacity-65" />
-            </MenuTrigger>
+                {selectedThinkingMode === "toggle" ? (
+                  <span className="shrink-0 font-normal text-muted-foreground">
+                    {isThinkingEnabled ? "思考开" : "思考关"}
+                  </span>
+                ) : selectedThinkingMode === "effort" ? (
+                  <span className="shrink-0 font-normal text-muted-foreground">
+                    {getThinkingLevelLabel(effectiveThinkingLevel)}
+                  </span>
+                ) : null}
+                <ChevronDownIcon aria-hidden="true" className="size-3 shrink-0 opacity-65" />
+              </MenuTrigger>
 
-            <MenuPopup side="top" align="start" className="w-72">
-              {defaultProvider && (
-                <MenuGroup>
-                  <MenuItem
-                    closeOnClick
-                    onClick={() =>
-                      onSelectModelAndThinking({
-                        providerId: null,
-                        modelId: null,
-                        thinkingLevel: effectiveThinkingLevel,
-                      })
-                    }
-                  >
-                    <ProductBrandIcon
-                      hint={defaultProvider.preset || defaultProvider.providerKey}
-                      className="size-3.5"
-                    />
-                    <span className="min-w-0 flex-1 truncate">
-                      默认（{defaultProviderModelName}）
-                    </span>
-                    {!effectiveSelection.isOverride && (
-                      <CheckIcon aria-hidden="true" className="size-3.5 shrink-0" />
-                    )}
-                  </MenuItem>
-                </MenuGroup>
-              )}
-
-              {enabledProviders.map((provider) => (
-                <Fragment key={provider.id}>
-                  <MenuSeparator />
+              <MenuPopup side="top" align="start" className="w-72">
+                {defaultProvider && (
                   <MenuGroup>
-                    <MenuGroupLabel>{provider.name}</MenuGroupLabel>
-                    {provider.models.map((model) => {
-                      const isSelectedModel =
-                        effectiveSelection.provider.id === provider.id &&
-                        effectiveSelection.model.id === model.id;
-                      const modelThinkingMode = resolveModelThinkingMode(model);
-                      const modelAvailableLevels = resolveAvailableThinkingLevels(model);
-                      const canDisableThinking = modelAvailableLevels.includes("off");
-
-                      if (modelThinkingMode === "none" || modelAvailableLevels.length === 0) {
-                        return (
-                          <MenuItem
-                            key={`${provider.id}:${model.id}`}
-                            closeOnClick
-                            onClick={() =>
-                              onSelectModelAndThinking({
-                                providerId: provider.id,
-                                modelId: model.id,
-                              })
-                            }
-                          >
-                            <ProductBrandIcon
-                              hint={provider.preset || provider.providerKey}
-                              className="size-3.5"
-                            />
-                            <span className="min-w-0 flex-1 truncate">{model.name}</span>
-                            {isSelectedModel && (
-                              <CheckIcon aria-hidden="true" className="size-3.5 shrink-0" />
-                            )}
-                          </MenuItem>
-                        );
+                    <MenuItem
+                      closeOnClick
+                      onClick={() =>
+                        onSelectModelAndThinking?.({
+                          providerId: null,
+                          modelId: null,
+                          thinkingLevel: effectiveThinkingLevel,
+                        })
                       }
+                    >
+                      <ProductBrandIcon
+                        hint={defaultProvider.preset || defaultProvider.providerKey}
+                        className="size-3.5"
+                      />
+                      <span className="min-w-0 flex-1 truncate">
+                        默认（{defaultProviderModelName}）
+                      </span>
+                      {!effectiveSelection.isOverride && (
+                        <CheckIcon aria-hidden="true" className="size-3.5 shrink-0" />
+                      )}
+                    </MenuItem>
+                  </MenuGroup>
+                )}
 
-                      if (modelThinkingMode === "toggle") {
-                        const toggleOnLevel: ThinkingLevel =
-                          modelAvailableLevels.find((lv) => lv !== "off") ?? "medium";
-                        if (!canDisableThinking) {
+                {enabledProviders.map((provider) => (
+                  <Fragment key={provider.id}>
+                    <MenuSeparator />
+                    <MenuGroup>
+                      <MenuGroupLabel>{provider.name}</MenuGroupLabel>
+                      {provider.models.map((model) => {
+                        const isSelectedModel =
+                          effectiveSelection.provider.id === provider.id &&
+                          effectiveSelection.model.id === model.id;
+                        const modelThinkingMode = resolveModelThinkingMode(model);
+                        const modelAvailableLevels = resolveAvailableThinkingLevels(model);
+                        const canDisableThinking = modelAvailableLevels.includes("off");
+
+                        if (modelThinkingMode === "none" || modelAvailableLevels.length === 0) {
                           return (
                             <MenuItem
                               key={`${provider.id}:${model.id}`}
                               closeOnClick
                               onClick={() =>
-                                onSelectModelAndThinking({
+                                onSelectModelAndThinking?.({
                                   providerId: provider.id,
                                   modelId: model.id,
-                                  thinkingLevel: toggleOnLevel,
                                 })
                               }
                             >
@@ -393,13 +370,102 @@ export function PromptBarInnerToolbar({
                                 className="size-3.5"
                               />
                               <span className="min-w-0 flex-1 truncate">{model.name}</span>
-                              <span className="text-[11px] text-muted-foreground">常驻思考</span>
                               {isSelectedModel && (
                                 <CheckIcon aria-hidden="true" className="size-3.5 shrink-0" />
                               )}
                             </MenuItem>
                           );
                         }
+
+                        if (modelThinkingMode === "toggle") {
+                          const toggleOnLevel: ThinkingLevel =
+                            modelAvailableLevels.find((lv) => lv !== "off") ?? "medium";
+                          if (!canDisableThinking) {
+                            return (
+                              <MenuItem
+                                key={`${provider.id}:${model.id}`}
+                                closeOnClick
+                                onClick={() =>
+                                  onSelectModelAndThinking?.({
+                                    providerId: provider.id,
+                                    modelId: model.id,
+                                    thinkingLevel: toggleOnLevel,
+                                  })
+                                }
+                              >
+                                <ProductBrandIcon
+                                  hint={provider.preset || provider.providerKey}
+                                  className="size-3.5"
+                                />
+                                <span className="min-w-0 flex-1 truncate">{model.name}</span>
+                                <span className="text-[11px] text-muted-foreground">常驻思考</span>
+                                {isSelectedModel && (
+                                  <CheckIcon aria-hidden="true" className="size-3.5 shrink-0" />
+                                )}
+                              </MenuItem>
+                            );
+                          }
+                          return (
+                            <MenuSub key={`${provider.id}:${model.id}`}>
+                              <MenuSubTrigger>
+                                <ProductBrandIcon
+                                  hint={provider.preset || provider.providerKey}
+                                  className="size-3.5"
+                                />
+                                <span className="min-w-0 flex-1 truncate">{model.name}</span>
+                                <span className="me-1 text-xs text-muted-foreground">
+                                  {isSelectedModel ? (isThinkingEnabled ? "思考开" : "思考关") : ""}
+                                </span>
+                                {isSelectedModel && (
+                                  <CheckIcon
+                                    aria-hidden="true"
+                                    className="me-0.5 size-3.5 shrink-0"
+                                  />
+                                )}
+                              </MenuSubTrigger>
+                              <MenuSubPopup className="w-44">
+                                <MenuGroup>
+                                  <MenuGroupLabel>思考模式</MenuGroupLabel>
+                                  <MenuItem
+                                    closeOnClick
+                                    onClick={() =>
+                                      onSelectModelAndThinking?.({
+                                        providerId: provider.id,
+                                        modelId: model.id,
+                                        thinkingLevel: toggleOnLevel,
+                                      })
+                                    }
+                                  >
+                                    <span className="min-w-0 flex-1 truncate">开启思考</span>
+                                    {isSelectedModel && isThinkingEnabled && (
+                                      <CheckIcon aria-hidden="true" className="size-3.5 shrink-0" />
+                                    )}
+                                  </MenuItem>
+                                  <MenuItem
+                                    closeOnClick
+                                    onClick={() =>
+                                      onSelectModelAndThinking?.({
+                                        providerId: provider.id,
+                                        modelId: model.id,
+                                        thinkingLevel: "off",
+                                      })
+                                    }
+                                  >
+                                    <span className="min-w-0 flex-1 truncate">关闭思考</span>
+                                    {isSelectedModel && !isThinkingEnabled && (
+                                      <CheckIcon aria-hidden="true" className="size-3.5 shrink-0" />
+                                    )}
+                                  </MenuItem>
+                                </MenuGroup>
+                              </MenuSubPopup>
+                            </MenuSub>
+                          );
+                        }
+
+                        const effortOptions = ALL_THINKING_LEVEL_OPTIONS.filter((opt) =>
+                          modelAvailableLevels.includes(opt.value)
+                        );
+
                         return (
                           <MenuSub key={`${provider.id}:${model.id}`}>
                             <MenuSubTrigger>
@@ -409,7 +475,9 @@ export function PromptBarInnerToolbar({
                               />
                               <span className="min-w-0 flex-1 truncate">{model.name}</span>
                               <span className="me-1 text-xs text-muted-foreground">
-                                {isSelectedModel ? (isThinkingEnabled ? "思考开" : "思考关") : ""}
+                                {isSelectedModel
+                                  ? getThinkingLevelLabel(effectiveThinkingLevel)
+                                  : ""}
                               </span>
                               {isSelectedModel && (
                                 <CheckIcon
@@ -418,120 +486,65 @@ export function PromptBarInnerToolbar({
                                 />
                               )}
                             </MenuSubTrigger>
-                            <MenuSubPopup className="w-44">
+                            <MenuSubPopup className="w-52">
                               <MenuGroup>
-                                <MenuGroupLabel>思考模式</MenuGroupLabel>
-                                <MenuItem
-                                  closeOnClick
-                                  onClick={() =>
-                                    onSelectModelAndThinking({
-                                      providerId: provider.id,
-                                      modelId: model.id,
-                                      thinkingLevel: toggleOnLevel,
-                                    })
-                                  }
-                                >
-                                  <span className="min-w-0 flex-1 truncate">开启思考</span>
-                                  {isSelectedModel && isThinkingEnabled && (
-                                    <CheckIcon aria-hidden="true" className="size-3.5 shrink-0" />
-                                  )}
-                                </MenuItem>
-                                <MenuItem
-                                  closeOnClick
-                                  onClick={() =>
-                                    onSelectModelAndThinking({
-                                      providerId: provider.id,
-                                      modelId: model.id,
-                                      thinkingLevel: "off",
-                                    })
-                                  }
-                                >
-                                  <span className="min-w-0 flex-1 truncate">关闭思考</span>
-                                  {isSelectedModel && !isThinkingEnabled && (
-                                    <CheckIcon aria-hidden="true" className="size-3.5 shrink-0" />
-                                  )}
-                                </MenuItem>
+                                <MenuGroupLabel>思考强度 · Thinking effort</MenuGroupLabel>
+                                {effortOptions.map((opt) => {
+                                  const isActiveChoice =
+                                    isSelectedModel && effectiveThinkingLevel === opt.value;
+                                  return (
+                                    <MenuItem
+                                      key={opt.value}
+                                      closeOnClick
+                                      onClick={() =>
+                                        onSelectModelAndThinking?.({
+                                          providerId: provider.id,
+                                          modelId: model.id,
+                                          thinkingLevel: opt.value,
+                                        })
+                                      }
+                                    >
+                                      <span className="min-w-0 flex-1 truncate">{opt.label}</span>
+                                      <span className="text-[11px] text-muted-foreground">
+                                        {opt.englishLabel}
+                                      </span>
+                                      {isActiveChoice && (
+                                        <CheckIcon
+                                          aria-hidden="true"
+                                          className="size-3.5 shrink-0"
+                                        />
+                                      )}
+                                    </MenuItem>
+                                  );
+                                })}
                               </MenuGroup>
                             </MenuSubPopup>
                           </MenuSub>
                         );
-                      }
+                      })}
+                    </MenuGroup>
+                  </Fragment>
+                ))}
 
-                      const effortOptions = ALL_THINKING_LEVEL_OPTIONS.filter((opt) =>
-                        modelAvailableLevels.includes(opt.value)
-                      );
-
-                      return (
-                        <MenuSub key={`${provider.id}:${model.id}`}>
-                          <MenuSubTrigger>
-                            <ProductBrandIcon
-                              hint={provider.preset || provider.providerKey}
-                              className="size-3.5"
-                            />
-                            <span className="min-w-0 flex-1 truncate">{model.name}</span>
-                            <span className="me-1 text-xs text-muted-foreground">
-                              {isSelectedModel ? getThinkingLevelLabel(effectiveThinkingLevel) : ""}
-                            </span>
-                            {isSelectedModel && (
-                              <CheckIcon aria-hidden="true" className="me-0.5 size-3.5 shrink-0" />
-                            )}
-                          </MenuSubTrigger>
-                          <MenuSubPopup className="w-52">
-                            <MenuGroup>
-                              <MenuGroupLabel>思考强度 · Thinking effort</MenuGroupLabel>
-                              {effortOptions.map((opt) => {
-                                const isActiveChoice =
-                                  isSelectedModel && effectiveThinkingLevel === opt.value;
-                                return (
-                                  <MenuItem
-                                    key={opt.value}
-                                    closeOnClick
-                                    onClick={() =>
-                                      onSelectModelAndThinking({
-                                        providerId: provider.id,
-                                        modelId: model.id,
-                                        thinkingLevel: opt.value,
-                                      })
-                                    }
-                                  >
-                                    <span className="min-w-0 flex-1 truncate">{opt.label}</span>
-                                    <span className="text-[11px] text-muted-foreground">
-                                      {opt.englishLabel}
-                                    </span>
-                                    {isActiveChoice && (
-                                      <CheckIcon aria-hidden="true" className="size-3.5 shrink-0" />
-                                    )}
-                                  </MenuItem>
-                                );
-                              })}
-                            </MenuGroup>
-                          </MenuSubPopup>
-                        </MenuSub>
-                      );
-                    })}
-                  </MenuGroup>
-                </Fragment>
-              ))}
-
-              <MenuSeparator />
-              <MenuItem closeOnClick onClick={() => onOpenSettings("providers")}>
-                <SettingsIcon aria-hidden="true" className="size-3.5 text-muted-foreground" />
-                模型服务商设置…
-              </MenuItem>
-            </MenuPopup>
-          </Menu>
-        ) : (
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            onClick={() => onOpenSettings("providers")}
-            className="h-7 gap-1.5 rounded-lg px-2 text-xs text-amber-700 hover:bg-amber-500/10 dark:text-amber-300"
-          >
-            <SettingsIcon aria-hidden="true" className="size-3.5" />
-            <span>配置模型服务商</span>
-          </Button>
-        )}
+                <MenuSeparator />
+                <MenuItem closeOnClick onClick={() => onOpenSettings("providers")}>
+                  <SettingsIcon aria-hidden="true" className="size-3.5 text-muted-foreground" />
+                  模型服务商设置…
+                </MenuItem>
+              </MenuPopup>
+            </Menu>
+          ) : (
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              onClick={() => onOpenSettings("providers")}
+              className="h-7 gap-1.5 rounded-lg px-2 text-xs text-amber-700 hover:bg-amber-500/10 dark:text-amber-300"
+            >
+              <SettingsIcon aria-hidden="true" className="size-3.5" />
+              <span>配置模型服务商</span>
+            </Button>
+          ))}
       </ComposerActionGroup>
 
       <ComposerActionGroup align="end" className="gap-1.5">

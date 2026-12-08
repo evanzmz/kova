@@ -48,11 +48,18 @@ import {
 } from "@/lib/file-upload";
 import { cn } from "@/lib/utils";
 import type { Room, TaskItem, Workspace } from "@/types/workbench";
-import type { WorkspaceFileItem, WorkspaceFileKind } from "@kova/protocol";
+import {
+  hasWorkspacePermission,
+  type WorkspaceFileItem,
+  type WorkspaceFileKind,
+  type WorkspaceRole,
+} from "@kova/protocol";
 import { FilePreviewDialog, type PreviewableFileRef } from "./file-preview-dialog";
 
 interface WorkspaceFilesPanelProps {
   workspace: Workspace;
+  currentUserId?: string;
+  currentRole?: WorkspaceRole;
   files: WorkspaceFileItem[];
   roomsById: Record<string, Room>;
   tasksById: Record<string, TaskItem>;
@@ -78,6 +85,8 @@ function renderFileTypeIcon(mimeType: string, filename: string): ReactElement {
 
 export function WorkspaceFilesPanel({
   workspace,
+  currentUserId,
+  currentRole = "owner",
   files,
   roomsById,
   tasksById,
@@ -86,6 +95,9 @@ export function WorkspaceFilesPanel({
   onOpenRoomTab,
   onOpenTaskTab,
 }: WorkspaceFilesPanelProps): ReactElement {
+  const canDeleteAnyFile = hasWorkspacePermission(currentRole, "file:delete_any");
+  const canDeleteFile = (file: WorkspaceFileItem): boolean =>
+    canDeleteAnyFile || Boolean(currentUserId && (!file.userId || file.userId === currentUserId));
   const [kindFilter, setKindFilter] = useState<WorkspaceFileKind | "all">("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [uploadingCount, setUploadingCount] = useState(0);
@@ -529,22 +541,24 @@ export function WorkspaceFilesPanel({
                           </a>
                         </div>
 
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon-xs"
-                          disabled={deletingId === file.id}
-                          aria-label={`删除 ${file.filename}`}
-                          title="删除文件"
-                          onClick={() => void handleDelete(file)}
-                          className="text-muted-foreground hover:text-destructive"
-                        >
-                          {deletingId === file.id ? (
-                            <Loader2Icon aria-hidden="true" className="size-3 animate-spin" />
-                          ) : (
-                            <Trash2Icon aria-hidden="true" className="size-3" />
-                          )}
-                        </Button>
+                        {canDeleteFile(file) && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-xs"
+                            disabled={deletingId === file.id}
+                            aria-label={`删除 ${file.filename}`}
+                            title="删除文件"
+                            onClick={() => void handleDelete(file)}
+                            className="text-muted-foreground hover:text-destructive"
+                          >
+                            {deletingId === file.id ? (
+                              <Loader2Icon aria-hidden="true" className="size-3 animate-spin" />
+                            ) : (
+                              <Trash2Icon aria-hidden="true" className="size-3" />
+                            )}
+                          </Button>
+                        )}
                       </div>
                     </div>
                   </div>

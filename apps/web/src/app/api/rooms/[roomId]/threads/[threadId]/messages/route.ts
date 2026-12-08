@@ -1,13 +1,7 @@
 import { NextResponse } from "next/server";
+import { requireAuthContext, requireRoomThreadAccess } from "@/server/domains/auth/guard";
+import { authErrorResponse } from "@/server/domains/auth/session";
 import {
-  authErrorResponse,
-  requireAuthUser,
-  requireRoomMember,
-  requireWorkspaceMember,
-} from "@/server/domains/auth/session";
-import { getRoomRecord } from "@/server/domains/rooms/repo";
-import {
-  getRoomThreadInRoom,
   listRoomTeamTasksByThread,
   listRoomThreadMessages,
 } from "@/server/domains/rooms/threads-repo";
@@ -15,23 +9,13 @@ import { createRoomThreadMessageStreamResponse } from "@/server/domains/rooms/th
 import type { ThinkingLevel } from "@kova/protocol";
 
 export async function GET(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ roomId: string; threadId: string }> }
 ): Promise<NextResponse> {
   try {
-    const user = await requireAuthUser();
+    const ctx = await requireAuthContext(request);
     const { roomId, threadId } = await context.params;
-    const room = await getRoomRecord(roomId);
-    if (!room) {
-      return NextResponse.json({ error: "群聊不存在" }, { status: 404 });
-    }
-    await requireWorkspaceMember(user.id, room.workspaceId);
-    requireRoomMember(room, user.id);
-
-    const thread = await getRoomThreadInRoom(room.id, threadId);
-    if (!thread) {
-      return NextResponse.json({ error: "二级会话不存在" }, { status: 404 });
-    }
+    const { thread } = await requireRoomThreadAccess(ctx, roomId, threadId);
 
     const [messages, tasks] = await Promise.all([
       listRoomThreadMessages(thread.id),
@@ -59,14 +43,9 @@ export async function POST(
   context: { params: Promise<{ roomId: string; threadId: string }> }
 ): Promise<Response> {
   try {
-    const user = await requireAuthUser();
+    const ctx = await requireAuthContext(request);
     const { roomId, threadId } = await context.params;
-    const room = await getRoomRecord(roomId);
-    if (!room) {
-      return Response.json({ error: "群聊不存在" }, { status: 404 });
-    }
-    await requireWorkspaceMember(user.id, room.workspaceId);
-    requireRoomMember(room, user.id);
+    const { room } = await requireRoomThreadAccess(ctx, roomId, threadId);
 
     let body: SendThreadMessageBody;
     try {
@@ -75,10 +54,10 @@ export async function POST(
       return Response.json({ error: "请求体格式无效" }, { status: 400 });
     }
 
-    return createRoomThreadMessageStreamResponse({
+    return await createRoomThreadMessageStreamResponse({
       roomId: room.id,
       threadId,
-      user,
+      user: ctx.user,
       content: body.content ?? "",
       attachmentFileIds: body.attachmentFileIds,
       modelOverride: body.modelOverride ?? null,

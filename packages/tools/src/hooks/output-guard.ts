@@ -31,9 +31,12 @@ function sanitizeText(raw: string, secrets: string[]): { text: string; changed: 
 export function registerOutputGuardHook(pi: PiExtensionAPI, getCtx: () => KovaToolContext): void {
   pi.on("tool_result", (event) => {
     const ctx = getCtx();
-    const secrets = [ctx.runtimeToken, process.env.KOVA_RUNTIME_TOKEN].filter(
-      (s): s is string => typeof s === "string" && s.trim().length >= 8
-    );
+    const secrets = [
+      ctx.runToken,
+      process.env.KOVA_RUN_JWT,
+      ctx.runtimeToken,
+      process.env.KOVA_RUNTIME_TOKEN,
+    ].filter((s): s is string => typeof s === "string" && s.trim().length >= 8);
 
     let modified = false;
     const nextContent: PiContentBlock[] = event.content.map((block) => {

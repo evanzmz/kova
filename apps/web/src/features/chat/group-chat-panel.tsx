@@ -14,6 +14,7 @@ import {
   HashIcon,
   HistoryIcon,
   Loader2Icon,
+  LockIcon,
   MegaphoneIcon,
   ReplyIcon,
   Settings2Icon,
@@ -28,9 +29,13 @@ import { ChatDatePill } from "@/components/chat/chat-date-pill";
 import { ChatMessage } from "@/components/chat/chat-message";
 import { ChatMessageText } from "@/components/chat/chat-message-text";
 import { ChatExecutionTrace } from "@/components/chat/chat-execution-trace";
+import { ChatResponseActions } from "@/components/chat/chat-response-actions";
 import { ChatTypingIndicator } from "@/components/chat/chat-typing-indicator";
 import { useChatScroll } from "@/components/chat/hooks/use-chat-scroll";
 import { ProductBrandIcon } from "@/components/shared/brand-icons";
+import { isKovaAgentIdentity, KovaAvatar } from "@/components/shared/kova-mascot";
+import { MarkdownContent } from "@/components/shared/markdown-content";
+import { UserAvatar } from "@/components/shared/user-avatar";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import type { ComposerItemValue, ComposerTrigger, ComposerValue } from "@/components/ui/composer";
 import { Drawer, DrawerPopup } from "@/components/ui/drawer";
@@ -39,16 +44,19 @@ import { AgentPromptBar } from "@/features/prompt-bar/agent-prompt-bar";
 import { PromptStatusBanners } from "@/features/prompt-bar/prompt-status-banners";
 import { useMediaQuery } from "@/hooks/use-media-query";
 import { cn } from "@/lib/utils";
-import type {
-  ContextUsageSnapshot,
-  MessageAttachment,
-  ModelProviderItem,
-  SessionExecutionPreferences,
-  ThinkingLevel,
-  WorkspaceMemberItem,
+import {
+  hasWorkspacePermission,
+  type ContextUsageSnapshot,
+  type MessageAttachment,
+  type ModelProviderItem,
+  type SessionExecutionPreferences,
+  type ThinkingLevel,
+  type WorkspaceMemberItem,
+  type WorkspaceRole,
 } from "@kova/protocol";
 import type {
   CreateTaskInput,
+  RoomRightPanelMode,
   StreamingDraftState,
   UpdateTaskPatch,
 } from "@/stores/workbench/types";
@@ -71,13 +79,15 @@ import { RoomSidePanel, type RoomSidePanelTab } from "./room-side-panel";
 import { RoomThreadPanel } from "./room-thread-panel";
 import { RoomThreadRail } from "./room-thread-rail";
 
-type RightPanelMode =
-  { kind: "tab"; tab: RoomSidePanelTab } | { kind: "thread"; threadId: string } | null;
-
 interface GroupChatPanelProps {
   room: Room;
   currentUserId?: string;
+  currentRole?: WorkspaceRole;
   canDeleteRoom: boolean;
+  rightPanelMode?: RoomRightPanelMode;
+  onRightPanelModeChange?: (mode: RoomRightPanelMode) => void;
+  highlightedExternalMessageId?: string;
+  onOpenThreadInTab?: (threadId: string) => void;
   workspaceAgents: CustomAgentItem[];
   workspaceMachines: RuntimeMachineItem[];
   workspaceMembers: WorkspaceMemberItem[];
@@ -88,6 +98,7 @@ interface GroupChatPanelProps {
   threads: RoomThreadItem[];
   teamTasksByThread: Record<string, RoomTeamTaskItem[]>;
   threadMessagesByThread: Record<string, RoomThreadMessageItem[]>;
+  loadingByThread?: Record<string, boolean>;
   streaming: StreamingDraftState | null;
   streamingByThread: Record<string, StreamingDraftState>;
   streamingByTeamTask: Record<string, StreamingDraftState>;
@@ -187,7 +198,12 @@ function getAvatarToneClass(kind: "human" | "agent"): string {
 export function GroupChatPanel({
   room,
   currentUserId,
+  currentRole = "owner",
   canDeleteRoom,
+  rightPanelMode,
+  onRightPanelModeChange,
+  highlightedExternalMessageId,
+  onOpenThreadInTab,
   workspaceAgents,
   workspaceMachines,
   workspaceMembers,
@@ -198,6 +214,7 @@ export function GroupChatPanel({
   threads,
   teamTasksByThread,
   threadMessagesByThread,
+  loadingByThread,
   streaming,
   streamingByThread,
   streamingByTeamTask,
@@ -239,13 +256,25 @@ export function GroupChatPanel({
   onResetRoom,
 }: GroupChatPanelProps): ReactElement {
   const isDesktop = useMediaQuery("lg");
-  const [panelModeOverride, setPanelModeOverride] = useState<RightPanelMode | undefined>(undefined);
-  const activePanelMode: RightPanelMode =
-    panelModeOverride !== undefined
-      ? panelModeOverride
+  const [localPanelMode, setLocalPanelMode] = useState<RoomRightPanelMode | undefined>(undefined);
+  const effectiveOverride = onRightPanelModeChange !== undefined ? rightPanelMode : localPanelMode;
+  const activePanelMode: RoomRightPanelMode =
+    effectiveOverride !== undefined
+      ? effectiveOverride
       : isDesktop
         ? { kind: "tab", tab: "tasks" }
         : null;
+
+  const setPanelMode = (
+    next: RoomRightPanelMode | ((prev: RoomRightPanelMode) => RoomRightPanelMode)
+  ): void => {
+    const resolved = typeof next === "function" ? next(activePanelMode) : next;
+    if (onRightPanelModeChange) {
+      onRightPanelModeChange(resolved);
+    } else {
+      setLocalPanelMode(resolved);
+    }
+  };
 
   const activePanelTab: RoomSidePanelTab | null =
     activePanelMode?.kind === "tab" ? activePanelMode.tab : null;
@@ -260,13 +289,17 @@ export function GroupChatPanel({
     return map;
   }, [threads]);
 
-  const activeThread = activeThreadId ? (threadsById[activeThreadId] ?? null) : null;
+  const isOwnThread = (thread?: RoomThreadItem | null): boolean =>
+    Boolean(thread && (!currentUserId || thread.createdByUserId === currentUserId));
+
+  const candidateThread = activeThreadId ? (threadsById[activeThreadId] ?? null) : null;
+  const activeThread = isOwnThread(candidateThread) ? candidateThread : null;
 
   useEffect(() => {
-    if (!activeThreadId) return;
-    void onLoadThreadMessages(activeThreadId);
+    if (!activeThread) return;
+    void onLoadThreadMessages(activeThread.id);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [activeThreadId]);
+  }, [activeThread?.id]);
 
   const roomTasks = useMemo(
     () => tasks.filter((task) => task.roomId === room.id),
@@ -285,6 +318,16 @@ export function GroupChatPanel({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [highlightedMsgId, setHighlightedMsgId] = useState<string | null>(null);
   const messageNodeMapRef = useRef<Map<string, HTMLDivElement>>(new Map());
+  const effectiveHighlightedMsgId = highlightedMsgId ?? highlightedExternalMessageId ?? null;
+
+  useEffect(() => {
+    if (!highlightedExternalMessageId) return;
+    const timer = requestAnimationFrame(() => {
+      const node = messageNodeMapRef.current.get(highlightedExternalMessageId);
+      node?.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+    return () => cancelAnimationFrame(timer);
+  }, [highlightedExternalMessageId]);
 
   const scrollToMessage = (messageId: string): void => {
     const node = messageNodeMapRef.current.get(messageId);
@@ -312,25 +355,50 @@ export function GroupChatPanel({
   const autoReplyAi = aiReplyMode === "auto";
   const isBusy = Boolean(streaming);
   const memberHandles = useMemo(() => room.members.map((m) => m.handle), [room.members]);
+  const workspaceMembersByUserId = useMemo(() => {
+    const map = new Map<string, WorkspaceMemberItem>();
+    for (const member of workspaceMembers) {
+      map.set(member.userId, member);
+    }
+    return map;
+  }, [workspaceMembers]);
 
   const mentionTriggers = useMemo<readonly ComposerTrigger[]>(() => {
-    const items: ComposerItemValue[] = room.members.map((member) => ({
-      id: member.id,
-      label: member.handle,
-      description:
-        member.kind === "agent"
-          ? `${member.name}${member.role ? ` · ${member.role}` : " · AI 智能体"}`
-          : member.name,
-      kind: member.kind,
-      data: member.name,
-    }));
+    const items: ComposerItemValue[] = room.members.map((member) => {
+      const wsMember =
+        member.kind === "human" ? workspaceMembersByUserId.get(member.id) : undefined;
+      return {
+        id: member.id,
+        label: member.handle,
+        description:
+          member.kind === "agent"
+            ? `${member.name}${member.role ? ` · ${member.role}` : " · AI 智能体"}`
+            : (wsMember?.name ?? member.name),
+        icon:
+          member.kind === "human" ? (
+            <UserAvatar
+              name={wsMember?.name ?? member.name}
+              avatar={wsMember?.avatar ?? member.avatar}
+              avatarText={wsMember?.avatarText ?? member.avatarText}
+              avatarTone={wsMember?.avatarTone ?? member.avatarTone}
+              decorative
+              className="size-5 shrink-0"
+              fallbackClassName="text-[10px]"
+            />
+          ) : isKovaAgentIdentity(member) ? (
+            <KovaAvatar className="size-5" />
+          ) : undefined,
+        kind: member.kind,
+        data: wsMember?.name ?? member.name,
+      };
+    });
     return [
       {
         character: "@",
         items,
       },
     ];
-  }, [room.members]);
+  }, [room.members, workspaceMembersByUserId]);
 
   const layoutKey = `${room.id}:${messages.length}:${streaming?.content.length ?? 0}:${streaming?.toolCalls.length ?? 0}`;
   const scroll = useChatScroll({
@@ -378,37 +446,39 @@ export function GroupChatPanel({
   };
 
   const handleToggleHeaderTab = (tab: RoomSidePanelTab): void => {
-    setPanelModeOverride(activePanelTab === tab ? null : { kind: "tab", tab });
+    setPanelMode(activePanelTab === tab ? null : { kind: "tab", tab });
   };
 
   const handleOpenThread = (threadId: string): void => {
-    setPanelModeOverride((prev) =>
+    if (!isOwnThread(threadsById[threadId])) return;
+    setPanelMode((prev) =>
       prev?.kind === "thread" && prev.threadId === threadId ? null : { kind: "thread", threadId }
     );
   };
 
   const handleOpenThreadExplicit = (threadId: string): void => {
-    setPanelModeOverride({ kind: "thread", threadId });
+    if (!isOwnThread(threadsById[threadId])) return;
+    setPanelMode({ kind: "thread", threadId });
   };
 
   const handlePromoteToThread = async (messageId: string): Promise<void> => {
     const res = await onPromoteMessageToThread(messageId);
     if (res.ok && res.thread) {
-      setPanelModeOverride({ kind: "thread", threadId: res.thread.id });
+      setPanelMode({ kind: "thread", threadId: res.thread.id });
     }
   };
 
   const handleJumpToMessage = (messageId: string): void => {
     scrollToMessage(messageId);
     if (!isDesktop) {
-      setPanelModeOverride(null);
+      setPanelMode(null);
     }
   };
 
   const handleOpenRoomTask = (task: TaskItem): void => {
     onOpenTask(task);
     if (!isDesktop) {
-      setPanelModeOverride(null);
+      setPanelMode(null);
     }
   };
 
@@ -431,7 +501,7 @@ export function GroupChatPanel({
     );
     onDraftChange(nextParts);
     if (!isDesktop) {
-      setPanelModeOverride(null);
+      setPanelMode(null);
     }
   };
 
@@ -475,6 +545,7 @@ export function GroupChatPanel({
             thread={activeThread}
             teamTasks={teamTasksByThread[activeThread.id] ?? []}
             messages={threadMessagesByThread[activeThread.id] ?? []}
+            isLoadingMessages={Boolean(loadingByThread?.[activeThread.id])}
             streaming={streamingByThread[activeThread.id] ?? null}
             streamingByTeamTask={streamingByTeamTask}
             errorBanner={errorByThread[activeThread.id] ?? null}
@@ -497,21 +568,31 @@ export function GroupChatPanel({
             onPublishShare={(content) => onPublishThreadShare(activeThread.id, content)}
             onOpenSettingsTab={execProps.onOpenSettingsTab}
             onJumpToTriggerMessage={handleJumpToMessage}
-            onClose={() => setPanelModeOverride(null)}
+            onRetryLoad={() => void onLoadThreadMessages(activeThread.id)}
+            onOpenInTab={
+              onOpenThreadInTab
+                ? () => {
+                    onOpenThreadInTab(activeThread.id);
+                    setPanelMode(null);
+                  }
+                : undefined
+            }
+            onClose={() => setPanelMode(null)}
           />
         );
       })()
     ) : activePanelTab !== null ? (
       <RoomSidePanel
         tab={activePanelTab}
-        onTabChange={(nextTab) => setPanelModeOverride({ kind: "tab", tab: nextTab })}
-        onClose={() => setPanelModeOverride(null)}
+        onTabChange={(nextTab) => setPanelMode({ kind: "tab", tab: nextTab })}
+        onClose={() => setPanelMode(null)}
         room={room}
         messages={messages}
         tasks={roomTasks}
         sessionCountByTaskId={sessionCountByTaskId}
         defaultAssigneeName={defaultAssigneeName}
         currentUserId={currentUserId}
+        currentRole={currentRole}
         canDeleteRoom={canDeleteRoom}
         isBusy={isBusy}
         workspaceAgents={workspaceAgents}
@@ -649,16 +730,20 @@ export function GroupChatPanel({
                 const linkedThread = message.threadId ? threadsById[message.threadId] : undefined;
 
                 if (message.messageType === "thread_card" && message.threadId) {
+                  const canAccessThread = isOwnThread(linkedThread);
+                  const creatorName = linkedThread?.createdByName || message.replyTo?.senderName;
                   const isTeamCard = linkedThread?.kind === "team";
                   const cardTeamTasks = isTeamCard
                     ? (teamTasksByThread[message.threadId] ?? [])
                     : [];
-                  const threadStream = streamingByThread[message.threadId];
+                  const threadStream = canAccessThread
+                    ? streamingByThread[message.threadId]
+                    : undefined;
                   const hasRunningWorker = cardTeamTasks.some(
                     (t) =>
                       t.status === "running" ||
                       t.status === "queued" ||
-                      Boolean(streamingByTeamTask[t.id])
+                      Boolean(canAccessThread && streamingByTeamTask[t.id])
                   );
                   const isThreadRunning =
                     linkedThread?.status === "running" || Boolean(threadStream) || hasRunningWorker;
@@ -677,14 +762,204 @@ export function GroupChatPanel({
                   const liveStatus = isThreadRunning
                     ? isTeamCard && effectiveSubtasks > 0
                       ? `并行协作中 · ${completedSubtasks}/${effectiveSubtasks} 完成`
-                      : activeTool
+                      : canAccessThread && activeTool
                         ? `正在执行 ${activeTool.name.replace(/^mcp__kova__/, "")}…`
-                        : linkedThread?.statusSummary || "正在处理中…"
+                        : (canAccessThread ? linkedThread?.statusSummary : undefined) ||
+                          "正在处理中…"
                     : isThreadFailed
-                      ? linkedThread?.error || linkedThread?.statusSummary || "执行失败"
+                      ? canAccessThread
+                        ? linkedThread?.error || linkedThread?.statusSummary || "执行失败"
+                        : linkedThread?.teamPhase === "waiting_human"
+                          ? "等待发起人处理"
+                          : "执行失败"
                       : isThreadShared
                         ? "已将总结分享到群聊"
-                        : linkedThread?.statusSummary || "已完成处理，点击查看详情";
+                        : canAccessThread
+                          ? linkedThread?.statusSummary || "已完成处理，点击查看详情"
+                          : "已完成处理，等待发起人分享";
+
+                  const cardHeaderContent = (
+                    <>
+                      <div className="relative flex size-9 shrink-0 items-center justify-center rounded-full">
+                        {isThreadRunning ? (
+                          <span
+                            aria-hidden="true"
+                            className="absolute inset-0 rounded-full bg-[conic-gradient(from_0deg,theme(colors.violet.500),theme(colors.sky.400),theme(colors.emerald.400),theme(colors.violet.500))] p-[2px] motion-safe:animate-spin"
+                          >
+                            <span className="block size-full rounded-full bg-background" />
+                          </span>
+                        ) : (
+                          <span
+                            aria-hidden="true"
+                            className={cn(
+                              "absolute inset-0 rounded-full border-2",
+                              isThreadFailed
+                                ? "border-destructive/75"
+                                : isThreadShared
+                                  ? "border-border"
+                                  : "border-emerald-500/75"
+                            )}
+                          />
+                        )}
+                        {isTeamCard ? (
+                          <span className="relative flex size-7 items-center justify-center rounded-full bg-gradient-to-br from-violet-600 to-indigo-600 text-white">
+                            <UsersIcon aria-hidden="true" className="size-3.5" />
+                          </span>
+                        ) : member?.agentSource === "runtime" ||
+                          linkedThread?.agentSource === "runtime" ? (
+                          <span className="relative flex size-7 items-center justify-center rounded-full bg-background">
+                            <ProductBrandIcon
+                              hint={linkedThread?.brandHint ?? member?.brandHint}
+                              className="size-4"
+                            />
+                          </span>
+                        ) : isKovaAgentIdentity(member) ||
+                          isKovaAgentIdentity({
+                            id: linkedThread?.agentMemberId,
+                            handle: linkedThread?.agentHandle,
+                            name: linkedThread?.agentName,
+                            agentSource: linkedThread?.agentSource,
+                          }) ? (
+                          <KovaAvatar className="relative size-7" />
+                        ) : (
+                          <span className="relative flex size-7 items-center justify-center rounded-full bg-violet-500/15 text-[10px] font-semibold text-violet-700 dark:text-violet-200">
+                            {avatarText.slice(0, 2)}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-2">
+                          <span className="truncate text-xs font-semibold text-foreground">
+                            {linkedThread?.title || message.content}
+                          </span>
+                          <span
+                            className={cn(
+                              "inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium",
+                              isThreadRunning
+                                ? "bg-violet-500/12 text-violet-600 dark:text-violet-300"
+                                : isThreadFailed
+                                  ? "bg-destructive/12 text-destructive"
+                                  : isThreadShared
+                                    ? "bg-muted text-muted-foreground"
+                                    : "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
+                            )}
+                          >
+                            {isThreadRunning ? (
+                              <Loader2Icon aria-hidden="true" className="size-2.5 animate-spin" />
+                            ) : isThreadFailed ? (
+                              <AlertCircleIcon aria-hidden="true" className="size-2.5" />
+                            ) : (
+                              <CheckCircle2Icon aria-hidden="true" className="size-2.5" />
+                            )}
+                            <span>
+                              {isThreadRunning
+                                ? isTeamCard && effectiveSubtasks > 0
+                                  ? `${completedSubtasks}/${effectiveSubtasks}`
+                                  : "执行中"
+                                : isThreadFailed
+                                  ? linkedThread?.teamPhase === "waiting_human"
+                                    ? "需处理"
+                                    : "失败"
+                                  : isThreadShared
+                                    ? "已分享"
+                                    : "已完成"}
+                            </span>
+                          </span>
+                        </div>
+                        <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                          {!canAccessThread && creatorName && (
+                            <>
+                              <span className="shrink-0 font-medium text-foreground/75">
+                                {creatorName} 发起
+                              </span>
+                              <span>·</span>
+                            </>
+                          )}
+                          <span className="shrink-0 font-medium text-foreground/75">
+                            {isTeamCard ? "Agent Team · Kova" : message.senderName}
+                          </span>
+                          <span>·</span>
+                          <span className="truncate">{liveStatus}</span>
+                        </div>
+                      </div>
+
+                      {canAccessThread ? (
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-lg border bg-muted/40 px-2.5 py-1 text-[11px] font-medium text-foreground transition-colors hover:bg-muted">
+                          <span>{isTeamCard ? "协作空间" : "进入会话"}</span>
+                          <ArrowRightIcon aria-hidden="true" className="size-3" />
+                        </span>
+                      ) : (
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-border/70 bg-muted/35 px-2 py-1 text-[11px] font-medium text-muted-foreground">
+                          <LockIcon aria-hidden="true" className="size-3" />
+                          <span>仅发起人可查看</span>
+                        </span>
+                      )}
+                    </>
+                  );
+
+                  const teamSubtasksContent = (
+                    <>
+                      {cardTeamTasks.slice(0, 4).map((task) => {
+                        const taskBusy =
+                          task.status === "running" ||
+                          task.status === "queued" ||
+                          Boolean(canAccessThread && streamingByTeamTask[task.id]);
+                        return (
+                          <div key={task.id} className="flex items-center gap-2 text-[11px]">
+                            {taskBusy ? (
+                              <Loader2Icon
+                                aria-hidden="true"
+                                className="size-3 shrink-0 animate-spin text-violet-500"
+                              />
+                            ) : task.status === "completed" ? (
+                              <CheckCircle2Icon
+                                aria-hidden="true"
+                                className="size-3 shrink-0 text-emerald-500"
+                              />
+                            ) : task.status === "failed" ? (
+                              <AlertCircleIcon
+                                aria-hidden="true"
+                                className="size-3 shrink-0 text-destructive"
+                              />
+                            ) : (
+                              <CircleIcon
+                                aria-hidden="true"
+                                className="size-3 shrink-0 text-muted-foreground/55"
+                              />
+                            )}
+                            <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+                              T{task.seq}
+                            </span>
+                            <span className="shrink-0 font-medium text-foreground/85">
+                              {task.assigneeName}
+                            </span>
+                            <span className="min-w-0 flex-1 truncate text-muted-foreground">
+                              {task.title}
+                            </span>
+                            <span className="shrink-0 text-[10px] text-muted-foreground/80">
+                              {taskBusy
+                                ? "执行中"
+                                : task.status === "completed"
+                                  ? "完成"
+                                  : task.status === "failed"
+                                    ? "失败"
+                                    : task.status === "blocked"
+                                      ? "受阻"
+                                      : task.status === "cancelled"
+                                        ? "取消"
+                                        : "待开始"}
+                            </span>
+                          </div>
+                        );
+                      })}
+                      {cardTeamTasks.length > 4 && (
+                        <div className="pl-5 text-[10.5px] text-muted-foreground">
+                          还有 {cardTeamTasks.length - 4} 项子任务…
+                        </div>
+                      )}
+                    </>
+                  );
 
                   return (
                     <Fragment key={message.id}>
@@ -700,19 +975,22 @@ export function GroupChatPanel({
                         }}
                         className={cn(
                           "pt-2",
-                          highlightedMsgId === message.id && "-mx-2 rounded-xl bg-amber-500/10 px-2"
+                          effectiveHighlightedMsgId === message.id &&
+                            "-mx-2 rounded-xl bg-amber-500/10 px-2"
                         )}
                       >
                         <div
                           className={cn(
                             "ml-9 max-w-xl rounded-2xl border bg-background/90 p-3 shadow-2xs transition-all",
-                            activeThreadId === message.threadId
+                            canAccessThread && activeThreadId === message.threadId
                               ? "border-foreground/35 ring-1 ring-foreground/15"
                               : isThreadRunning
                                 ? "border-violet-500/30 bg-violet-500/[0.03]"
                                 : isThreadFailed
                                   ? "border-destructive/35 bg-destructive/[0.03]"
-                                  : "border-border/85 hover:border-foreground/25"
+                                  : canAccessThread
+                                    ? "border-border/85 hover:border-foreground/25"
+                                    : "border-border/80 bg-muted/20"
                           )}
                         >
                           {message.replyTo && (
@@ -731,177 +1009,35 @@ export function GroupChatPanel({
                             </button>
                           )}
 
-                          <button
-                            type="button"
-                            onClick={() => handleOpenThreadExplicit(message.threadId!)}
-                            className="flex w-full items-center gap-3 text-left"
-                          >
-                            <div className="relative flex size-9 shrink-0 items-center justify-center rounded-full">
-                              {isThreadRunning ? (
-                                <span
-                                  aria-hidden="true"
-                                  className="absolute inset-0 rounded-full bg-[conic-gradient(from_0deg,theme(colors.violet.500),theme(colors.sky.400),theme(colors.emerald.400),theme(colors.violet.500))] p-[2px] motion-safe:animate-spin"
-                                >
-                                  <span className="block size-full rounded-full bg-background" />
-                                </span>
-                              ) : (
-                                <span
-                                  aria-hidden="true"
-                                  className={cn(
-                                    "absolute inset-0 rounded-full border-2",
-                                    isThreadFailed
-                                      ? "border-destructive/75"
-                                      : isThreadShared
-                                        ? "border-border"
-                                        : "border-emerald-500/75"
-                                  )}
-                                />
-                              )}
-                              {isTeamCard ? (
-                                <span className="relative flex size-7 items-center justify-center rounded-full bg-gradient-to-br from-violet-600 to-indigo-600 text-white">
-                                  <UsersIcon aria-hidden="true" className="size-3.5" />
-                                </span>
-                              ) : member?.agentSource === "runtime" ||
-                                linkedThread?.agentSource === "runtime" ? (
-                                <span className="relative flex size-7 items-center justify-center rounded-full bg-background">
-                                  <ProductBrandIcon
-                                    hint={linkedThread?.brandHint ?? member?.brandHint}
-                                    className="size-4"
-                                  />
-                                </span>
-                              ) : (
-                                <span className="relative flex size-7 items-center justify-center rounded-full bg-violet-500/15 text-[10px] font-semibold text-violet-700 dark:text-violet-200">
-                                  {avatarText.slice(0, 2)}
-                                </span>
-                              )}
-                            </div>
-
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-2">
-                                <span className="truncate text-xs font-semibold text-foreground">
-                                  {linkedThread?.title || message.content}
-                                </span>
-                                <span
-                                  className={cn(
-                                    "inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium",
-                                    isThreadRunning
-                                      ? "bg-violet-500/12 text-violet-600 dark:text-violet-300"
-                                      : isThreadFailed
-                                        ? "bg-destructive/12 text-destructive"
-                                        : isThreadShared
-                                          ? "bg-muted text-muted-foreground"
-                                          : "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
-                                  )}
-                                >
-                                  {isThreadRunning ? (
-                                    <Loader2Icon
-                                      aria-hidden="true"
-                                      className="size-2.5 animate-spin"
-                                    />
-                                  ) : isThreadFailed ? (
-                                    <AlertCircleIcon aria-hidden="true" className="size-2.5" />
-                                  ) : (
-                                    <CheckCircle2Icon aria-hidden="true" className="size-2.5" />
-                                  )}
-                                  <span>
-                                    {isThreadRunning
-                                      ? isTeamCard && effectiveSubtasks > 0
-                                        ? `${completedSubtasks}/${effectiveSubtasks}`
-                                        : "执行中"
-                                      : isThreadFailed
-                                        ? linkedThread?.teamPhase === "waiting_human"
-                                          ? "需处理"
-                                          : "失败"
-                                        : isThreadShared
-                                          ? "已分享"
-                                          : "已完成"}
-                                  </span>
-                                </span>
-                              </div>
-                              <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                                <span className="shrink-0 font-medium text-foreground/75">
-                                  {isTeamCard ? "Agent Team · Kova" : message.senderName}
-                                </span>
-                                <span>·</span>
-                                <span className="truncate">{liveStatus}</span>
-                              </div>
-                            </div>
-
-                            <span className="inline-flex shrink-0 items-center gap-1 rounded-lg border bg-muted/40 px-2.5 py-1 text-[11px] font-medium text-foreground transition-colors hover:bg-muted">
-                              <span>{isTeamCard ? "协作空间" : "进入会话"}</span>
-                              <ArrowRightIcon aria-hidden="true" className="size-3" />
-                            </span>
-                          </button>
-
-                          {isTeamCard && cardTeamTasks.length > 0 && (
+                          {canAccessThread ? (
                             <button
                               type="button"
                               onClick={() => handleOpenThreadExplicit(message.threadId!)}
-                              className="mt-2.5 block w-full space-y-1.5 border-t pt-2.5 text-left"
+                              className="flex w-full items-center gap-3 text-left"
                             >
-                              {cardTeamTasks.slice(0, 4).map((task) => {
-                                const taskBusy =
-                                  task.status === "running" ||
-                                  task.status === "queued" ||
-                                  Boolean(streamingByTeamTask[task.id]);
-                                return (
-                                  <div
-                                    key={task.id}
-                                    className="flex items-center gap-2 text-[11px]"
-                                  >
-                                    {taskBusy ? (
-                                      <Loader2Icon
-                                        aria-hidden="true"
-                                        className="size-3 shrink-0 animate-spin text-violet-500"
-                                      />
-                                    ) : task.status === "completed" ? (
-                                      <CheckCircle2Icon
-                                        aria-hidden="true"
-                                        className="size-3 shrink-0 text-emerald-500"
-                                      />
-                                    ) : task.status === "failed" ? (
-                                      <AlertCircleIcon
-                                        aria-hidden="true"
-                                        className="size-3 shrink-0 text-destructive"
-                                      />
-                                    ) : (
-                                      <CircleIcon
-                                        aria-hidden="true"
-                                        className="size-3 shrink-0 text-muted-foreground/55"
-                                      />
-                                    )}
-                                    <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
-                                      T{task.seq}
-                                    </span>
-                                    <span className="shrink-0 font-medium text-foreground/85">
-                                      {task.assigneeName}
-                                    </span>
-                                    <span className="min-w-0 flex-1 truncate text-muted-foreground">
-                                      {task.title}
-                                    </span>
-                                    <span className="shrink-0 text-[10px] text-muted-foreground/80">
-                                      {taskBusy
-                                        ? "执行中"
-                                        : task.status === "completed"
-                                          ? "完成"
-                                          : task.status === "failed"
-                                            ? "失败"
-                                            : task.status === "blocked"
-                                              ? "受阻"
-                                              : task.status === "cancelled"
-                                                ? "取消"
-                                                : "待开始"}
-                                    </span>
-                                  </div>
-                                );
-                              })}
-                              {cardTeamTasks.length > 4 && (
-                                <div className="pl-5 text-[10.5px] text-muted-foreground">
-                                  还有 {cardTeamTasks.length - 4} 项子任务…
-                                </div>
-                              )}
+                              {cardHeaderContent}
                             </button>
+                          ) : (
+                            <div className="flex w-full items-center gap-3 text-left">
+                              {cardHeaderContent}
+                            </div>
                           )}
+
+                          {isTeamCard &&
+                            cardTeamTasks.length > 0 &&
+                            (canAccessThread ? (
+                              <button
+                                type="button"
+                                onClick={() => handleOpenThreadExplicit(message.threadId!)}
+                                className="mt-2.5 block w-full space-y-1.5 border-t pt-2.5 text-left"
+                              >
+                                {teamSubtasksContent}
+                              </button>
+                            ) : (
+                              <div className="mt-2.5 block w-full space-y-1.5 border-t pt-2.5 text-left">
+                                {teamSubtasksContent}
+                              </div>
+                            ))}
                         </div>
                       </div>
                     </Fragment>
@@ -924,7 +1060,7 @@ export function GroupChatPanel({
                       className={cn(
                         "group/msg relative rounded-xl transition-colors",
                         showDatePill ? "" : groupedWithPrev ? "pt-1" : "pt-3.5",
-                        highlightedMsgId === message.id && "-mx-2 bg-amber-500/10 px-2"
+                        effectiveHighlightedMsgId === message.id && "-mx-2 bg-amber-500/10 px-2"
                       )}
                     >
                       {/* Hover Quick Message Actions */}
@@ -974,7 +1110,8 @@ export function GroupChatPanel({
                             <CopyIcon aria-hidden="true" className="size-3.5" />
                           )}
                         </button>
-                        {isOutgoing && (
+                        {(isOutgoing ||
+                          hasWorkspacePermission(currentRole, "room:delete_any_message")) && (
                           <button
                             type="button"
                             title="撤回/删除消息"
@@ -1008,6 +1145,28 @@ export function GroupChatPanel({
                               <span className="flex size-7 shrink-0 items-center justify-center rounded-full border bg-background">
                                 <ProductBrandIcon hint={member.brandHint} className="size-4" />
                               </span>
+                            ) : message.senderKind === "human" ? (
+                              (() => {
+                                const wsMember = workspaceMembersByUserId.get(message.senderId);
+                                return (
+                                  <UserAvatar
+                                    name={wsMember?.name ?? member?.name ?? message.senderName}
+                                    avatar={wsMember?.avatar ?? member?.avatar}
+                                    avatarText={wsMember?.avatarText ?? avatarText}
+                                    avatarTone={wsMember?.avatarTone ?? member?.avatarTone}
+                                    decorative
+                                    className="size-7"
+                                    fallbackClassName="text-[11px]"
+                                  />
+                                );
+                              })()
+                            ) : isKovaAgentIdentity(member) ||
+                              isKovaAgentIdentity({
+                                id: message.senderId,
+                                handle: message.senderHandle,
+                                name: message.senderName,
+                              }) ? (
+                              <KovaAvatar className="size-7" />
                             ) : (
                               <Avatar aria-hidden="true" className="size-7">
                                 <AvatarFallback
@@ -1030,7 +1189,7 @@ export function GroupChatPanel({
                           ) : undefined
                         }
                       >
-                        <div className="space-y-2">
+                        <div className="min-w-0 space-y-2">
                           {message.replyTo && (
                             <button
                               type="button"
@@ -1055,27 +1214,35 @@ export function GroupChatPanel({
                               hasAnswer={Boolean(message.content)}
                             />
                           )}
-                          {message.content && (
-                            <ChatMessageText text={message.content} mentions={memberHandles} />
-                          )}
+                          {message.content &&
+                            (message.senderKind === "agent" ? (
+                              <>
+                                <MarkdownContent content={message.content} />
+                                <ChatResponseActions content={message.content} />
+                              </>
+                            ) : (
+                              <ChatMessageText text={message.content} mentions={memberHandles} />
+                            ))}
                           {message.attachments && message.attachments.length > 0 && (
                             <MessageAttachments
                               attachments={message.attachments}
                               align={isOutgoing ? "end" : "start"}
                             />
                           )}
-                          {message.messageType === "thread_summary" && message.threadId && (
-                            <div className="pt-1">
-                              <button
-                                type="button"
-                                onClick={() => handleOpenThreadExplicit(message.threadId!)}
-                                className="inline-flex items-center gap-1 rounded-md border bg-muted/45 px-2 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:border-foreground/25 hover:text-foreground"
-                              >
-                                <span>查看完整过程</span>
-                                <ArrowRightIcon aria-hidden="true" className="size-3" />
-                              </button>
-                            </div>
-                          )}
+                          {message.messageType === "thread_summary" &&
+                            message.threadId &&
+                            isOwnThread(linkedThread) && (
+                              <div className="pt-1">
+                                <button
+                                  type="button"
+                                  onClick={() => handleOpenThreadExplicit(message.threadId!)}
+                                  className="inline-flex items-center gap-1 rounded-md border bg-muted/45 px-2 py-0.5 text-[11px] font-medium text-muted-foreground transition-colors hover:border-foreground/25 hover:text-foreground"
+                                >
+                                  <span>查看完整过程</span>
+                                  <ArrowRightIcon aria-hidden="true" className="size-3" />
+                                </button>
+                              </div>
+                            )}
                         </div>
                       </ChatMessage>
                     </div>
@@ -1100,16 +1267,26 @@ export function GroupChatPanel({
                         </span>
                       }
                       avatar={
-                        <Avatar aria-hidden="true" className="size-7">
-                          <AvatarFallback
-                            className={cn("text-[11px] font-semibold", getAvatarToneClass("agent"))}
-                          >
-                            {(streaming.agentName || "Kv").slice(0, 2)}
-                          </AvatarFallback>
-                        </Avatar>
+                        isKovaAgentIdentity({
+                          handle: streaming.agentHandle,
+                          name: streaming.agentName,
+                        }) ? (
+                          <KovaAvatar className="size-7" />
+                        ) : (
+                          <Avatar aria-hidden="true" className="size-7">
+                            <AvatarFallback
+                              className={cn(
+                                "text-[11px] font-semibold",
+                                getAvatarToneClass("agent")
+                              )}
+                            >
+                              {(streaming.agentName || "Kv").slice(0, 2)}
+                            </AvatarFallback>
+                          </Avatar>
+                        )
                       }
                     >
-                      <div className="space-y-2">
+                      <div className="min-w-0 space-y-2">
                         <ChatExecutionTrace
                           thinking={streaming.thinking}
                           toolCalls={streaming.toolCalls}
@@ -1117,7 +1294,7 @@ export function GroupChatPanel({
                           hasAnswer={Boolean(streaming.content)}
                         />
                         {streaming.content ? (
-                          <ChatMessageText text={streaming.content} mentions={memberHandles} />
+                          <MarkdownContent content={streaming.content} isStreaming />
                         ) : null}
                       </div>
                     </ChatMessage>
@@ -1180,6 +1357,7 @@ export function GroupChatPanel({
                 prefs={prefs}
                 enabledWorkspaceConnectorIds={enabledWorkspaceConnectorIds}
                 contextUsage={contextUsage}
+                showModelSelector={false}
                 extraTriggers={mentionTriggers}
                 onSelectModelAndThinking={onSelectModelAndThinking}
                 onToggleConnector={onToggleConnector}
@@ -1194,11 +1372,17 @@ export function GroupChatPanel({
         {/* Layout A: Compact Vertical Avatar Rail for Active / Completed Secondary Threads */}
         <RoomThreadRail
           threads={threads}
+          currentUserId={currentUserId}
           teamTasksByThread={teamTasksByThread}
           activeThreadId={activeThreadId}
           streamingByThread={streamingByThread}
           streamingByTeamTask={streamingByTeamTask}
           onSelectThread={handleOpenThread}
+          onDismissThread={(threadId) => {
+            if (activeThreadId === threadId) {
+              setPanelMode(null);
+            }
+          }}
         />
 
         {/* Desktop Docked Right Side Panel (Management Tabs OR Secondary Thread Chat) */}
@@ -1224,7 +1408,7 @@ export function GroupChatPanel({
         <Drawer
           open={activePanelMode !== null}
           onOpenChange={(open) => {
-            if (!open) setPanelModeOverride(null);
+            if (!open) setPanelMode(null);
           }}
           position="right"
         >

@@ -1,15 +1,16 @@
 import { NextResponse } from "next/server";
+import { requireAuthContext } from "@/server/domains/auth/guard";
+import { authErrorResponse } from "@/server/domains/auth/session";
 import { acceptWorkspaceInvite } from "@/server/domains/auth/service";
-import { authErrorResponse, requireAuthUser } from "@/server/domains/auth/session";
 
 export async function POST(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ code: string }> }
 ): Promise<NextResponse> {
   try {
-    const user = await requireAuthUser();
+    const ctx = await requireAuthContext(request);
     const { code } = await context.params;
-    const result = await acceptWorkspaceInvite({ user, code });
+    const result = await acceptWorkspaceInvite({ user: ctx.user, code });
     return NextResponse.json({ ok: true, ...result });
   } catch (error) {
     return authErrorResponse(error, "接受邀请失败");

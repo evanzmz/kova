@@ -1,11 +1,13 @@
 import { getActiveAgentRuns, WORKBENCH_EVENTS_CHANNEL } from "@/server/infra/realtime";
 import { createRedisSubscriber } from "@/server/infra/redis";
-import {
-  getCurrentAuthUser,
-  isUserRoomMember,
-  listUserWorkspaceIds,
-} from "@/server/domains/auth/session";
+import { getUserAuthSnapshot } from "@/server/domains/auth/authz-cache";
+import { isUserRoomMember, resolveAuthSessionContext } from "@/server/domains/auth/session";
 import { listUserRoomIds } from "@/server/domains/rooms/repo";
+import {
+  sanitizeRoomTeamTaskForViewer,
+  sanitizeRoomThreadForViewer,
+} from "@/server/domains/rooms/threads-repo";
+import { hasWorkspacePermission, isWorkspaceAdminRole, type WorkspaceRole } from "@kova/protocol";
 import type { WorkbenchRealtimeEvent } from "@/types/realtime";
 
 const encoder = new TextEncoder();
@@ -14,11 +16,28 @@ function encodeSse(event: string, data: unknown): Uint8Array {
   return encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 }
 
+function canUserSeeCustomAgentEvent(
+  agent: { workspaceId: string; createdByUserId?: string; shareStatus: string },
+  userId: string,
+  rolesByWorkspace: Record<string, WorkspaceRole>
+): boolean {
+  if (agent.shareStatus === "approved") return true;
+  if (agent.createdByUserId && agent.createdByUserId === userId) return true;
+  if (
+    agent.shareStatus === "pending" &&
+    isWorkspaceAdminRole(rolesByWorkspace[agent.workspaceId])
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function shouldDeliverEventToUser(
   event: WorkbenchRealtimeEvent,
   userId: string,
   authorizedWsIds: ReadonlySet<string>,
-  authorizedRoomIds: ReadonlySet<string>
+  authorizedRoomIds: ReadonlySet<string>,
+  rolesByWorkspace: Record<string, WorkspaceRole>
 ): boolean {
   switch (event.type) {
     case "secretary_reset":
@@ -39,23 +58,50 @@ function shouldDeliverEventToUser(
       return authorizedWsIds.has(event.workspaceId);
 
     case "agent_created":
+      return (
+        authorizedWsIds.has(event.agent.workspaceId) &&
+        canUserSeeCustomAgentEvent(event.agent, userId, rolesByWorkspace)
+      );
+
+    case "agent_updated":
       return authorizedWsIds.has(event.agent.workspaceId);
 
     case "agent_deleted":
       return authorizedWsIds.has(event.workspaceId);
 
     case "runtimes_changed":
-      if (event.userId && event.userId !== userId) return false;
-      return authorizedWsIds.has(event.workspaceId);
+      if (!authorizedWsIds.has(event.workspaceId)) return false;
+      if (event.userId && event.userId !== userId) {
+        return Boolean(
+          event.isCloudSandbox &&
+          hasWorkspacePermission(rolesByWorkspace[event.workspaceId], "sandbox:manage_any")
+        );
+      }
+      return true;
 
     case "providers_changed":
+      if (!authorizedWsIds.has(event.workspaceId)) return false;
+      if (event.scope === "user" && event.ownerUserId !== userId) return false;
+      return true;
+
     case "decision_config_changed":
+      return (
+        authorizedWsIds.has(event.workspaceId) &&
+        isWorkspaceAdminRole(rolesByWorkspace[event.workspaceId])
+      );
+
+    case "connectors_changed":
     case "tasks_reordered":
     case "file_deleted":
     case "workspace_members_changed":
+    case "workspace_deleted":
       return authorizedWsIds.has(event.workspaceId);
 
+    case "workspace_member_removed":
+      return event.userId === userId || authorizedWsIds.has(event.workspaceId);
+
     case "workspace_created":
+    case "workspace_updated":
       return authorizedWsIds.has(event.workspace.id);
 
     case "room_created":
@@ -75,48 +121,75 @@ function shouldDeliverEventToUser(
     case "room_stream_end":
     case "room_thread_created":
     case "room_thread_updated":
+    case "room_team_task_created":
+    case "room_team_task_updated":
+      return authorizedRoomIds.has(event.roomId);
+
     case "room_thread_message_added":
     case "room_thread_stream_start":
     case "room_thread_stream_delta":
     case "room_thread_stream_thinking":
     case "room_thread_stream_tool":
     case "room_thread_stream_end":
-    case "room_team_task_created":
-    case "room_team_task_updated":
     case "room_team_task_stream_start":
     case "room_team_task_stream_delta":
     case "room_team_task_stream_thinking":
     case "room_team_task_stream_tool":
     case "room_team_task_stream_end":
+      if (!event.userId || event.userId !== userId) return false;
       return authorizedRoomIds.has(event.roomId);
 
     case "task_created":
     case "task_updated":
     case "task_asset_added":
     case "task_asset_deleted":
-      return authorizedWsIds.has(event.task.workspaceId);
+      if (!authorizedWsIds.has(event.task.workspaceId)) return false;
+      if (event.task.roomId && !authorizedRoomIds.has(event.task.roomId)) return false;
+      return true;
 
     case "task_session_created":
-      return authorizedWsIds.has(event.task.workspaceId);
+      if (!authorizedWsIds.has(event.task.workspaceId)) return false;
+      if (event.task.roomId && !authorizedRoomIds.has(event.task.roomId)) return false;
+      return true;
+
+    case "task_session_message_added":
+    case "task_session_stream_start":
+    case "task_session_stream_delta":
+    case "task_session_stream_thinking":
+    case "task_session_stream_tool":
+    case "task_session_stream_end":
+      return Boolean(event.userId && event.userId === userId);
 
     case "file_added":
       if (!authorizedWsIds.has(event.file.workspaceId)) return false;
+      if (event.file.storageKey.startsWith("users/") && event.file.userId !== userId) return false;
       if (event.file.roomId && !authorizedRoomIds.has(event.file.roomId)) return false;
+      if (event.file.sessionId && event.file.userId !== userId) return false;
+      if (
+        event.file.messageId &&
+        (event.file.messageId.startsWith("sec-") ||
+          event.file.messageId.startsWith("acm-") ||
+          event.file.messageId.startsWith("rtm-")) &&
+        event.file.userId !== userId
+      ) {
+        return false;
+      }
       return true;
 
-    // Task deletion & task-session streaming events are scoped by ID in client store
     default:
       return true;
   }
 }
 
 export async function GET(request: Request): Promise<Response> {
-  const user = await getCurrentAuthUser();
-  if (!user) {
+  const ctx = await resolveAuthSessionContext(request);
+  if (!ctx) {
     return Response.json({ error: "请先登录" }, { status: 401 });
   }
 
-  let authorizedWsIds = new Set(await listUserWorkspaceIds(user.id));
+  const user = ctx.user;
+  let rolesByWorkspace: Record<string, WorkspaceRole> = { ...ctx.rolesByWorkspace };
+  let authorizedWsIds = new Set(Object.keys(rolesByWorkspace));
   let authorizedRoomIds = new Set(await listUserRoomIds(user.id, Array.from(authorizedWsIds)));
 
   const stream = new ReadableStream<Uint8Array>({
@@ -161,16 +234,37 @@ export async function GET(request: Request): Promise<Response> {
           return;
         }
 
-        // Refresh membership sets dynamically if workspace membership or workspace list changed
-        if (parsed.type === "workspace_members_changed" || parsed.type === "workspace_created") {
-          void listUserWorkspaceIds(user.id)
-            .then(async (wsIds) => {
+        // Refresh membership & role sets dynamically if workspace membership or workspace list changed
+        if (
+          parsed.type === "workspace_members_changed" ||
+          parsed.type === "workspace_created" ||
+          parsed.type === "workspace_member_removed" ||
+          parsed.type === "workspace_deleted"
+        ) {
+          void getUserAuthSnapshot(user.id)
+            .then(async (snapshot) => {
+              const nextRoles = snapshot?.roles ?? {};
+              const wsIds = Object.keys(nextRoles);
               const roomIds = await listUserRoomIds(user.id, wsIds);
+              rolesByWorkspace = nextRoles;
+              const wasAuthorized =
+                parsed.type === "workspace_deleted" && authorizedWsIds.has(parsed.workspaceId);
+              const wasRemovedUser =
+                parsed.type === "workspace_member_removed" && parsed.userId === user.id;
               authorizedWsIds = new Set(wsIds);
               authorizedRoomIds = new Set(roomIds);
+
               if (
                 !closed &&
-                shouldDeliverEventToUser(parsed, user.id, authorizedWsIds, authorizedRoomIds)
+                (wasAuthorized ||
+                  wasRemovedUser ||
+                  shouldDeliverEventToUser(
+                    parsed,
+                    user.id,
+                    authorizedWsIds,
+                    authorizedRoomIds,
+                    rolesByWorkspace
+                  ))
               ) {
                 safeEnqueue(encoder.encode(`event: realtime\ndata: ${message}\n\n`));
               }
@@ -217,8 +311,50 @@ export async function GET(request: Request): Promise<Response> {
           return;
         }
 
-        if (!shouldDeliverEventToUser(parsed, user.id, authorizedWsIds, authorizedRoomIds)) {
+        if (
+          !shouldDeliverEventToUser(
+            parsed,
+            user.id,
+            authorizedWsIds,
+            authorizedRoomIds,
+            rolesByWorkspace
+          )
+        ) {
           return;
+        }
+
+        if (parsed.type === "agent_updated") {
+          if (!canUserSeeCustomAgentEvent(parsed.agent, user.id, rolesByWorkspace)) {
+            safeEnqueue(
+              encodeSse("realtime", {
+                type: "agent_deleted",
+                workspaceId: parsed.agent.workspaceId,
+                agentId: parsed.agent.id,
+              })
+            );
+            return;
+          }
+        } else if (parsed.type === "task_session_created") {
+          const ownerId = parsed.userId ?? parsed.session.createdByUserId;
+          if (!ownerId || ownerId !== user.id) {
+            safeEnqueue(encodeSse("realtime", { type: "task_updated", task: parsed.task }));
+            return;
+          }
+        } else if (parsed.type === "room_thread_created" || parsed.type === "room_thread_updated") {
+          const sanitized = sanitizeRoomThreadForViewer(parsed.thread, user.id);
+          if (sanitized !== parsed.thread) {
+            safeEnqueue(encodeSse("realtime", { ...parsed, thread: sanitized }));
+            return;
+          }
+        } else if (
+          parsed.type === "room_team_task_created" ||
+          parsed.type === "room_team_task_updated"
+        ) {
+          const sanitized = sanitizeRoomTeamTaskForViewer(parsed.task, parsed.userId, user.id);
+          if (sanitized !== parsed.task) {
+            safeEnqueue(encodeSse("realtime", { ...parsed, task: sanitized }));
+            return;
+          }
         }
         safeEnqueue(encoder.encode(`event: realtime\ndata: ${message}\n\n`));
       });
@@ -240,6 +376,13 @@ export async function GET(request: Request): Promise<Response> {
           }
           if (run.scopeType === "room") {
             return authorizedRoomIds.has(run.targetId);
+          }
+          if (
+            run.scopeType === "room_thread" ||
+            run.scopeType === "room_team_task" ||
+            run.scopeType === "task_session"
+          ) {
+            return Boolean(run.ownerUserId && run.ownerUserId === user.id);
           }
           return true;
         });

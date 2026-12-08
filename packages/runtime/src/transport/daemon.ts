@@ -295,7 +295,7 @@ export async function runDaemon(options: ConnectOptions): Promise<void> {
       const result = await runCliDriver(
         run,
         cwd,
-        { serverUrl: server, runtimeToken: token, kind },
+        { serverUrl: server, runtimeToken: token, runToken: run.runToken, kind },
         controller.signal,
         {
           onDelta: (text) => enqueueEvent({ type: "delta", text }),

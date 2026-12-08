@@ -10,15 +10,18 @@ export async function callControlPlaneJson<T = unknown>(
   endpointPath: string,
   init?: { method?: "GET" | "POST" | "PATCH"; body?: unknown }
 ): Promise<T> {
-  if (!ctx.serverUrl || !ctx.runtimeToken) {
-    throw new Error("缺少 KOVA_SERVER_URL 或 KOVA_RUNTIME_TOKEN，无法调用控制面工具接口");
+  const authToken = ctx.runToken || ctx.runtimeToken;
+  if (!ctx.serverUrl || !authToken) {
+    throw new Error(
+      "缺少 KOVA_SERVER_URL 或 KOVA_RUN_JWT / KOVA_RUNTIME_TOKEN，无法调用控制面工具接口"
+    );
   }
   const base = ctx.serverUrl.replace(/\/+$/, "");
   const pathPart = endpointPath.startsWith("/") ? endpointPath : `/${endpointPath}`;
   const res = await fetch(`${base}${pathPart}`, {
     method: init?.method ?? "GET",
     headers: {
-      Authorization: `Bearer ${ctx.runtimeToken}`,
+      Authorization: `Bearer ${authToken}`,
       "Content-Type": "application/json",
     },
     body: init?.body !== undefined ? JSON.stringify(init.body) : undefined,

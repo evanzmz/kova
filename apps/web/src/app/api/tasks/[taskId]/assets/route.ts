@@ -1,11 +1,12 @@
 import { NextResponse } from "next/server";
-import { publishWorkbenchEvent } from "@/server/infra/realtime";
-import { addTaskAssetRecord, getTaskWorkspaceId } from "@/server/domains/tasks/repo";
 import {
-  authErrorResponse,
-  requireAuthUser,
-  requireWorkspaceMember,
-} from "@/server/domains/auth/session";
+  requireAuthContext,
+  requireTaskAccess,
+  requireTaskSessionAccess,
+} from "@/server/domains/auth/guard";
+import { authErrorResponse } from "@/server/domains/auth/session";
+import { addTaskAssetRecord } from "@/server/domains/tasks/repo";
+import { publishWorkbenchEvent } from "@/server/infra/realtime";
 import type { TaskAssetKind } from "@/types/workbench";
 
 const VALID_KINDS = new Set<TaskAssetKind>(["file", "snippet", "note", "link"]);
@@ -15,13 +16,9 @@ export async function POST(
   context: { params: Promise<{ taskId: string }> }
 ): Promise<NextResponse> {
   try {
-    const user = await requireAuthUser();
+    const ctx = await requireAuthContext(request);
     const { taskId } = await context.params;
-    const workspaceId = await getTaskWorkspaceId(taskId);
-    if (!workspaceId) {
-      return NextResponse.json({ error: "任务不存在" }, { status: 404 });
-    }
-    await requireWorkspaceMember(user.id, workspaceId);
+    await requireTaskAccess(ctx, taskId);
 
     const body = (await request.json()) as {
       sessionId?: string;
@@ -32,6 +29,14 @@ export async function POST(
       sourceTool?: string;
     };
 
+    const cleanSessionId = body.sessionId?.trim();
+    if (cleanSessionId) {
+      const { session } = await requireTaskSessionAccess(ctx, cleanSessionId);
+      if (session.taskId !== taskId) {
+        return NextResponse.json({ error: "目标会话不属于当前任务" }, { status: 400 });
+      }
+    }
+
     const title = body.title?.trim();
     if (!title) {
       return NextResponse.json({ error: "资产标题不能为空" }, { status: 400 });
@@ -40,13 +45,13 @@ export async function POST(
     const kind: TaskAssetKind = body.kind && VALID_KINDS.has(body.kind) ? body.kind : "note";
 
     const result = await addTaskAssetRecord(taskId, {
-      sessionId: body.sessionId,
+      sessionId: cleanSessionId || undefined,
       kind,
       title,
       pathOrUrl: body.pathOrUrl,
       content: body.content,
       sourceTool: body.sourceTool,
-      actor: { name: user.name, initial: user.avatarText },
+      actor: { name: ctx.user.name, initial: ctx.user.avatarText },
     });
 
     await publishWorkbenchEvent({
@@ -57,6 +62,6 @@ export async function POST(
 
     return NextResponse.json(result, { status: 201 });
   } catch (error) {
-    return authErrorResponse(error, "保存资产失败");
+    return authErrorResponse(error, "添加任务资产失败");
   }
 }

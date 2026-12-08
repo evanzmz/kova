@@ -21,6 +21,7 @@ export type {
 export interface RuntimeBridgeContext {
   serverUrl: string;
   runtimeToken: string;
+  runToken?: string;
   kind: RuntimeDaemonKind;
 }
 

@@ -28,7 +28,7 @@ import { touchCloudSandboxActivity } from "@/server/domains/sandboxes/service";
 import { appendSecretaryMessage } from "@/server/domains/secretary/repo";
 import { appendTaskSessionMessage } from "@/server/domains/tasks/repo";
 import { getDefaultMembers } from "@/server/domains/workbench/service";
-import { authenticateDaemonRequest } from "@/server/infra/daemon-auth";
+import { authenticateMachineDaemonRequest } from "@/server/infra/daemon-auth";
 import {
   makeAgentChatScopeKey,
   makeRoomScopeKey,
@@ -45,7 +45,7 @@ export async function POST(
   request: Request,
   context: { params: Promise<{ runId: string }> }
 ): Promise<NextResponse> {
-  const auth = await authenticateDaemonRequest(request);
+  const auth = await authenticateMachineDaemonRequest(request);
   if (!auth) {
     return NextResponse.json({ error: "无效或已吊销的运行时凭证" }, { status: 401 });
   }
@@ -139,6 +139,7 @@ export async function POST(
 
         await publishWorkbenchEvent({
           type: "task_session_message_added",
+          userId: run.userId,
           sessionId: run.scopeId,
           message: agentMessage,
         });
@@ -147,6 +148,7 @@ export async function POST(
       await releaseAgentRunLock(scopeKey);
       await publishWorkbenchEvent({
         type: "task_session_stream_end",
+        userId: run.userId,
         sessionId: run.scopeId,
         error: finalStatus === "failed" ? body.error || "执行失败" : undefined,
       });
@@ -249,6 +251,8 @@ export async function POST(
     } else if (run.scopeType === "room_team_task") {
       const teamTask = await getRoomTeamTaskRecord(run.scopeId);
       if (teamTask) {
+        const parentThread = await getRoomThreadRecord(teamTask.threadId);
+        const threadOwnerId = parentThread?.createdByUserId ?? run.userId;
         if (text || toolCalls.length > 0 || artifactAttachments.length > 0) {
           const workerMsg = await appendRoomThreadMessage(teamTask.threadId, {
             teamTaskId: teamTask.id,
@@ -276,6 +280,7 @@ export async function POST(
             type: "room_thread_message_added",
             roomId: teamTask.roomId,
             threadId: teamTask.threadId,
+            userId: threadOwnerId,
             message: workerMsg,
           });
         }
@@ -294,6 +299,7 @@ export async function POST(
               type: "room_team_task_updated",
               roomId: teamTask.roomId,
               threadId: teamTask.threadId,
+              userId: threadOwnerId,
               task: failedOrCancelled,
             });
           }
@@ -305,6 +311,7 @@ export async function POST(
           roomId: teamTask.roomId,
           threadId: teamTask.threadId,
           taskId: teamTask.id,
+          userId: threadOwnerId,
           error: finalStatus === "failed" ? body.error || "执行失败" : undefined,
         });
 
@@ -352,6 +359,7 @@ export async function POST(
             type: "room_thread_message_added",
             roomId: thread.roomId,
             threadId: thread.id,
+            userId: thread.createdByUserId,
             message: threadMessage,
           });
         }
@@ -361,6 +369,7 @@ export async function POST(
           type: "room_thread_stream_end",
           roomId: thread.roomId,
           threadId: thread.id,
+          userId: thread.createdByUserId,
           error: finalStatus === "failed" ? body.error || "执行失败" : undefined,
         });
 

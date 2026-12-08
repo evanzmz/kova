@@ -1,45 +1,43 @@
 import { NextResponse } from "next/server";
-import { publishWorkbenchEvent } from "@/server/infra/realtime";
-import { createTaskSessionRecord, getTaskWorkspaceId } from "@/server/domains/tasks/repo";
 import {
-  authErrorResponse,
-  requireAuthUser,
-  requireWorkspaceMember,
-} from "@/server/domains/auth/session";
+  assertAccessibleRuntime,
+  requireAuthContext,
+  requireTaskAccess,
+} from "@/server/domains/auth/guard";
+import { authErrorResponse } from "@/server/domains/auth/session";
+import { createTaskSessionRecord } from "@/server/domains/tasks/repo";
+import { publishWorkbenchEvent } from "@/server/infra/realtime";
 
 export async function POST(
   request: Request,
   context: { params: Promise<{ taskId: string }> }
 ): Promise<NextResponse> {
   try {
-    const user = await requireAuthUser();
+    const ctx = await requireAuthContext(request);
     const { taskId } = await context.params;
-    const workspaceId = await getTaskWorkspaceId(taskId);
-    if (!workspaceId) {
-      return NextResponse.json({ error: "任务不存在" }, { status: 404 });
-    }
-    await requireWorkspaceMember(user.id, workspaceId);
+    const { meta } = await requireTaskAccess(ctx, taskId);
 
-    let body: { title?: string; autoTransitionStatus?: boolean; runtimeId?: string } = {};
-    try {
-      body = (await request.json()) as {
-        title?: string;
-        autoTransitionStatus?: boolean;
-        runtimeId?: string;
-      };
-    } catch {
-      // Optional JSON body
+    const body = (await request.json()) as {
+      title?: string;
+      autoTransitionStatus?: boolean;
+      runtimeId?: string | null;
+    };
+
+    if (body.runtimeId) {
+      await assertAccessibleRuntime(ctx, meta.workspaceId, body.runtimeId);
     }
 
     const result = await createTaskSessionRecord(taskId, {
       title: body.title,
       autoTransitionStatus: Boolean(body.autoTransitionStatus),
-      runtimeId: body.runtimeId,
-      actor: { name: user.name, initial: user.avatarText },
+      runtimeId: body.runtimeId ?? undefined,
+      createdByUserId: ctx.user.id,
+      actor: { name: ctx.user.name, initial: ctx.user.avatarText },
     });
 
     await publishWorkbenchEvent({
       type: "task_session_created",
+      userId: ctx.user.id,
       session: result.session,
       task: result.task,
     });

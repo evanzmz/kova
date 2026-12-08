@@ -1,15 +1,17 @@
 "use client";
 
-import { AlertCircleIcon, RotateCcwIcon, SettingsIcon, SparklesIcon } from "lucide-react";
+import { AlertCircleIcon, RotateCcwIcon, SettingsIcon } from "lucide-react";
 import { Fragment, type ReactElement, useEffect, useState } from "react";
 import { ChatConversation } from "@/components/chat/chat-conversation";
 import { ChatDatePill } from "@/components/chat/chat-date-pill";
 import { ChatMessage } from "@/components/chat/chat-message";
 import { ChatMessageText } from "@/components/chat/chat-message-text";
 import { ChatExecutionTrace } from "@/components/chat/chat-execution-trace";
+import { ChatResponseActions } from "@/components/chat/chat-response-actions";
 import { ChatTypingIndicator } from "@/components/chat/chat-typing-indicator";
 import { useChatScroll } from "@/components/chat/hooks/use-chat-scroll";
-import { Avatar, AvatarFallback } from "@/components/ui/avatar";
+import { KovaAvatar } from "@/components/shared/kova-mascot";
+import { MarkdownContent } from "@/components/shared/markdown-content";
 import { Button } from "@/components/ui/button";
 import type { ComposerValue } from "@/components/ui/composer";
 import { formatDatePillLabel, formatMessageTime, getDayKey } from "@/lib/time-utils";
@@ -142,7 +144,7 @@ export function SecretaryChatPanel({
       {/* Minimal Header */}
       <header className="flex h-11 shrink-0 items-center justify-between gap-3 px-5">
         <div className="flex min-w-0 items-center gap-2">
-          <SparklesIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+          <KovaAvatar className="size-5" />
           <h1 className="truncate text-sm font-medium text-foreground">kova</h1>
         </div>
 
@@ -202,9 +204,7 @@ export function SecretaryChatPanel({
           {/* Minimal Empty-State Capabilities Hints (hidden automatically once chatting starts) */}
           {messages.length === 0 && !streaming && hasConfiguredProvider && (
             <div className="flex flex-col items-center py-14 text-center">
-              <div className="mb-3 flex size-10 items-center justify-center rounded-2xl bg-foreground text-background shadow-xs">
-                <SparklesIcon aria-hidden="true" className="size-4" />
-              </div>
+              <KovaAvatar className="mb-3 size-14 shadow-xs ring-2 ring-violet-500/15" />
               <h2 className="text-lg font-medium tracking-tight text-foreground">kova</h2>
               <p className="mt-1 max-w-md text-xs leading-relaxed text-muted-foreground">
                 我可以帮你查看群聊进展、管理看板任务、调度执行，或直接协助读写代码。
@@ -268,15 +268,7 @@ export function SecretaryChatPanel({
                         </span>
                       ) : undefined
                     }
-                    avatar={
-                      !isOutgoing ? (
-                        <Avatar aria-hidden="true" className="size-7">
-                          <AvatarFallback className="bg-foreground text-[11px] font-semibold text-background">
-                            m
-                          </AvatarFallback>
-                        </Avatar>
-                      ) : undefined
-                    }
+                    avatar={!isOutgoing ? <KovaAvatar className="size-7" /> : undefined}
                     footer={
                       isLastInGroup ? (
                         <span className="text-[11px] text-muted-foreground">
@@ -285,7 +277,7 @@ export function SecretaryChatPanel({
                       ) : undefined
                     }
                   >
-                    <div className="space-y-2">
+                    <div className="min-w-0 space-y-2">
                       {(message.thinking ||
                         (message.toolCalls && message.toolCalls.length > 0)) && (
                         <ChatExecutionTrace
@@ -294,7 +286,15 @@ export function SecretaryChatPanel({
                           hasAnswer={Boolean(message.content)}
                         />
                       )}
-                      {message.content && <ChatMessageText text={message.content} />}
+                      {message.content &&
+                        (message.senderKind === "agent" ? (
+                          <>
+                            <MarkdownContent content={message.content} />
+                            <ChatResponseActions content={message.content} />
+                          </>
+                        ) : (
+                          <ChatMessageText text={message.content} />
+                        ))}
                       {message.attachments && message.attachments.length > 0 && (
                         <MessageAttachments
                           attachments={message.attachments}
@@ -324,22 +324,18 @@ export function SecretaryChatPanel({
                       )}
                     </span>
                   }
-                  avatar={
-                    <Avatar aria-hidden="true" className="size-7">
-                      <AvatarFallback className="bg-foreground text-[11px] font-semibold text-background">
-                        m
-                      </AvatarFallback>
-                    </Avatar>
-                  }
+                  avatar={<KovaAvatar className="size-7" />}
                 >
-                  <div className="space-y-2">
+                  <div className="min-w-0 space-y-2">
                     <ChatExecutionTrace
                       thinking={streaming.thinking}
                       toolCalls={streaming.toolCalls}
                       isStreaming
                       hasAnswer={Boolean(streaming.content)}
                     />
-                    {streaming.content ? <ChatMessageText text={streaming.content} /> : null}
+                    {streaming.content ? (
+                      <MarkdownContent content={streaming.content} isStreaming />
+                    ) : null}
                   </div>
                 </ChatMessage>
               ) : (

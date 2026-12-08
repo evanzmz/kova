@@ -12,6 +12,7 @@ import {
 } from "@cubesandbox/sdk";
 import {
   CloudSandboxNotConfiguredError,
+  resolveSandboxPiAgentDir,
   SANDBOX_PI_AGENT_DIR,
   SANDBOX_PI_SESSION_DIR,
   SANDBOX_WORK_DIR,
@@ -117,18 +118,29 @@ export async function ensureCubeVolume(
 
 async function bootstrapSandboxRuntimeDaemon(
   sb: Sandbox,
-  bridge: StartOrResumeSandboxInput["runtimeBridge"]
+  bridge: StartOrResumeSandboxInput["runtimeBridge"],
+  options?: { piAgentDir?: string; workspaceId?: string }
 ): Promise<void> {
+  const piAgentDir = options?.piAgentDir || SANDBOX_PI_AGENT_DIR;
+  const safeWs = options?.workspaceId?.trim().replace(/[^a-zA-Z0-9._-]+/g, "_") || "";
   const dirs = [
     SANDBOX_PI_AGENT_DIR,
+    piAgentDir,
     SANDBOX_PI_SESSION_DIR,
     `${USER_VOLUME_MOUNT_PATH}/files`,
     `${USER_VOLUME_MOUNT_PATH}/agents`,
     `${USER_VOLUME_MOUNT_PATH}/skills`,
+    ...(safeWs
+      ? [
+          `${USER_VOLUME_MOUNT_PATH}/workspaces/${safeWs}/uploads`,
+          `${USER_VOLUME_MOUNT_PATH}/workspaces/${safeWs}/artifacts`,
+        ]
+      : []),
     `${WORKSPACE_VOLUME_MOUNT_PATH}/sessions`,
     `${WORKSPACE_VOLUME_MOUNT_PATH}/files`,
     `${WORKSPACE_VOLUME_MOUNT_PATH}/uploads`,
     `${WORKSPACE_VOLUME_MOUNT_PATH}/artifacts`,
+    `${WORKSPACE_VOLUME_MOUNT_PATH}/rooms`,
     `${WORKSPACE_VOLUME_MOUNT_PATH}/agents`,
     `${WORKSPACE_VOLUME_MOUNT_PATH}/skills`,
     SANDBOX_WORK_DIR,
@@ -139,7 +151,7 @@ async function bootstrapSandboxRuntimeDaemon(
   const launchDaemonCmd = bridge.rawToken
     ? [
         `if ! pgrep -f "kova-runtime connect" >/dev/null 2>&1 && command -v kova-runtime >/dev/null 2>&1; then`,
-        `  PI_CODING_AGENT_DIR=${shellSingleQuote(SANDBOX_PI_AGENT_DIR)}`,
+        `  PI_CODING_AGENT_DIR=${shellSingleQuote(piAgentDir)}`,
         `  PI_CODING_AGENT_SESSION_DIR=${shellSingleQuote(SANDBOX_PI_SESSION_DIR)}`,
         `  nohup kova-runtime connect`,
         `    --server ${shellSingleQuote(bridge.serverUrl)}`,
@@ -163,12 +175,17 @@ export async function startOrResumeCubeSandbox(
   input: StartOrResumeSandboxInput
 ): Promise<StartOrResumeSandboxOutput> {
   const { envCfg, sdkConfig } = requireSdkConfig();
+  const workspaceId = input.metadata?.kovaWorkspaceId;
+  const piAgentDir = input.piAgentDir || resolveSandboxPiAgentDir(workspaceId);
 
   if (input.existingSandboxId) {
     try {
       const existing = await Sandbox.connect(input.existingSandboxId, { config: sdkConfig });
       await existing.setTimeout(envCfg.idleTimeoutSeconds);
-      await bootstrapSandboxRuntimeDaemon(existing, input.runtimeBridge);
+      await bootstrapSandboxRuntimeDaemon(existing, input.runtimeBridge, {
+        piAgentDir,
+        workspaceId,
+      });
       const out = {
         externalSandboxId: existing.sandboxId,
         templateId: existing.templateId || envCfg.templateId,
@@ -197,7 +214,7 @@ export async function startOrResumeCubeSandbox(
     KOVA_MACHINE_ID: input.runtimeBridge.machineId,
     KOVA_RUNTIME_NAME: input.runtimeBridge.machineName,
     KOVA_RUNTIME_CWD: SANDBOX_WORK_DIR,
-    PI_CODING_AGENT_DIR: SANDBOX_PI_AGENT_DIR,
+    PI_CODING_AGENT_DIR: piAgentDir,
     PI_CODING_AGENT_SESSION_DIR: SANDBOX_PI_SESSION_DIR,
     KOVA_USER_VOLUME_DIR: USER_VOLUME_MOUNT_PATH,
     KOVA_WORKSPACE_VOLUME_DIR: WORKSPACE_VOLUME_MOUNT_PATH,
@@ -223,7 +240,10 @@ export async function startOrResumeCubeSandbox(
   });
 
   try {
-    await bootstrapSandboxRuntimeDaemon(created, input.runtimeBridge);
+    await bootstrapSandboxRuntimeDaemon(created, input.runtimeBridge, {
+      piAgentDir,
+      workspaceId,
+    });
     return {
       externalSandboxId: created.sandboxId,
       templateId: created.templateId || envCfg.templateId,

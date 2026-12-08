@@ -22,6 +22,7 @@ export {
   CloudSandboxNotConfiguredError,
   resolveActiveSandboxDriver,
   resolveSandboxIdleTimeoutSeconds,
+  resolveSandboxPiAgentDir,
   SANDBOX_PI_AGENT_DIR,
   SANDBOX_PI_SESSION_DIR,
   SANDBOX_WORK_DIR,

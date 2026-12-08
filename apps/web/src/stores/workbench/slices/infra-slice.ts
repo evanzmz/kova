@@ -1,17 +1,20 @@
-import type {
-  AuthUser,
-  CreateModelProviderInput,
-  DecisionTestResult,
-  DiscoverProviderModelsInput,
-  DiscoverProviderModelsResult,
-  ModelProviderItem,
-  ProviderTestResult,
-  TestDraftProviderInput,
-  TestWorkspaceDecisionConfigInput,
-  UpdateModelProviderInput,
-  UpdateWorkspaceDecisionConfigInput,
-  WorkspaceDecisionConfigItem,
-  WorkspaceFileItem,
+import {
+  getDefaultWorkspaceConnectorIds,
+  type AuthUser,
+  type CreateModelProviderInput,
+  type DecisionTestResult,
+  type DiscoverProviderModelsInput,
+  type DiscoverProviderModelsResult,
+  type ModelProviderItem,
+  type ProviderTestResult,
+  type RuntimeVisibility,
+  type TestDraftProviderInput,
+  type TestWorkspaceDecisionConfigInput,
+  type UpdateModelProviderInput,
+  type UpdateUserProfileInput,
+  type UpdateWorkspaceDecisionConfigInput,
+  type WorkspaceDecisionConfigItem,
+  type WorkspaceFileItem,
 } from "@kova/protocol";
 import type {
   LocalStoreData,
@@ -37,7 +40,13 @@ export function createInfraSlice(set: WorkbenchSet, get: WorkbenchGet) {
 
     fetchState: async (resetTabs = false): Promise<void> => {
       try {
-        const response = await fetch("/api/state", { cache: "no-store" });
+        let response = await fetch("/api/state", { cache: "no-store" });
+        if (response.status === 401) {
+          const refreshRes = await fetch("/api/auth/refresh", { method: "POST" }).catch(() => null);
+          if (refreshRes?.ok) {
+            response = await fetch("/api/state", { cache: "no-store" });
+          }
+        }
         if (response.status === 401) {
           let hasUsers = true;
           try {
@@ -84,7 +93,9 @@ export function createInfraSlice(set: WorkbenchSet, get: WorkbenchGet) {
         const existingTabs = resetTabs
           ? []
           : prev.tabs.filter(
-              (t) => t.id !== "recent" && (t.kind !== "room" || validRoomIds.has(t.roomId))
+              (t) =>
+                t.id !== "recent" &&
+                ((t.kind !== "room" && t.kind !== "room-thread") || validRoomIds.has(t.roomId))
             );
         const shouldInitTabs = resetTabs || existingTabs.length === 0;
         const initTabs = buildInitialTabs();
@@ -95,12 +106,38 @@ export function createInfraSlice(set: WorkbenchSet, get: WorkbenchGet) {
             ? prev.activeTabId
             : (existingTabs[0]?.id ?? initTabId);
 
+        const mergedStore = resetTabs
+          ? payload.store
+          : {
+              ...payload.store,
+              teamTasksByThread: {
+                ...(prev.store?.teamTasksByThread ?? {}),
+                ...(payload.store.teamTasksByThread ?? {}),
+              },
+              threadMessagesByThread: {
+                ...(prev.store?.threadMessagesByThread ?? {}),
+                ...(payload.store.threadMessagesByThread ?? {}),
+              },
+            };
+
+        const hydratedConnectors: Record<string, string[]> = {
+          ...prev.enabledConnectorsByWorkspace,
+        };
+        for (const ws of payload.store.workspaces) {
+          if (Array.isArray(ws.enabledConnectorIds)) {
+            hydratedConnectors[ws.id] = ws.enabledConnectorIds;
+          } else if (!hydratedConnectors[ws.id]) {
+            hydratedConnectors[ws.id] = getDefaultWorkspaceConnectorIds();
+          }
+        }
+
         set({
           currentUser: payload.user,
           authRequired: false,
           hasAnyRegisteredUser: true,
-          store: payload.store,
+          store: mergedStore,
           piInfo: payload.pi,
+          enabledConnectorsByWorkspace: hydratedConnectors,
           activeWorkspaceId: nextWorkspaceId,
           lastActiveRoomId: nextRoomId,
           tabs: shouldInitTabs ? initTabs : existingTabs,
@@ -123,6 +160,85 @@ export function createInfraSlice(set: WorkbenchSet, get: WorkbenchGet) {
           loadError: error instanceof Error ? error.message : "加载工作台失败",
           loading: false,
         });
+      }
+    },
+
+    updateProfile: async (
+      input: UpdateUserProfileInput
+    ): Promise<{ ok: boolean; user?: AuthUser; error?: string }> => {
+      try {
+        const response = await fetch("/api/auth/me", {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(input),
+        });
+        const data = (await response.json().catch(() => ({}))) as {
+          user?: AuthUser;
+          error?: string;
+        };
+        if (!response.ok || !data.user) {
+          return { ok: false, error: data.error ?? `更新个人资料失败 (${response.status})` };
+        }
+        const updatedUser = data.user;
+        set((state) => {
+          if (!state.store) {
+            return { currentUser: updatedUser };
+          }
+          const nextMembersByWorkspace = state.store.membersByWorkspace
+            ? Object.fromEntries(
+                Object.entries(state.store.membersByWorkspace).map(([wsId, members]) => [
+                  wsId,
+                  members.map((member) =>
+                    member.userId === updatedUser.id
+                      ? {
+                          ...member,
+                          name: updatedUser.name,
+                          avatarText: updatedUser.avatarText,
+                          avatarTone: updatedUser.avatarTone,
+                          avatar: updatedUser.avatar ?? null,
+                        }
+                      : member
+                  ),
+                ])
+              )
+            : state.store.membersByWorkspace;
+
+          const nextRooms = state.store.rooms.map((room) => {
+            const hasUser = room.members.some(
+              (member) => member.kind === "human" && member.id === updatedUser.id
+            );
+            if (!hasUser) return room;
+            return {
+              ...room,
+              members: room.members.map((member) =>
+                member.kind === "human" && member.id === updatedUser.id
+                  ? {
+                      ...member,
+                      name: updatedUser.name,
+                      avatarText: updatedUser.avatarText,
+                      avatarTone: updatedUser.avatarTone,
+                      avatar: updatedUser.avatar ?? null,
+                    }
+                  : member
+              ),
+            };
+          });
+
+          return {
+            currentUser: updatedUser,
+            store: {
+              ...state.store,
+              rooms: nextRooms,
+              membersByWorkspace: nextMembersByWorkspace,
+            },
+          };
+        });
+        return { ok: true, user: updatedUser };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : "更新个人资料失败",
+        };
       }
     },
 
@@ -173,6 +289,123 @@ export function createInfraSlice(set: WorkbenchSet, get: WorkbenchGet) {
         tabHistory: [nextTabs[0].id],
         historyIndex: 0,
       });
+    },
+
+    updateWorkspace: async (
+      workspaceId: string,
+      patch: { name?: string; keyPrefix?: string; description?: string | null }
+    ): Promise<{ ok: boolean; workspace?: Workspace; error?: string }> => {
+      try {
+        const res = await fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(patch),
+        });
+        const data = (await res.json().catch(() => ({}))) as {
+          workspace?: Workspace;
+          error?: string;
+        };
+        if (!res.ok || !data.workspace) {
+          return { ok: false, error: data.error ?? `更新工作区失败 (${res.status})` };
+        }
+        set((state) => {
+          if (!state.store) return state;
+          return {
+            store: {
+              ...state.store,
+              workspaces: state.store.workspaces.map((w) =>
+                w.id === workspaceId ? data.workspace! : w
+              ),
+            },
+          };
+        });
+        return { ok: true, workspace: data.workspace };
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : "更新工作区失败" };
+      }
+    },
+
+    deleteWorkspace: async (workspaceId: string): Promise<{ ok: boolean; error?: string }> => {
+      try {
+        const res = await fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}`, {
+          method: "DELETE",
+        });
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        if (!res.ok) {
+          return { ok: false, error: data.error ?? `删除工作区失败 (${res.status})` };
+        }
+        await get().fetchState(true);
+        return { ok: true };
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : "删除工作区失败" };
+      }
+    },
+
+    transferWorkspaceOwnership: async (
+      workspaceId: string,
+      targetUserId: string
+    ): Promise<{ ok: boolean; error?: string }> => {
+      try {
+        const res = await fetch(`/api/workspaces/${encodeURIComponent(workspaceId)}/transfer`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ targetUserId }),
+        });
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        if (!res.ok) {
+          return { ok: false, error: data.error ?? `转让所有权失败 (${res.status})` };
+        }
+        await get().fetchState(false);
+        return { ok: true };
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : "转让所有权失败" };
+      }
+    },
+
+    updateWorkspaceMemberRole: async (
+      workspaceId: string,
+      userId: string,
+      role: "admin" | "member"
+    ): Promise<{ ok: boolean; error?: string }> => {
+      try {
+        const res = await fetch(
+          `/api/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(userId)}`,
+          {
+            method: "PATCH",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ role }),
+          }
+        );
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        if (!res.ok) {
+          return { ok: false, error: data.error ?? `变更成员角色失败 (${res.status})` };
+        }
+        await get().fetchState(false);
+        return { ok: true };
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : "变更成员角色失败" };
+      }
+    },
+
+    removeWorkspaceMember: async (
+      workspaceId: string,
+      userId: string
+    ): Promise<{ ok: boolean; error?: string }> => {
+      try {
+        const res = await fetch(
+          `/api/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(userId)}`,
+          { method: "DELETE" }
+        );
+        const data = (await res.json().catch(() => ({}))) as { error?: string };
+        if (!res.ok) {
+          return { ok: false, error: data.error ?? `移除成员失败 (${res.status})` };
+        }
+        const isSelf = get().currentUser?.id === userId;
+        await get().fetchState(isSelf && get().activeWorkspaceId === workspaceId);
+        return { ok: true };
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : "移除成员失败" };
+      }
     },
 
     createRoom: async (input: {
@@ -306,6 +539,30 @@ export function createInfraSlice(set: WorkbenchSet, get: WorkbenchGet) {
       }
     },
 
+    updateRuntimeMachineVisibility: async (
+      machineId: string,
+      visibility: RuntimeVisibility
+    ): Promise<{ ok: boolean; error?: string }> => {
+      try {
+        const response = await fetch(`/api/runtimes/machines/${encodeURIComponent(machineId)}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ visibility }),
+        });
+        const data = (await response.json().catch(() => ({}))) as { error?: string };
+        if (!response.ok) {
+          return { ok: false, error: data.error ?? `更新机器可见范围失败 (${response.status})` };
+        }
+        await get().refreshRuntimes();
+        return { ok: true };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : "更新机器可见范围失败",
+        };
+      }
+    },
+
     wakeCloudSandbox: async (workspaceId: string): Promise<{ ok: boolean; error?: string }> => {
       try {
         const response = await fetch("/api/sandboxes", {
@@ -327,12 +584,19 @@ export function createInfraSlice(set: WorkbenchSet, get: WorkbenchGet) {
       }
     },
 
-    stopCloudSandbox: async (workspaceId: string): Promise<{ ok: boolean; error?: string }> => {
+    stopCloudSandbox: async (
+      workspaceId: string,
+      targetUserId?: string
+    ): Promise<{ ok: boolean; error?: string }> => {
       try {
         const response = await fetch("/api/sandboxes", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action: "stop", workspaceId }),
+          body: JSON.stringify({
+            action: "stop",
+            workspaceId,
+            ...(targetUserId ? { targetUserId } : {}),
+          }),
         });
         const data = (await response.json().catch(() => ({}))) as { error?: string };
         await get().refreshRuntimes();
@@ -344,6 +608,37 @@ export function createInfraSlice(set: WorkbenchSet, get: WorkbenchGet) {
         return {
           ok: false,
           error: error instanceof Error ? error.message : "释放沙箱失败",
+        };
+      }
+    },
+
+    reapCloudSandboxes: async (
+      workspaceId: string
+    ): Promise<{ ok: boolean; released?: number; reconciled?: number; error?: string }> => {
+      try {
+        const response = await fetch("/api/sandboxes", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "reap", workspaceId }),
+        });
+        const data = (await response.json().catch(() => ({}))) as {
+          released?: string[];
+          reconciled?: string[];
+          error?: string;
+        };
+        await get().refreshRuntimes();
+        if (!response.ok) {
+          return { ok: false, error: data.error ?? `回收空闲沙箱失败 (${response.status})` };
+        }
+        return {
+          ok: true,
+          released: data.released?.length ?? 0,
+          reconciled: data.reconciled?.length ?? 0,
+        };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : "回收空闲沙箱失败",
         };
       }
     },

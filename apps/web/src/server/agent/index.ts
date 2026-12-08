@@ -35,8 +35,11 @@ export interface ResolvedAgentRoute {
 /**
  * Inspects whether a request routes to a bridged local machine or the tenant's Cloud Harness Sandbox.
  */
-export async function resolveAgentRoute(runtimeId?: string | null): Promise<ResolvedAgentRoute> {
-  const localTarget = await resolveLocalRuntimeTarget(runtimeId);
+export async function resolveAgentRoute(
+  runtimeId?: string | null,
+  access?: { workspaceId: string; userId?: string }
+): Promise<ResolvedAgentRoute> {
+  const localTarget = await resolveLocalRuntimeTarget(runtimeId, access);
   if (localTarget) {
     return { mode: "local_bridge", localTarget };
   }
@@ -53,7 +56,10 @@ export async function runAgent(
   request: AgentExecutionRequest,
   onEvent?: KovaAgentEventListener
 ): Promise<AgentExecutionResult> {
-  const route = await resolveAgentRoute(request.runtimeId);
+  const route = await resolveAgentRoute(request.runtimeId, {
+    workspaceId: request.tenant.workspaceId,
+    userId: request.tenant.userId,
+  });
 
   if (route.mode === "local_bridge" && route.localTarget) {
     return dispatchLocalBridgeAgent(request, route.localTarget, onEvent);

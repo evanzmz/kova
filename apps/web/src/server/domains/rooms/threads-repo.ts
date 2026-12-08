@@ -108,6 +108,45 @@ export function mapRoomThreadMessageRow(
   };
 }
 
+/**
+ * Strips private execution details from a RoomThreadItem when viewed by a non-owner room member,
+ * retaining only public card status metadata (title, creator, agent, coarse status).
+ */
+export function sanitizeRoomThreadForViewer(
+  thread: RoomThreadItem,
+  viewerUserId: string
+): RoomThreadItem {
+  if (thread.createdByUserId === viewerUserId) {
+    return thread;
+  }
+  return {
+    ...thread,
+    statusSummary: undefined,
+    error: undefined,
+  };
+}
+
+/**
+ * Strips private prompt briefs, deliverables, and error details from a Team subtask for non-owners.
+ */
+export function sanitizeRoomTeamTaskForViewer(
+  task: RoomTeamTaskItem,
+  ownerUserId: string | undefined,
+  viewerUserId: string
+): RoomTeamTaskItem {
+  if (ownerUserId && ownerUserId === viewerUserId) {
+    return task;
+  }
+  return {
+    ...task,
+    brief: "",
+    statusSummary: undefined,
+    resultSummary: undefined,
+    artifactPaths: undefined,
+    error: undefined,
+  };
+}
+
 export async function createRoomThreadRecord(input: {
   id?: string;
   roomId: string;
@@ -513,6 +552,25 @@ export async function listRoomThreadMessages(
     .where(and(...conditions))
     .orderBy(asc(roomThreadMessages.createdAt));
   return rows.map(mapRoomThreadMessageRow);
+}
+
+export async function listRoomThreadMessagesGroupedByThreads(
+  threadIds: string[]
+): Promise<Record<string, RoomThreadMessageItem[]>> {
+  const result: Record<string, RoomThreadMessageItem[]> = {};
+  if (threadIds.length === 0) return result;
+  const rows = await db
+    .select()
+    .from(roomThreadMessages)
+    .where(inArray(roomThreadMessages.threadId, threadIds))
+    .orderBy(asc(roomThreadMessages.createdAt));
+
+  for (const row of rows) {
+    const list = result[row.threadId] ?? [];
+    list.push(mapRoomThreadMessageRow(row));
+    result[row.threadId] = list;
+  }
+  return result;
 }
 
 export async function deleteRoomThreadsForRoom(roomId: string): Promise<void> {

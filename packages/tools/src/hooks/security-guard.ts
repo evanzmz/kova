@@ -17,6 +17,46 @@ function isProtectedPiAgentPath(rawPath: string, userVolumeDir: string): boolean
   return resolved === protectedRoot || resolved.startsWith(`${protectedRoot}${path.sep}`);
 }
 
+function extractTargetRoomIdFromPath(rawPath: string, workspaceVolumeDir: string): string | null {
+  const normalized = rawPath.replace(/\\/g, "/");
+  const directMatch = normalized.match(/\/workspace\/rooms\/([^/]+)/);
+  if (directMatch?.[1]) return directMatch[1];
+
+  const resolved = path.resolve(rawPath);
+  const roomsRoot = path.resolve(workspaceVolumeDir, "rooms");
+  if (resolved === roomsRoot) return "*";
+  if (resolved.startsWith(`${roomsRoot}${path.sep}`)) {
+    const rest = resolved.slice(roomsRoot.length + 1);
+    const firstSegment = rest.split(path.sep)[0];
+    return firstSegment || "*";
+  }
+  return null;
+}
+
+function isDisallowedRoomDirectoryPath(rawPath: string, ctx: KovaToolContext): boolean {
+  const targetRoomId = extractTargetRoomIdFromPath(rawPath, ctx.workspaceVolumeDir);
+  if (!targetRoomId) return false;
+  const activeRoomId = ctx.scopeType === "room" ? ctx.scopeId?.trim() : "";
+  return !activeRoomId || targetRoomId !== activeRoomId;
+}
+
+function commandTouchesDisallowedRoomDir(command: string, ctx: KovaToolContext): boolean {
+  const matches = command.matchAll(/\/rooms\/([a-zA-Z0-9._-]+)/g);
+  const activeRoomId = ctx.scopeType === "room" ? ctx.scopeId?.trim() : "";
+  let foundSpecific = false;
+  for (const m of matches) {
+    foundSpecific = true;
+    const targetRoomId = m[1];
+    if (!activeRoomId || targetRoomId !== activeRoomId) {
+      return true;
+    }
+  }
+  if (!foundSpecific && /\/kova\/workspace\/rooms\b/.test(command)) {
+    return true;
+  }
+  return false;
+}
+
 function extractPathFromToolInput(input: Record<string, unknown>): string | null {
   for (const key of ["path", "filePath", "file_path", "targetPath", "dir", "directory"]) {
     const val = input[key];
@@ -36,10 +76,15 @@ function commandTouchesProtectedSecrets(command: string): boolean {
   ) {
     return true;
   }
-  if (/\b(env|printenv)\b/.test(lower) && lower.includes("kova_runtime_token")) {
+  if (
+    /\b(env|printenv)\b/.test(lower) &&
+    (lower.includes("kova_runtime_token") || lower.includes("kova_run_jwt"))
+  ) {
     return true;
   }
-  if (/\$kova_runtime_token|\$\{kova_runtime_token\}/i.test(command)) {
+  if (
+    /\$kova_runtime_token|\$\{kova_runtime_token\}|\$kova_run_jwt|\$\{kova_run_jwt\}/i.test(command)
+  ) {
     return true;
   }
   return false;
@@ -121,6 +166,12 @@ export function registerSecurityGuardHook(pi: PiExtensionAPI, getCtx: () => Kova
             reason: "安全拦截：禁止读取或修改受保护的模型凭证目录 (.pi-agent)。",
           };
         }
+        if (targetPath && isDisallowedRoomDirectoryPath(targetPath, ctx)) {
+          return {
+            block: true,
+            reason: "安全拦截：当前执行上下文无权访问其他私密群聊目录 (/kova/workspace/rooms)。",
+          };
+        }
       }
 
       if (toolName === "bash" || toolName === "powershell") {
@@ -129,6 +180,13 @@ export function registerSecurityGuardHook(pi: PiExtensionAPI, getCtx: () => Kova
           return {
             block: true,
             reason: "安全拦截：禁止通过终端命令访问受保护的模型凭证或运行时 Token。",
+          };
+        }
+        if (cmd && commandTouchesDisallowedRoomDir(cmd, ctx)) {
+          return {
+            block: true,
+            reason:
+              "安全拦截：禁止通过终端命令跨群读取或列出私密群聊目录 (/kova/workspace/rooms)。",
           };
         }
       }

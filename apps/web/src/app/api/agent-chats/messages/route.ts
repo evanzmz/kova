@@ -1,15 +1,12 @@
 import { createAgentChatMessageStreamResponse } from "@/server/domains/agents/service";
-import {
-  authErrorResponse,
-  requireAuthUser,
-  requireWorkspaceMember,
-} from "@/server/domains/auth/session";
+import { requireAuthContext, requireWorkspaceAccess } from "@/server/domains/auth/guard";
+import { authErrorResponse } from "@/server/domains/auth/session";
 import type { ThinkingLevel } from "@kova/protocol";
 import type { SecretaryModelOverride } from "@/types/workbench";
 
 export async function POST(request: Request): Promise<Response> {
   try {
-    const user = await requireAuthUser();
+    const ctx = await requireAuthContext(request);
     const body = (await request.json()) as {
       workspaceId?: string;
       targetKey?: string;
@@ -24,11 +21,11 @@ export async function POST(request: Request): Promise<Response> {
     if (!workspaceId) {
       return Response.json({ error: "缺少 workspaceId" }, { status: 400 });
     }
-    await requireWorkspaceMember(user.id, workspaceId);
+    requireWorkspaceAccess(ctx, workspaceId);
 
-    return createAgentChatMessageStreamResponse({
+    return await createAgentChatMessageStreamResponse({
       workspaceId,
-      user,
+      user: ctx.user,
       targetKey: body.targetKey ?? "",
       content: body.content ?? "",
       attachmentFileIds: body.attachmentFileIds,

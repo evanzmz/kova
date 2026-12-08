@@ -14,8 +14,10 @@ import type {
   TestDraftProviderInput,
   TestWorkspaceDecisionConfigInput,
   UpdateModelProviderInput,
+  UpdateUserProfileInput,
   UpdateWorkspaceDecisionConfigInput,
   WorkspaceDecisionConfigItem,
+  RuntimeVisibility,
 } from "@kova/protocol";
 import type {
   AgentChatTargetKind,
@@ -38,7 +40,13 @@ import type {
   TaskViewMode,
   ToolCallTrace,
   WorkbenchTab,
+  Workspace,
 } from "@/types/workbench";
+
+export type RoomSidePanelTab = "tasks" | "announcement" | "history" | "members" | "settings";
+
+export type RoomRightPanelMode =
+  { kind: "tab"; tab: RoomSidePanelTab } | { kind: "thread"; threadId: string } | null;
 
 export interface StreamingDraftState {
   agentName: string;
@@ -87,6 +95,8 @@ export interface WorkbenchStoreState {
   historyIndex: number;
   sidebarOpen: boolean;
   settingsSection: SettingsSection;
+  roomRightPanelByRoom: Record<string, RoomRightPanelMode | undefined>;
+  highlightedRoomMessageByRoom: Record<string, string | undefined>;
 
   // Task Board / Table UI Preferences (preserved across tab switches & reloads)
   taskViewMode: TaskViewMode;
@@ -104,6 +114,7 @@ export interface WorkbenchStoreState {
   errorByRoom: Record<string, string | null>;
   draftsByRoomThread: Record<string, ComposerValue>;
   streamingByRoomThread: Record<string, StreamingDraftState>;
+  loadingByRoomThread: Record<string, boolean>;
   errorByRoomThread: Record<string, string | null>;
   streamingByRoomTeamTask: Record<string, StreamingDraftState>;
   errorByRoomTeamTask: Record<string, string | null>;
@@ -124,9 +135,30 @@ export interface WorkbenchStoreState {
 
   // Data, Auth & Realtime Actions
   fetchState: (resetTabs?: boolean) => Promise<void>;
+  updateProfile: (
+    input: UpdateUserProfileInput
+  ) => Promise<{ ok: boolean; user?: AuthUser; error?: string }>;
   logout: () => Promise<void>;
   connectRealtime: () => () => void;
   createWorkspace: (input: { name: string; keyPrefix?: string }) => Promise<void>;
+  updateWorkspace: (
+    workspaceId: string,
+    patch: { name?: string; keyPrefix?: string; description?: string | null }
+  ) => Promise<{ ok: boolean; workspace?: Workspace; error?: string }>;
+  deleteWorkspace: (workspaceId: string) => Promise<{ ok: boolean; error?: string }>;
+  transferWorkspaceOwnership: (
+    workspaceId: string,
+    targetUserId: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  updateWorkspaceMemberRole: (
+    workspaceId: string,
+    userId: string,
+    role: "admin" | "member"
+  ) => Promise<{ ok: boolean; error?: string }>;
+  removeWorkspaceMember: (
+    workspaceId: string,
+    userId: string
+  ) => Promise<{ ok: boolean; error?: string }>;
   createRoom: (input: {
     name: string;
     description?: string;
@@ -223,8 +255,18 @@ export interface WorkbenchStoreState {
   ) => Promise<{ rawToken: string; token: RuntimeTokenItem } | null>;
   revokeRuntimeToken: (tokenId: string) => Promise<void>;
   deleteRuntimeMachine: (machineId: string) => Promise<void>;
+  updateRuntimeMachineVisibility: (
+    machineId: string,
+    visibility: RuntimeVisibility
+  ) => Promise<{ ok: boolean; error?: string }>;
   wakeCloudSandbox: (workspaceId: string) => Promise<{ ok: boolean; error?: string }>;
-  stopCloudSandbox: (workspaceId: string) => Promise<{ ok: boolean; error?: string }>;
+  stopCloudSandbox: (
+    workspaceId: string,
+    targetUserId?: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  reapCloudSandboxes: (
+    workspaceId: string
+  ) => Promise<{ ok: boolean; released?: number; reconciled?: number; error?: string }>;
   updateTaskSessionRuntime: (sessionId: string, runtimeId: string | null) => Promise<void>;
   sendSecretaryMessage: (
     workspaceId: string,
@@ -240,6 +282,26 @@ export interface WorkbenchStoreState {
     systemPrompt?: string;
     avatarTone?: CustomAgentItem["avatarTone"];
   }) => Promise<{ ok: boolean; agent?: CustomAgentItem; error?: string }>;
+  updateCustomAgent: (
+    agentId: string,
+    patch: {
+      name?: string;
+      role?: string;
+      systemPrompt?: string;
+      avatarTone?: CustomAgentItem["avatarTone"];
+    }
+  ) => Promise<{ ok: boolean; agent?: CustomAgentItem; error?: string }>;
+  requestAgentShare: (
+    agentId: string
+  ) => Promise<{ ok: boolean; agent?: CustomAgentItem; error?: string }>;
+  reviewAgentShare: (
+    agentId: string,
+    decision: "approve" | "reject",
+    reason?: string
+  ) => Promise<{ ok: boolean; agent?: CustomAgentItem; error?: string }>;
+  unshareAgent: (
+    agentId: string
+  ) => Promise<{ ok: boolean; agent?: CustomAgentItem; error?: string }>;
   deleteCustomAgent: (agentId: string) => Promise<void>;
   sendAgentChatMessage: (
     workspaceId: string,
@@ -284,6 +346,10 @@ export interface WorkbenchStoreState {
   openSettingsTab: (section?: SettingsSection) => void;
   setSettingsSection: (section: SettingsSection) => void;
   openRoomTab: (roomId: string) => void;
+  setRoomRightPanel: (roomId: string, mode: RoomRightPanelMode) => void;
+  openRoomThread: (roomId: string, threadId: string) => void;
+  openRoomThreadTab: (roomId: string, threadId: string) => void;
+  jumpToRoomMessage: (roomId: string, messageId: string) => void;
   openAgentTab: (targetKind: AgentChatTargetKind, targetId: string) => void;
   openBoardTab: () => void;
   openFilesTab: () => void;
@@ -308,7 +374,11 @@ export interface WorkbenchStoreState {
     connectorId: string,
     enabled: boolean
   ) => void;
-  toggleWorkspaceConnector: (workspaceId: string, connectorId: string, enabled: boolean) => void;
+  toggleWorkspaceConnector: (
+    workspaceId: string,
+    connectorId: string,
+    enabled: boolean
+  ) => Promise<{ ok: boolean; error?: string }> | void;
   runPiCommand: (params: {
     command: "compact" | "session";
     scopeType: ExecutionSurface;

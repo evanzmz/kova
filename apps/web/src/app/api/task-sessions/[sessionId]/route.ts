@@ -1,29 +1,30 @@
 import { NextResponse } from "next/server";
+import {
+  assertAccessibleRuntime,
+  requireAuthContext,
+  requireTaskSessionAccess,
+} from "@/server/domains/auth/guard";
+import { authErrorResponse } from "@/server/domains/auth/session";
 import { updateTaskSessionRuntime } from "@/server/domains/runtimes";
 import {
   deleteEmptyTaskSessionRecord,
   getTaskSessionWithTask,
   hydrateTaskById,
 } from "@/server/domains/tasks/repo";
-import {
-  authErrorResponse,
-  requireAuthUser,
-  requireWorkspaceMember,
-} from "@/server/domains/auth/session";
 
 export async function PATCH(
   request: Request,
   context: { params: Promise<{ sessionId: string }> }
 ): Promise<NextResponse> {
   try {
-    const user = await requireAuthUser();
+    const ctx = await requireAuthContext(request);
     const { sessionId } = await context.params;
     const body = (await request.json()) as { runtimeId?: string | null };
-    const loaded = await getTaskSessionWithTask(sessionId);
-    if (!loaded) {
-      return NextResponse.json({ error: "任务会话不存在" }, { status: 404 });
+    const { session } = await requireTaskSessionAccess(ctx, sessionId);
+
+    if (body.runtimeId) {
+      await assertAccessibleRuntime(ctx, session.workspaceId, body.runtimeId);
     }
-    await requireWorkspaceMember(user.id, loaded.task.workspaceId);
 
     await updateTaskSessionRuntime(sessionId, body.runtimeId ?? null);
     const updated = await getTaskSessionWithTask(sessionId);
@@ -34,17 +35,13 @@ export async function PATCH(
 }
 
 export async function DELETE(
-  _request: Request,
+  request: Request,
   context: { params: Promise<{ sessionId: string }> }
 ): Promise<NextResponse> {
   try {
-    const user = await requireAuthUser();
+    const ctx = await requireAuthContext(request);
     const { sessionId } = await context.params;
-    const loaded = await getTaskSessionWithTask(sessionId);
-    if (!loaded) {
-      return NextResponse.json({ deleted: false });
-    }
-    await requireWorkspaceMember(user.id, loaded.task.workspaceId);
+    await requireTaskSessionAccess(ctx, sessionId);
 
     const result = await deleteEmptyTaskSessionRecord(sessionId);
     const updatedTask =

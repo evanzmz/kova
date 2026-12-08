@@ -1,15 +1,12 @@
 import { NextResponse } from "next/server";
 import { publishWorkbenchEvent } from "@/server/infra/realtime";
 import { createRoomRecord } from "@/server/domains/rooms/repo";
-import {
-  authErrorResponse,
-  requireAuthUser,
-  requireWorkspaceMember,
-} from "@/server/domains/auth/session";
+import { requireAuthContext, requireWorkspacePermission } from "@/server/domains/auth/guard";
+import { authErrorResponse } from "@/server/domains/auth/session";
 
 export async function POST(request: Request): Promise<NextResponse> {
   try {
-    const user = await requireAuthUser();
+    const ctx = await requireAuthContext(request);
     const body = (await request.json()) as {
       workspaceId?: string;
       name?: string;
@@ -22,7 +19,7 @@ export async function POST(request: Request): Promise<NextResponse> {
       return NextResponse.json({ error: "缺少工作区或群聊名称" }, { status: 400 });
     }
 
-    const creatorRole = await requireWorkspaceMember(user.id, workspaceId);
+    const creatorRole = requireWorkspacePermission(ctx, workspaceId, "room:create");
     const memberUserIds = Array.isArray(body.memberUserIds)
       ? body.memberUserIds.filter(
           (id): id is string => typeof id === "string" && id.trim().length > 0
@@ -33,7 +30,7 @@ export async function POST(request: Request): Promise<NextResponse> {
       workspaceId,
       name,
       description: body.description,
-      creatorUser: user,
+      creatorUser: ctx.user,
       creatorRole,
       memberUserIds,
     });

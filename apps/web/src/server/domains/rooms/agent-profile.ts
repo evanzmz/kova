@@ -1,4 +1,7 @@
 import { getAgentRecord } from "@/server/domains/agents/repo";
+import { canUserUseCustomAgent } from "@/server/domains/agents/service";
+import { isMachineAccessibleToUser } from "@/server/domains/auth/guard";
+import { AuthError } from "@/server/domains/auth/session";
 import { getAgentRuntimeWithMachine } from "@/server/domains/runtimes";
 import { DEFAULT_PI_AGENT_MEMBER } from "@/server/domains/workspaces/repo";
 import type { Room, RoomMember } from "@/types/workbench";
@@ -39,30 +42,45 @@ export function pickDefaultRoomAgent(room: Room): RoomMember {
 
 export async function resolveAgentExecutionProfile(
   agentMember: RoomMember,
-  fallbackRuntimeId?: string | null
+  fallbackRuntimeId?: string | null,
+  options?: { actorUserId?: string; workspaceId?: string }
 ): Promise<ResolvedRoomAgentProfile> {
   if (agentMember.agentSource === "custom" && agentMember.agentId) {
     const customAgent = await getAgentRecord(agentMember.agentId);
-    if (customAgent) {
-      return {
-        member: {
-          ...agentMember,
-          name: customAgent.name,
-          handle: customAgent.handle,
-          role: customAgent.role,
-        },
-        runtimeId: null,
-        isLocalRuntime: false,
-        customSystemPrompt: customAgent.systemPrompt,
-        agentRole: customAgent.role,
-        initialModelLabel: "正在唤醒云端 Harness 沙箱…",
-      };
+    if (!customAgent) {
+      throw new AuthError("指定的自定义智能体不存在或已被删除", 404);
     }
+    if (options?.workspaceId && customAgent.workspaceId !== options.workspaceId) {
+      throw new AuthError("目标自定义智能体不属于当前工作区", 403);
+    }
+    if (options?.actorUserId && !canUserUseCustomAgent(customAgent, options.actorUserId)) {
+      throw new AuthError("该自定义智能体尚未获批分享或仅创建人可用", 403);
+    }
+    return {
+      member: {
+        ...agentMember,
+        name: customAgent.name,
+        handle: customAgent.handle,
+        role: customAgent.role,
+      },
+      runtimeId: null,
+      isLocalRuntime: false,
+      customSystemPrompt: customAgent.systemPrompt,
+      agentRole: customAgent.role,
+      initialModelLabel: "正在唤醒云端 Harness 沙箱…",
+    };
   }
 
   if (agentMember.agentSource === "runtime" && agentMember.runtimeId) {
     const rt = await getAgentRuntimeWithMachine(agentMember.runtimeId);
     if (rt && rt.machine.kind === "local") {
+      const workspaceId = options?.workspaceId || rt.machine.workspaceId;
+      if (
+        options?.actorUserId &&
+        !isMachineAccessibleToUser(rt.machine, workspaceId, options.actorUserId)
+      ) {
+        throw new AuthError("该本地执行节点已设为私有，仅所有者可使用", 403);
+      }
       return {
         member: agentMember,
         runtimeId: rt.runtime.id,
@@ -74,9 +92,21 @@ export async function resolveAgentExecutionProfile(
     }
   }
 
+  const cleanFallbackRuntimeId = fallbackRuntimeId?.trim() || null;
+  if (cleanFallbackRuntimeId && options?.actorUserId) {
+    const rt = await getAgentRuntimeWithMachine(cleanFallbackRuntimeId);
+    const targetWs = options.workspaceId || rt?.machine.workspaceId || "";
+    if (
+      !rt ||
+      (targetWs && !isMachineAccessibleToUser(rt.machine, targetWs, options.actorUserId))
+    ) {
+      throw new AuthError("无权使用指定的执行节点运行时", 403);
+    }
+  }
+
   return {
     member: agentMember,
-    runtimeId: fallbackRuntimeId ?? null,
+    runtimeId: cleanFallbackRuntimeId,
     isLocalRuntime: false,
     agentRole: agentMember.role,
     initialModelLabel: "正在唤醒云端 Harness 沙箱…",

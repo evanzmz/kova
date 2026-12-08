@@ -37,8 +37,22 @@ export function workspaceRootPrefix(workspaceId: string): string {
   return `workspaces/${sanitizeTenantSegment(workspaceId, "workspaceId")}`;
 }
 
-export function userPiAgentPrefix(userId: string): string {
-  return `${userRootPrefix(userId)}/.pi-agent`;
+export function userPiAgentPrefix(userId: string, workspaceId?: string): string {
+  const base = `${userRootPrefix(userId)}/.pi-agent`;
+  if (!workspaceId?.trim()) return base;
+  return `${base}/${sanitizeTenantSegment(workspaceId, "workspaceId")}`;
+}
+
+export function userWorkspaceRootPrefix(userId: string, workspaceId: string): string {
+  return `${userRootPrefix(userId)}/workspaces/${sanitizeTenantSegment(workspaceId, "workspaceId")}`;
+}
+
+export function userWorkspaceUploadsPrefix(userId: string, workspaceId: string): string {
+  return `${userWorkspaceRootPrefix(userId, workspaceId)}/uploads`;
+}
+
+export function userWorkspaceArtifactsPrefix(userId: string, workspaceId: string): string {
+  return `${userWorkspaceRootPrefix(userId, workspaceId)}/artifacts`;
 }
 
 export function userSessionsPrefix(userId: string): string {
@@ -79,6 +93,18 @@ export function workspaceAgentsPrefix(workspaceId: string): string {
 
 export function workspaceSkillsPrefix(workspaceId: string): string {
   return `${workspaceRootPrefix(workspaceId)}/skills`;
+}
+
+export function workspaceRoomRootPrefix(workspaceId: string, roomId: string): string {
+  return `${workspaceRootPrefix(workspaceId)}/rooms/${sanitizeTenantSegment(roomId, "roomId")}`;
+}
+
+export function workspaceRoomUploadsPrefix(workspaceId: string, roomId: string): string {
+  return `${workspaceRoomRootPrefix(workspaceId, roomId)}/uploads`;
+}
+
+export function workspaceRoomArtifactsPrefix(workspaceId: string, roomId: string): string {
+  return `${workspaceRoomRootPrefix(workspaceId, roomId)}/artifacts`;
 }
 
 /**
@@ -124,6 +150,45 @@ export function resolveWorkspaceUploadKey(params: {
 }
 
 /**
+ * Resolves the canonical key for a strictly personal upload (secretary, 1:1 agent chat,
+ * private task session, private room thread):
+ * `users/{userId}/workspaces/{workspaceId}/uploads/{yyyy}/{mm}/{fileId}_{sanitizedFilename}`
+ */
+export function resolvePersonalUploadKey(params: {
+  userId: string;
+  workspaceId: string;
+  fileId: string;
+  filename: string;
+  date?: Date;
+}): string {
+  const now = params.date ?? new Date();
+  const yyyy = String(now.getUTCFullYear());
+  const mm = String(now.getUTCMonth() + 1).padStart(2, "0");
+  const safeId = sanitizeTenantSegment(params.fileId, "fileId");
+  const safeName = sanitizeFilename(params.filename);
+  return `${userWorkspaceUploadsPrefix(params.userId, params.workspaceId)}/${yyyy}/${mm}/${safeId}_${safeName}`;
+}
+
+/**
+ * Resolves the canonical key for a private room upload:
+ * `workspaces/{workspaceId}/rooms/{roomId}/uploads/{yyyy}/{mm}/{fileId}_{sanitizedFilename}`
+ */
+export function resolveRoomUploadKey(params: {
+  workspaceId: string;
+  roomId: string;
+  fileId: string;
+  filename: string;
+  date?: Date;
+}): string {
+  const now = params.date ?? new Date();
+  const yyyy = String(now.getUTCFullYear());
+  const mm = String(now.getUTCMonth() + 1).padStart(2, "0");
+  const safeId = sanitizeTenantSegment(params.fileId, "fileId");
+  const safeName = sanitizeFilename(params.filename);
+  return `${workspaceRoomUploadsPrefix(params.workspaceId, params.roomId)}/${yyyy}/${mm}/${safeId}_${safeName}`;
+}
+
+/**
  * Resolves the canonical key for an Agent-produced artifact:
  * `workspaces/{workspaceId}/artifacts/{runId}/{sanitizedFilename}`
  */
@@ -137,6 +202,36 @@ export function resolveWorkspaceArtifactKey(params: {
   return `${workspaceArtifactsPrefix(params.workspaceId)}/${safeRun}/${safeName}`;
 }
 
+/**
+ * Resolves the canonical key for a strictly personal Agent-produced artifact:
+ * `users/{userId}/workspaces/{workspaceId}/artifacts/{runId}/{sanitizedFilename}`
+ */
+export function resolvePersonalArtifactKey(params: {
+  userId: string;
+  workspaceId: string;
+  runId: string;
+  filename: string;
+}): string {
+  const safeRun = sanitizeTenantSegment(params.runId, "runId");
+  const safeName = sanitizeFilename(params.filename);
+  return `${userWorkspaceArtifactsPrefix(params.userId, params.workspaceId)}/${safeRun}/${safeName}`;
+}
+
+/**
+ * Resolves the canonical key for a private-room Agent-produced artifact:
+ * `workspaces/{workspaceId}/rooms/{roomId}/artifacts/{runId}/{sanitizedFilename}`
+ */
+export function resolveRoomArtifactKey(params: {
+  workspaceId: string;
+  roomId: string;
+  runId: string;
+  filename: string;
+}): string {
+  const safeRun = sanitizeTenantSegment(params.runId, "runId");
+  const safeName = sanitizeFilename(params.filename);
+  return `${workspaceRoomArtifactsPrefix(params.workspaceId, params.roomId)}/${safeRun}/${safeName}`;
+}
+
 export function resolveSessionStorageKey(params: {
   surface: ExecutionSurface;
   tenant: TenantStorageContext;
@@ -148,16 +243,19 @@ export function resolveSessionStorageKey(params: {
   if (params.surface === "secretary") {
     return `${userSessionsPrefix(params.tenant.userId)}/secretary--${safeWs}.jsonl`;
   }
+  if (params.surface === "agent_chat") {
+    return `${userSessionsPrefix(params.tenant.userId)}/agent-chat--${safeWs}--${safeScope}.jsonl`;
+  }
   if (params.surface === "room") {
     return `${workspaceSessionsPrefix(safeWs)}/room--${safeScope}.jsonl`;
   }
   if (params.surface === "room_thread") {
-    return `${workspaceSessionsPrefix(safeWs)}/room-thread--${safeScope}.jsonl`;
+    return `${userSessionsPrefix(params.tenant.userId)}/room-thread--${safeWs}--${safeScope}.jsonl`;
   }
   if (params.surface === "room_team_task") {
-    return `${workspaceSessionsPrefix(safeWs)}/room-team-task--${safeScope}.jsonl`;
+    return `${userSessionsPrefix(params.tenant.userId)}/room-team-task--${safeWs}--${safeScope}.jsonl`;
   }
-  return `${workspaceSessionsPrefix(safeWs)}/task-session--${safeScope}.jsonl`;
+  return `${userSessionsPrefix(params.tenant.userId)}/task-session--${safeWs}--${safeScope}.jsonl`;
 }
 
 const initializedTenantKeys = new Set<string>();
@@ -173,6 +271,9 @@ export async function ensureTenantDirectories(
 
   await Promise.all([
     storage.ensureDir(userPiAgentPrefix(tenant.userId)),
+    storage.ensureDir(userPiAgentPrefix(tenant.userId, tenant.workspaceId)),
+    storage.ensureDir(userWorkspaceUploadsPrefix(tenant.userId, tenant.workspaceId)),
+    storage.ensureDir(userWorkspaceArtifactsPrefix(tenant.userId, tenant.workspaceId)),
     storage.ensureDir(userSessionsPrefix(tenant.userId)),
     storage.ensureDir(userFilesPrefix(tenant.userId)),
     storage.ensureDir(userAgentsPrefix(tenant.userId)),

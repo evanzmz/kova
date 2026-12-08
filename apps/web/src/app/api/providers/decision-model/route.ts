@@ -1,22 +1,24 @@
 import { NextResponse } from "next/server";
-import {
-  authErrorResponse,
-  requireAuthUser,
-  requireWorkspaceMember,
-} from "@/server/domains/auth/session";
+import { requireAuthContext, requireWorkspacePermission } from "@/server/domains/auth/guard";
+import { authErrorResponse } from "@/server/domains/auth/session";
 import { getWorkspaceDecisionConfig } from "@/server/domains/providers/decision-repo";
 import { updateWorkspaceDecisionModelConfig } from "@/server/domains/providers/decision";
 import type { UpdateWorkspaceDecisionConfigInput } from "@kova/protocol";
 
 export async function GET(request: Request): Promise<NextResponse> {
   try {
-    const user = await requireAuthUser();
+    const ctx = await requireAuthContext(request);
     const { searchParams } = new URL(request.url);
     const workspaceId = searchParams.get("workspaceId")?.trim();
     if (!workspaceId) {
       return NextResponse.json({ error: "缺少 workspaceId" }, { status: 400 });
     }
-    await requireWorkspaceMember(user.id, workspaceId);
+    requireWorkspacePermission(
+      ctx,
+      workspaceId,
+      "provider:read_workspace_config",
+      "仅工作区所有者或管理员可查看路由决策模型配置"
+    );
     const config = await getWorkspaceDecisionConfig(workspaceId);
     return NextResponse.json({ config }, { headers: { "Cache-Control": "no-store" } });
   } catch (error) {
@@ -26,13 +28,18 @@ export async function GET(request: Request): Promise<NextResponse> {
 
 export async function PUT(request: Request): Promise<NextResponse> {
   try {
-    const user = await requireAuthUser();
+    const ctx = await requireAuthContext(request);
     const body = (await request.json()) as Partial<UpdateWorkspaceDecisionConfigInput>;
     const workspaceId = body.workspaceId?.trim();
     if (!workspaceId) {
       return NextResponse.json({ error: "缺少 workspaceId" }, { status: 400 });
     }
-    await requireWorkspaceMember(user.id, workspaceId);
+    requireWorkspacePermission(
+      ctx,
+      workspaceId,
+      "decision_model:manage",
+      "仅工作区所有者或管理员可配置路由决策模型"
+    );
 
     const config = await updateWorkspaceDecisionModelConfig({
       workspaceId,

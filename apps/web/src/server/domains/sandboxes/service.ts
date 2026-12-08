@@ -17,6 +17,7 @@ import {
   resolveCubeSandboxEnvConfig,
   resolvePodmanSandboxEnvConfig,
   resolveSandboxIdleTimeoutSeconds,
+  resolveSandboxPiAgentDir,
   startOrResumeCubeSandbox,
   startOrResumePodmanSandbox,
   stopPodmanSandbox,
@@ -29,11 +30,14 @@ import { syncWorkspaceProvidersToPiAgentVolume } from "@/server/domains/provider
 import { hasActiveTeamThreadForTenant } from "@/server/domains/rooms/threads-repo";
 import { DEFAULT_LOCAL_USER_ID, type TenantStorageContext } from "@kova/storage";
 import {
+  deleteSandboxInstanceRecord,
   findSandboxInstanceByMachineId,
   findSandboxInstanceByTenant,
   findSandboxVolume,
   hasActiveRunsForMachine,
   listActiveSandboxInstances,
+  listSandboxInstancesByTenantAllProviders,
+  listSandboxInstancesByWorkspace,
   markSandboxMachineOffline,
   touchSandboxInstanceActivityByMachine,
   updateSandboxInstanceStatus,
@@ -230,12 +234,7 @@ async function runEnsureTenantCloudSandbox(
     lastError: null,
   });
 
-  await publishWorkbenchEvent({
-    type: "runtimes_changed",
-    workspaceId,
-    machineId,
-    userId,
-  });
+  await publishSandboxStateChanged(workspaceId, machineId, userId);
 
   try {
     await syncWorkspaceProvidersToPiAgentVolume(workspaceId, userId).catch((err) => {
@@ -245,18 +244,8 @@ async function runEnsureTenantCloudSandbox(
       );
     });
 
-    if (driver === "podman") {
-      return await ensurePodmanTenantSandbox({
-        workspaceId,
-        userId,
-        machineId,
-        runtimeId,
-        existingInstance,
-        waitForDaemonMs: params.waitForDaemonMs,
-      });
-    }
-
-    return await ensureCubeTenantSandbox({
+    return await bootTenantSandboxWithDriver({
+      driver,
       workspaceId,
       userId,
       machineId,
@@ -269,122 +258,86 @@ async function runEnsureTenantCloudSandbox(
   } catch (error) {
     const message = error instanceof Error ? error.message : "启动云端 Harness 沙箱失败";
     await updateSandboxInstanceStatus(startingRecord.id, "error", message);
-    await publishWorkbenchEvent({
-      type: "runtimes_changed",
-      workspaceId,
-      machineId,
-      userId,
-    });
+    await publishSandboxStateChanged(workspaceId, machineId, userId);
     throw error;
   }
 }
 
-async function ensurePodmanTenantSandbox(input: {
-  workspaceId: string;
-  userId: string;
-  machineId: string;
-  runtimeId: string;
-  existingInstance: SandboxInstanceItem | null;
-  waitForDaemonMs?: number;
-}): Promise<EnsuredCloudSandboxResult> {
-  const { workspaceId, userId, machineId, runtimeId, existingInstance } = input;
-  const podmanCfg = resolvePodmanSandboxEnvConfig();
-  const containerName = deterministicPodmanContainerName(workspaceId, userId);
-
-  const [ensuredUserVol, ensuredWsVol] = await Promise.all([
-    ensurePodmanVolume("user", userId),
-    ensurePodmanVolume("workspace", workspaceId),
-  ]);
-
-  const [savedUserVol, savedWsVol] = await Promise.all([
-    upsertSandboxVolume({
-      scopeType: "user",
-      scopeId: userId,
-      provider: "podman",
-      externalVolumeId: ensuredUserVol.externalVolumeId,
-      volumeName: ensuredUserVol.volumeName,
-      driver: "host-bind",
-      mountPath: USER_VOLUME_MOUNT_PATH,
-    }),
-    upsertSandboxVolume({
-      scopeType: "workspace",
-      scopeId: workspaceId,
-      provider: "podman",
-      externalVolumeId: ensuredWsVol.externalVolumeId,
-      volumeName: ensuredWsVol.volumeName,
-      driver: "host-bind",
-      mountPath: WORKSPACE_VOLUME_MOUNT_PATH,
-    }),
-  ]);
-
-  const alreadyRunning = await isPodmanSandboxRunning(containerName);
-  let rawToken: string | undefined;
-  let tokenId = existingInstance?.tokenId;
-
-  if (!alreadyRunning || !tokenId) {
-    // Rotate cleanly so expired/stopped sandbox tokens don't pile up in settings
-    if (existingInstance?.tokenId) {
-      await revokeRuntimeTokenRecord(existingInstance.tokenId).catch(() => {});
-    }
-    const minted = await createRuntimeTokenRecord(workspaceId, `${CLOUD_HARNESS_DISPLAY_NAME}`);
-    rawToken = minted.rawToken;
-    tokenId = minted.token.id;
-  }
-
-  const started = await startOrResumePodmanSandbox({
-    existingSandboxId: containerName,
-    userVolumeId: savedUserVol.externalVolumeId,
-    workspaceVolumeId: savedWsVol.externalVolumeId,
-    runtimeBridge: {
-      serverUrl: podmanCfg.serverUrl,
-      rawToken,
-      machineId,
-      machineName: CLOUD_HARNESS_DISPLAY_NAME,
-    },
-    metadata: {
-      kovaWorkspaceId: workspaceId,
-      kovaUserId: userId,
-    },
-  });
-
-  const daemonOnline = await waitForMachineOnline(machineId, input.waitForDaemonMs ?? 15_000);
-  if (!daemonOnline) {
-    throw new Error("云端 Harness 沙箱容器已启动，但 kova-runtime 在 15 秒内未完成注册");
-  }
-
-  const savedInstance = await upsertSandboxInstance({
-    workspaceId,
-    userId,
-    provider: "podman",
-    externalSandboxId: started.externalSandboxId,
-    templateId: started.templateId,
-    machineId,
-    tokenId: tokenId ?? null,
-    userVolumeId: savedUserVol.id,
-    workspaceVolumeId: savedWsVol.id,
-    status: "running",
-    lastError: null,
-  });
-
+async function publishSandboxStateChanged(
+  workspaceId: string,
+  machineId: string | undefined,
+  userId: string
+): Promise<void> {
   await publishWorkbenchEvent({
     type: "runtimes_changed",
     workspaceId,
     machineId,
     userId,
+    isCloudSandbox: true,
   });
-
-  return {
-    instance: savedInstance,
-    userVolume: savedUserVol,
-    workspaceVolume: savedWsVol,
-    machineId,
-    runtimeId,
-    daemonOnline,
-    reused: started.reused,
-  };
 }
 
-async function ensureCubeTenantSandbox(input: {
+async function ensureTenantDriverVolumes(params: {
+  driver: CloudSandboxDriver;
+  workspaceId: string;
+  userId: string;
+  existingUserVol: SandboxVolumeItem | null;
+  existingWsVol: SandboxVolumeItem | null;
+  cubeVolumeDriver?: string;
+}): Promise<{ userVolume: SandboxVolumeItem; workspaceVolume: SandboxVolumeItem }> {
+  const { driver, workspaceId, userId, existingUserVol, existingWsVol, cubeVolumeDriver } = params;
+  const [ensuredUserVol, ensuredWsVol] =
+    driver === "podman"
+      ? await Promise.all([
+          ensurePodmanVolume("user", userId),
+          ensurePodmanVolume("workspace", workspaceId),
+        ])
+      : await Promise.all([
+          ensureCubeVolume({
+            existingVolumeId: existingUserVol?.externalVolumeId,
+            volumeName: toValidCubeVolumeName("kova-user", userId),
+            driver: cubeVolumeDriver,
+          }),
+          ensureCubeVolume({
+            existingVolumeId: existingWsVol?.externalVolumeId,
+            volumeName: toValidCubeVolumeName("kova-ws", workspaceId),
+            driver: cubeVolumeDriver,
+          }),
+        ]);
+
+  const volDriver = driver === "podman" ? "host-bind" : cubeVolumeDriver;
+  const [userVolume, workspaceVolume] = await Promise.all([
+    upsertSandboxVolume({
+      scopeType: "user",
+      scopeId: userId,
+      provider: driver,
+      externalVolumeId: ensuredUserVol.externalVolumeId,
+      volumeName: ensuredUserVol.volumeName,
+      driver: volDriver,
+      mountPath: USER_VOLUME_MOUNT_PATH,
+    }),
+    upsertSandboxVolume({
+      scopeType: "workspace",
+      scopeId: workspaceId,
+      provider: driver,
+      externalVolumeId: ensuredWsVol.externalVolumeId,
+      volumeName: ensuredWsVol.volumeName,
+      driver: volDriver,
+      mountPath: WORKSPACE_VOLUME_MOUNT_PATH,
+    }),
+  ]);
+
+  return { userVolume, workspaceVolume };
+}
+
+/**
+ * Unified Podman / CubeSandbox tenant boot pipeline:
+ * provisions/syncs user & workspace volumes, rotates runtime tokens when cold-starting,
+ * injects workspace-scoped `PI_CODING_AGENT_DIR`, waits for `kova-runtime` registration,
+ * and persists the live sandbox record.
+ */
+async function bootTenantSandboxWithDriver(input: {
+  driver: CloudSandboxDriver;
   workspaceId: string;
   userId: string;
   machineId: string;
@@ -394,75 +347,56 @@ async function ensureCubeTenantSandbox(input: {
   existingWsVol: SandboxVolumeItem | null;
   waitForDaemonMs?: number;
 }): Promise<EnsuredCloudSandboxResult> {
-  const envCfg = resolveCubeSandboxEnvConfig();
-  if (!envCfg) {
+  const { driver, workspaceId, userId, machineId, runtimeId, existingInstance } = input;
+  const cubeCfg = driver === "cubesandbox" ? resolveCubeSandboxEnvConfig() : null;
+  if (driver === "cubesandbox" && !cubeCfg) {
     throw new CloudSandboxNotConfiguredError();
   }
+  const serverUrl =
+    driver === "podman" ? resolvePodmanSandboxEnvConfig().serverUrl : cubeCfg!.controlPlaneUrl;
+  const piAgentDir = resolveSandboxPiAgentDir(workspaceId);
 
-  const {
-    workspaceId,
-    userId,
-    machineId,
-    runtimeId,
-    existingInstance,
-    existingUserVol,
-    existingWsVol,
-  } = input;
+  const { userVolume: savedUserVol, workspaceVolume: savedWsVol } = await ensureTenantDriverVolumes(
+    {
+      driver,
+      workspaceId,
+      userId,
+      existingUserVol: input.existingUserVol,
+      existingWsVol: input.existingWsVol,
+      cubeVolumeDriver: cubeCfg?.volumeDriver,
+    }
+  );
 
-  const [ensuredUserVol, ensuredWsVol] = await Promise.all([
-    ensureCubeVolume({
-      existingVolumeId: existingUserVol?.externalVolumeId,
-      volumeName: toValidCubeVolumeName("kova-user", userId),
-      driver: envCfg.volumeDriver,
-    }),
-    ensureCubeVolume({
-      existingVolumeId: existingWsVol?.externalVolumeId,
-      volumeName: toValidCubeVolumeName("kova-ws", workspaceId),
-      driver: envCfg.volumeDriver,
-    }),
-  ]);
-
-  const [savedUserVol, savedWsVol] = await Promise.all([
-    upsertSandboxVolume({
-      scopeType: "user",
-      scopeId: userId,
-      provider: "cubesandbox",
-      externalVolumeId: ensuredUserVol.externalVolumeId,
-      volumeName: ensuredUserVol.volumeName,
-      driver: envCfg.volumeDriver,
-      mountPath: USER_VOLUME_MOUNT_PATH,
-    }),
-    upsertSandboxVolume({
-      scopeType: "workspace",
-      scopeId: workspaceId,
-      provider: "cubesandbox",
-      externalVolumeId: ensuredWsVol.externalVolumeId,
-      volumeName: ensuredWsVol.volumeName,
-      driver: envCfg.volumeDriver,
-      mountPath: WORKSPACE_VOLUME_MOUNT_PATH,
-    }),
-  ]);
+  const podmanContainerName =
+    driver === "podman" ? deterministicPodmanContainerName(workspaceId, userId) : null;
+  const needsFreshToken =
+    driver === "podman"
+      ? !(await isPodmanSandboxRunning(podmanContainerName!)) || !existingInstance?.tokenId
+      : !existingInstance || !existingInstance.tokenId || existingInstance.status === "stopped";
 
   let rawToken: string | undefined;
   let tokenId = existingInstance?.tokenId;
-  if (!existingInstance || !tokenId || existingInstance.status === "stopped") {
+  if (needsFreshToken) {
     if (existingInstance?.tokenId) {
       await revokeRuntimeTokenRecord(existingInstance.tokenId).catch(() => {});
     }
-    const minted = await createRuntimeTokenRecord(workspaceId, CLOUD_HARNESS_DISPLAY_NAME);
+    const minted = await createRuntimeTokenRecord(workspaceId, CLOUD_HARNESS_DISPLAY_NAME, userId);
     rawToken = minted.rawToken;
     tokenId = minted.token.id;
   }
 
-  const started = await startOrResumeCubeSandbox({
+  const startPayload = {
     existingSandboxId:
-      existingInstance && existingInstance.status !== "stopped"
-        ? existingInstance.externalSandboxId
-        : null,
+      driver === "podman"
+        ? podmanContainerName
+        : existingInstance && existingInstance.status !== "stopped"
+          ? existingInstance.externalSandboxId
+          : null,
     userVolumeId: savedUserVol.externalVolumeId,
     workspaceVolumeId: savedWsVol.externalVolumeId,
+    piAgentDir,
     runtimeBridge: {
-      serverUrl: envCfg.controlPlaneUrl,
+      serverUrl,
       rawToken,
       machineId,
       machineName: CLOUD_HARNESS_DISPLAY_NAME,
@@ -471,34 +405,40 @@ async function ensureCubeTenantSandbox(input: {
       kovaWorkspaceId: workspaceId,
       kovaUserId: userId,
     },
-  });
+  };
 
-  if (!started.reused && !rawToken) {
-    const minted = await createRuntimeTokenRecord(workspaceId, CLOUD_HARNESS_DISPLAY_NAME);
+  const started =
+    driver === "podman"
+      ? await startOrResumePodmanSandbox(startPayload)
+      : await startOrResumeCubeSandbox(startPayload);
+
+  if (driver === "cubesandbox" && !started.reused && !rawToken) {
+    const minted = await createRuntimeTokenRecord(workspaceId, CLOUD_HARNESS_DISPLAY_NAME, userId);
     rawToken = minted.rawToken;
     tokenId = minted.token.id;
     await startOrResumeCubeSandbox({
+      ...startPayload,
       existingSandboxId: started.externalSandboxId,
-      userVolumeId: savedUserVol.externalVolumeId,
-      workspaceVolumeId: savedWsVol.externalVolumeId,
       runtimeBridge: {
-        serverUrl: envCfg.controlPlaneUrl,
+        ...startPayload.runtimeBridge,
         rawToken,
-        machineId,
-        machineName: CLOUD_HARNESS_DISPLAY_NAME,
       },
     });
   }
 
   const daemonOnline = await waitForMachineOnline(machineId, input.waitForDaemonMs ?? 15_000);
   if (!daemonOnline) {
-    throw new Error("CubeSandbox MicroVM 已拉起，但 kova-runtime 在 15 秒内未完成注册");
+    throw new Error(
+      driver === "podman"
+        ? "云端 Harness 沙箱容器已启动，但 kova-runtime 在 15 秒内未完成注册"
+        : "CubeSandbox MicroVM 已拉起，但 kova-runtime 在 15 秒内未完成注册"
+    );
   }
 
   const savedInstance = await upsertSandboxInstance({
     workspaceId,
     userId,
-    provider: "cubesandbox",
+    provider: driver,
     externalSandboxId: started.externalSandboxId,
     templateId: started.templateId,
     machineId,
@@ -509,12 +449,7 @@ async function ensureCubeTenantSandbox(input: {
     lastError: null,
   });
 
-  await publishWorkbenchEvent({
-    type: "runtimes_changed",
-    workspaceId,
-    machineId,
-    userId,
-  });
+  await publishSandboxStateChanged(workspaceId, machineId, userId);
 
   return {
     instance: savedInstance,
@@ -562,59 +497,82 @@ export async function pauseTenantCloudSandbox(
     await markSandboxMachineOffline(existing.machineId);
   }
   const updated = await updateSandboxInstanceStatus(existing.id, "paused");
-  await publishWorkbenchEvent({
-    type: "runtimes_changed",
-    workspaceId,
-    machineId: existing.machineId,
-    userId,
-  });
+  await publishSandboxStateChanged(workspaceId, existing.machineId, userId);
+  return updated;
+}
+
+async function stopSandboxInstance(
+  inst: SandboxInstanceItem,
+  options?: { removeRecord?: boolean }
+): Promise<SandboxInstanceItem | null> {
+  if (inst.provider === "podman") {
+    await stopPodmanSandbox(inst.externalSandboxId).catch(() => {});
+  } else {
+    await killCubeSandbox(inst.externalSandboxId).catch(() => {});
+  }
+
+  if (inst.tokenId) {
+    await revokeRuntimeTokenRecord(inst.tokenId).catch(() => {});
+  }
+  if (inst.machineId) {
+    await forgetMachineHeartbeat(inst.machineId);
+    await markSandboxMachineOffline(inst.machineId);
+  }
+
+  let updated: SandboxInstanceItem | null = null;
+  if (options?.removeRecord) {
+    await deleteSandboxInstanceRecord(inst.id);
+  } else {
+    updated = await updateSandboxInstanceStatus(inst.id, "stopped");
+  }
+  await publishSandboxStateChanged(inst.workspaceId, inst.machineId, inst.userId);
   return updated;
 }
 
 export async function stopTenantCloudSandbox(
   workspaceId: string,
-  userId = DEFAULT_LOCAL_USER_ID
+  userId = DEFAULT_LOCAL_USER_ID,
+  options?: { removeRecord?: boolean }
 ): Promise<SandboxInstanceItem | null> {
+  if (options?.removeRecord) {
+    const allInstances = await listSandboxInstancesByTenantAllProviders(workspaceId, userId);
+    for (const inst of allInstances) {
+      await stopSandboxInstance(inst, { removeRecord: true });
+    }
+    return null;
+  }
+
   const driver = resolveActiveSandboxDriver();
   const existing = await findSandboxInstanceByTenant(workspaceId, userId, driver);
   if (!existing) return null;
-
-  if (driver === "podman") {
-    await stopPodmanSandbox(existing.externalSandboxId);
-  } else {
-    await killCubeSandbox(existing.externalSandboxId);
-  }
-
-  if (existing.tokenId) {
-    await revokeRuntimeTokenRecord(existing.tokenId).catch(() => {});
-  }
-  if (existing.machineId) {
-    await forgetMachineHeartbeat(existing.machineId);
-    await markSandboxMachineOffline(existing.machineId);
-  }
-
-  const updated = await updateSandboxInstanceStatus(existing.id, "stopped");
-  await publishWorkbenchEvent({
-    type: "runtimes_changed",
-    workspaceId,
-    machineId: existing.machineId,
-    userId,
-  });
-  return updated;
+  return stopSandboxInstance(existing);
 }
 
 /**
- * Background Idle Reaper: releases any running Cloud Harness sandbox whose `lastActiveAt`
- * exceeded `KOVA_SANDBOX_IDLE_TTL_SECONDS` (default 900s / 15 min) and has no active runs.
+ * Stops every Cloud Harness sandbox belonging to `workspaceId` across all drivers
+ * and revokes their runtime tokens (invoked before workspace deletion).
  */
-export async function reapIdleCloudSandboxes(): Promise<{
+export async function stopAllWorkspaceCloudSandboxes(workspaceId: string): Promise<number> {
+  const instances = await listSandboxInstancesByWorkspace(workspaceId);
+  for (const inst of instances) {
+    await stopSandboxInstance(inst, { removeRecord: true });
+  }
+  return instances.length;
+}
+
+/**
+ * Idle Reaper: releases running Cloud Harness sandboxes whose `lastActiveAt`
+ * exceeded `KOVA_SANDBOX_IDLE_TTL_SECONDS` (default 900s / 15 min) and have no active runs.
+ * Pass `{ workspaceId }` to scope reaping to a single workspace.
+ */
+export async function reapIdleCloudSandboxes(options?: { workspaceId?: string }): Promise<{
   released: string[];
   reconciled: string[];
 }> {
   const released: string[] = [];
   const reconciled: string[] = [];
 
-  const activeInstances = await listActiveSandboxInstances();
+  const activeInstances = await listActiveSandboxInstances(options?.workspaceId);
   if (activeInstances.length === 0) {
     return { released, reconciled };
   }
@@ -632,12 +590,7 @@ export async function reapIdleCloudSandboxes(): Promise<{
           await markSandboxMachineOffline(inst.machineId);
         }
         await updateSandboxInstanceStatus(inst.id, "stopped");
-        await publishWorkbenchEvent({
-          type: "runtimes_changed",
-          workspaceId: inst.workspaceId,
-          machineId: inst.machineId,
-          userId: inst.userId,
-        });
+        await publishSandboxStateChanged(inst.workspaceId, inst.machineId, inst.userId);
         reconciled.push(inst.externalSandboxId);
         continue;
       }
@@ -688,12 +641,7 @@ export async function reapIdleCloudSandboxes(): Promise<{
         : "stopped";
 
     await updateSandboxInstanceStatus(inst.id, nextStatus);
-    await publishWorkbenchEvent({
-      type: "runtimes_changed",
-      workspaceId: inst.workspaceId,
-      machineId: inst.machineId,
-      userId: inst.userId,
-    });
+    await publishSandboxStateChanged(inst.workspaceId, inst.machineId, inst.userId);
     released.push(inst.externalSandboxId);
   }
 

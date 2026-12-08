@@ -9,6 +9,8 @@ import {
   tasks,
   taskSessionMessages,
   taskSessions,
+  users,
+  workspaceMembers,
   workspaces,
 } from "@/db/schema";
 import { makeTaskSessionScopeKey } from "@/server/infra/realtime";
@@ -56,6 +58,100 @@ export async function getTaskWorkspaceId(taskId: string): Promise<string | null>
   return row?.workspaceId ?? null;
 }
 
+async function resolveWorkspaceAssigneeUserId(
+  workspaceId: string,
+  assigneeName: string,
+  explicitUserId?: string | null
+): Promise<string | null> {
+  if (explicitUserId?.trim()) {
+    const [member] = await db
+      .select({ userId: workspaceMembers.userId })
+      .from(workspaceMembers)
+      .where(
+        and(
+          eq(workspaceMembers.workspaceId, workspaceId),
+          eq(workspaceMembers.userId, explicitUserId.trim())
+        )
+      )
+      .limit(1);
+    if (member) return member.userId;
+  }
+
+  const normalized = assigneeName.trim().toLowerCase();
+  if (!normalized) return null;
+
+  const memberUsers = await db
+    .select({
+      userId: workspaceMembers.userId,
+      name: users.name,
+      handle: users.handle,
+    })
+    .from(workspaceMembers)
+    .innerJoin(users, eq(workspaceMembers.userId, users.id))
+    .where(eq(workspaceMembers.workspaceId, workspaceId));
+
+  const matched = memberUsers.find(
+    (m) =>
+      m.name.trim().toLowerCase() === normalized || m.handle.trim().toLowerCase() === normalized
+  );
+  return matched?.userId ?? null;
+}
+
+export async function getTaskMeta(taskId: string): Promise<{
+  workspaceId: string;
+  roomId: string;
+  createdByUserId: string | null;
+  assigneeUserId: string | null;
+  assigneeName: string;
+} | null> {
+  const [row] = await db
+    .select({
+      workspaceId: tasks.workspaceId,
+      roomId: tasks.roomId,
+      createdByUserId: tasks.createdByUserId,
+      assigneeUserId: tasks.assigneeUserId,
+      assigneeName: tasks.assigneeName,
+    })
+    .from(tasks)
+    .where(eq(tasks.id, taskId))
+    .limit(1);
+  return row ?? null;
+}
+
+export async function getTaskAssetMeta(
+  taskId: string,
+  assetId: string
+): Promise<{
+  id: string;
+  taskId: string;
+  sessionId: string | null;
+  sessionOwnerUserId: string | null;
+} | null> {
+  const [asset] = await db
+    .select({
+      id: taskAssets.id,
+      taskId: taskAssets.taskId,
+      sessionId: taskAssets.sessionId,
+    })
+    .from(taskAssets)
+    .where(and(eq(taskAssets.id, assetId), eq(taskAssets.taskId, taskId)))
+    .limit(1);
+  if (!asset) return null;
+
+  let sessionOwnerUserId: string | null = null;
+  if (asset.sessionId) {
+    const info = await getTaskSessionOwnerInfo(asset.sessionId);
+    sessionOwnerUserId = info?.createdByUserId ?? null;
+  }
+
+  return {
+    id: asset.id,
+    taskId: asset.taskId,
+    sessionId: asset.sessionId ?? null,
+    sessionOwnerUserId,
+  };
+}
+
 export async function getTaskSessionWorkspaceId(sessionId: string): Promise<string | null> {
   const [row] = await db
     .select({ workspaceId: taskSessions.workspaceId })
@@ -63,6 +159,41 @@ export async function getTaskSessionWorkspaceId(sessionId: string): Promise<stri
     .where(eq(taskSessions.id, sessionId))
     .limit(1);
   return row?.workspaceId ?? null;
+}
+
+export async function getTaskSessionOwnerInfo(
+  sessionId: string
+): Promise<{ workspaceId: string; taskId: string; createdByUserId: string | null } | null> {
+  const [row] = await db
+    .select({
+      workspaceId: taskSessions.workspaceId,
+      taskId: taskSessions.taskId,
+      createdByUserId: taskSessions.createdByUserId,
+    })
+    .from(taskSessions)
+    .where(eq(taskSessions.id, sessionId))
+    .limit(1);
+  if (!row) return null;
+  if (row.createdByUserId) {
+    return {
+      workspaceId: row.workspaceId,
+      taskId: row.taskId,
+      createdByUserId: row.createdByUserId,
+    };
+  }
+  const [firstHuman] = await db
+    .select({ senderId: taskSessionMessages.senderId })
+    .from(taskSessionMessages)
+    .where(
+      and(eq(taskSessionMessages.sessionId, sessionId), eq(taskSessionMessages.senderKind, "human"))
+    )
+    .orderBy(asc(taskSessionMessages.createdAt))
+    .limit(1);
+  return {
+    workspaceId: row.workspaceId,
+    taskId: row.taskId,
+    createdByUserId: firstHuman?.senderId ?? null,
+  };
 }
 
 export async function hydrateTaskById(taskId: string): Promise<TaskItem | null> {
@@ -92,11 +223,13 @@ export async function hydrateTaskById(taskId: string): Promise<TaskItem | null> 
     code: row.code,
     workspaceId: row.workspaceId,
     roomId: row.roomId,
+    createdByUserId: row.createdByUserId ?? undefined,
     title: row.title,
     description: row.description ?? undefined,
     status: row.status as TaskStatus,
     priority: (row.priority as TaskPriority) ?? "medium",
     dueDate: row.dueDate ?? undefined,
+    assigneeUserId: row.assigneeUserId ?? undefined,
     assigneeName: row.assigneeName,
     assigneeInitial: row.assigneeInitial,
     activities: activityRows.map((a) => ({
@@ -133,11 +266,13 @@ export async function hydrateTaskById(taskId: string): Promise<TaskItem | null> 
 export async function createTaskRecord(input: {
   workspaceId: string;
   roomId: string;
+  createdByUserId?: string;
   title: string;
   description?: string;
   status?: TaskStatus;
   priority?: TaskPriority;
   dueDate?: string;
+  assigneeUserId?: string;
   assigneeName?: string;
   actor?: TaskActor;
 }): Promise<TaskItem> {
@@ -145,6 +280,11 @@ export async function createTaskRecord(input: {
   const actor = resolveActor(input.actor);
   const assigneeName = input.assigneeName?.trim() || actor.name;
   const assigneeInitial = assigneeName.charAt(0).toUpperCase() || "U";
+  const resolvedAssigneeUserId = await resolveWorkspaceAssigneeUserId(
+    input.workspaceId,
+    assigneeName,
+    input.assigneeUserId ?? (!input.assigneeName?.trim() ? input.createdByUserId : undefined)
+  );
   const taskId = `task-${randomUUID().slice(0, 8)}`;
   const actId = `act-${randomUUID().slice(0, 8)}`;
 
@@ -172,11 +312,13 @@ export async function createTaskRecord(input: {
       code,
       workspaceId: ws.id,
       roomId: input.roomId,
+      createdByUserId: input.createdByUserId ?? null,
       title: input.title.trim(),
       description: input.description?.trim() || null,
       status: input.status ?? "backlog",
       priority: input.priority ?? "medium",
       dueDate: input.dueDate?.trim() || null,
+      assigneeUserId: resolvedAssigneeUserId,
       assigneeName,
       assigneeInitial,
       sortOrder: nextSortOrder,
@@ -203,11 +345,13 @@ export async function createTaskRecord(input: {
     code: createdCode,
     workspaceId: input.workspaceId,
     roomId: input.roomId,
+    createdByUserId: input.createdByUserId,
     title: input.title.trim(),
     description: input.description?.trim() || undefined,
     status: input.status ?? "backlog",
     priority: input.priority ?? "medium",
     dueDate: input.dueDate?.trim() || undefined,
+    assigneeUserId: resolvedAssigneeUserId ?? undefined,
     assigneeName,
     assigneeInitial,
     activities: [
@@ -230,12 +374,43 @@ export async function createTaskRecord(input: {
 export async function updateTaskRecord(
   taskId: string,
   patch: Partial<
-    Pick<TaskItem, "title" | "description" | "status" | "priority" | "dueDate" | "assigneeName">
+    Pick<
+      TaskItem,
+      | "title"
+      | "description"
+      | "status"
+      | "priority"
+      | "dueDate"
+      | "assigneeName"
+      | "assigneeUserId"
+    >
   >,
   actorInput?: TaskActor
 ): Promise<TaskItem> {
   const now = new Date();
   const actor = resolveActor(actorInput);
+
+  const [preExisting] = await db
+    .select({ workspaceId: tasks.workspaceId, assigneeName: tasks.assigneeName })
+    .from(tasks)
+    .where(eq(tasks.id, taskId))
+    .limit(1);
+  if (!preExisting) {
+    throw new Error("Task not found");
+  }
+
+  let resolvedAssigneeUserId: string | null | undefined;
+  if (
+    (typeof patch.assigneeName === "string" && patch.assigneeName.trim()) ||
+    patch.assigneeUserId !== undefined
+  ) {
+    const nextName = patch.assigneeName?.trim() || preExisting.assigneeName;
+    resolvedAssigneeUserId = await resolveWorkspaceAssigneeUserId(
+      preExisting.workspaceId,
+      nextName,
+      patch.assigneeUserId
+    );
+  }
 
   await db.transaction(async (tx) => {
     const [existing] = await tx.select().from(tasks).where(eq(tasks.id, taskId)).limit(1);
@@ -297,6 +472,7 @@ export async function updateTaskRecord(
       if (nextAssignee !== existing.assigneeName) {
         updates.assigneeName = nextAssignee;
         updates.assigneeInitial = nextAssignee.charAt(0).toUpperCase() || "U";
+        updates.assigneeUserId = resolvedAssigneeUserId ?? null;
         newActivities.push({
           id: `act-${randomUUID().slice(0, 8)}`,
           taskId,
@@ -306,7 +482,17 @@ export async function updateTaskRecord(
           summary: `负责人从 ${existing.assigneeName} 改为 ${nextAssignee}`,
           createdAt: now,
         });
+      } else if (
+        resolvedAssigneeUserId !== undefined &&
+        resolvedAssigneeUserId !== existing.assigneeUserId
+      ) {
+        updates.assigneeUserId = resolvedAssigneeUserId;
       }
+    } else if (
+      resolvedAssigneeUserId !== undefined &&
+      resolvedAssigneeUserId !== existing.assigneeUserId
+    ) {
+      updates.assigneeUserId = resolvedAssigneeUserId;
     }
 
     let contentUpdated = false;
@@ -420,11 +606,13 @@ export async function createTaskSessionRecord(
     title?: string;
     autoTransitionStatus?: boolean;
     runtimeId?: string;
+    createdByUserId?: string;
     actor?: TaskActor;
   }
 ): Promise<{ session: TaskSession; task: TaskItem }> {
   const now = new Date();
   const actor = resolveActor(options?.actor);
+  const createdByUserId = options?.createdByUserId?.trim() || null;
   const sessionId = `ts-${randomUUID().slice(0, 8)}`;
 
   const createdSession = await db.transaction(async (tx) => {
@@ -436,7 +624,11 @@ export async function createTaskSessionRecord(
     const existingSessions = await tx
       .select({ id: taskSessions.id })
       .from(taskSessions)
-      .where(eq(taskSessions.taskId, taskId));
+      .where(
+        createdByUserId
+          ? and(eq(taskSessions.taskId, taskId), eq(taskSessions.createdByUserId, createdByUserId))
+          : eq(taskSessions.taskId, taskId)
+      );
     const sessionNumber = existingSessions.length + 1;
     const title = options?.title?.trim() || `会话 #${sessionNumber}`;
 
@@ -444,6 +636,7 @@ export async function createTaskSessionRecord(
       id: sessionId,
       taskId: existingTask.id,
       workspaceId: existingTask.workspaceId,
+      createdByUserId,
       title,
       agentName: "Kova",
       runtimeId: options?.runtimeId?.trim() || null,
@@ -488,6 +681,7 @@ export async function createTaskSessionRecord(
       id: sessionId,
       taskId: existingTask.id,
       workspaceId: existingTask.workspaceId,
+      createdByUserId: createdByUserId ?? undefined,
       title,
       agentName: "Kova",
       runtimeId: options?.runtimeId?.trim() || undefined,
@@ -568,11 +762,17 @@ export async function getTaskSessionWithTask(
   ]);
   if (!task) return null;
 
+  const inferredOwner =
+    sessionRow.createdByUserId ??
+    msgRows.find((msg) => msg.senderKind === "human")?.senderId ??
+    undefined;
+
   return {
     session: {
       id: sessionRow.id,
       taskId: sessionRow.taskId,
       workspaceId: sessionRow.workspaceId,
+      createdByUserId: inferredOwner,
       title: sessionRow.title,
       agentName: sessionRow.agentName,
       modelLabel: sessionRow.modelLabel ?? undefined,

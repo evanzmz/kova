@@ -69,6 +69,8 @@ export interface ClaimedRun {
   thinkingLevel?: ThinkingLevel;
   enabledConnectorIds?: string[];
   externalSessionId?: string;
+  /** Short-lived Run-Scoped JWT used by `kova-mcp` / internal tool APIs. */
+  runToken?: string;
 }
 
 export type DaemonRunEvent =

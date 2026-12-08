@@ -1,11 +1,12 @@
 import { NextResponse } from "next/server";
-import { publishWorkbenchEvent } from "@/server/infra/realtime";
+import { requireAuthContext } from "@/server/domains/auth/guard";
+import { authErrorResponse } from "@/server/domains/auth/session";
 import { createWorkspaceRecord } from "@/server/domains/workspaces/repo";
-import { authErrorResponse, requireAuthUser } from "@/server/domains/auth/session";
+import { publishWorkbenchEvent } from "@/server/infra/realtime";
 
 export async function POST(request: Request): Promise<NextResponse> {
   try {
-    const user = await requireAuthUser();
+    const ctx = await requireAuthContext(request);
     const body = (await request.json()) as {
       name?: string;
       keyPrefix?: string;
@@ -20,7 +21,7 @@ export async function POST(request: Request): Promise<NextResponse> {
       name,
       keyPrefix: body.keyPrefix,
       description: body.description,
-      ownerUser: user,
+      ownerUser: ctx.user,
     });
 
     await publishWorkbenchEvent({

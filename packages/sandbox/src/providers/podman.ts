@@ -4,10 +4,10 @@ import { copyFile, mkdir, stat } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import { getKovaDataDir } from "@kova/storage";
+import { getKovaDataDir, sanitizeTenantSegment } from "@kova/storage";
 import {
   resolveSandboxIdleTimeoutSeconds,
-  SANDBOX_PI_AGENT_DIR,
+  resolveSandboxPiAgentDir,
   SANDBOX_PI_SESSION_DIR,
   SANDBOX_WORK_DIR,
   USER_VOLUME_MOUNT_PATH,
@@ -59,9 +59,13 @@ export function deterministicPodmanContainerName(workspaceId: string, userId: st
 
 export async function syncHostPiConfigToUserVolume(
   userVolumeHostDir: string,
-  hostPiAgentDir = resolvePodmanSandboxEnvConfig().hostPiAgentDir
+  hostPiAgentDir = resolvePodmanSandboxEnvConfig().hostPiAgentDir,
+  workspaceId?: string
 ): Promise<string[]> {
-  const targetDir = path.join(userVolumeHostDir, ".pi-agent");
+  const safeWs = workspaceId?.trim().replace(/[^a-zA-Z0-9._-]+/g, "_") ?? "";
+  const targetDir = safeWs
+    ? path.join(userVolumeHostDir, ".pi-agent", safeWs)
+    : path.join(userVolumeHostDir, ".pi-agent");
   await mkdir(targetDir, { recursive: true });
 
   // Respect web-managed model provider configs once synced by Kova Control Plane
@@ -163,10 +167,20 @@ export async function startOrResumePodmanSandbox(
   const cfg = resolvePodmanSandboxEnvConfig();
   const workspaceId = input.metadata?.kovaWorkspaceId || "ws-default";
   const userId = input.metadata?.kovaUserId || "user-me";
+  const piAgentDir = input.piAgentDir || resolveSandboxPiAgentDir(workspaceId);
   const containerName =
     input.existingSandboxId?.trim() || deterministicPodmanContainerName(workspaceId, userId);
 
-  await syncHostPiConfigToUserVolume(input.userVolumeId, cfg.hostPiAgentDir);
+  const safeWsSegment = sanitizeTenantSegment(workspaceId, "workspaceId");
+  await Promise.all([
+    syncHostPiConfigToUserVolume(input.userVolumeId, cfg.hostPiAgentDir, workspaceId),
+    mkdir(path.join(input.userVolumeId, "workspaces", safeWsSegment, "uploads"), {
+      recursive: true,
+    }),
+    mkdir(path.join(input.userVolumeId, "workspaces", safeWsSegment, "artifacts"), {
+      recursive: true,
+    }),
+  ]);
 
   if (await isPodmanSandboxRunning(containerName)) {
     return {
@@ -212,7 +226,7 @@ export async function startOrResumePodmanSandbox(
     "-e",
     `KOVA_RUNTIME_CWD=${SANDBOX_WORK_DIR}`,
     "-e",
-    `PI_CODING_AGENT_DIR=${SANDBOX_PI_AGENT_DIR}`,
+    `PI_CODING_AGENT_DIR=${piAgentDir}`,
     "-e",
     `PI_CODING_AGENT_SESSION_DIR=${SANDBOX_PI_SESSION_DIR}`,
     "-v",

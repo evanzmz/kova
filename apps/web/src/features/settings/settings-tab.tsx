@@ -1,33 +1,41 @@
 "use client";
 
 import {
+  Building2Icon,
   CpuIcon,
   PlugIcon,
   ServerIcon,
   SettingsIcon,
   SlidersHorizontalIcon,
   SparklesIcon,
+  UserRoundIcon,
   UsersIcon,
 } from "lucide-react";
 import type { ReactElement } from "react";
+import { UserAvatar } from "@/components/shared/user-avatar";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { RuntimesPanel } from "@/features/runtimes/runtimes-panel";
 import { cn } from "@/lib/utils";
-import type {
-  AuthUser,
-  CreateModelProviderInput,
-  DecisionTestResult,
-  DiscoverProviderModelsInput,
-  DiscoverProviderModelsResult,
-  ModelProviderItem,
-  ProviderTestResult,
-  TestDraftProviderInput,
-  TestWorkspaceDecisionConfigInput,
-  UpdateModelProviderInput,
-  UpdateWorkspaceDecisionConfigInput,
-  WorkspaceDecisionConfigItem,
+import {
+  hasWorkspacePermission,
+  type AuthUser,
+  type CreateModelProviderInput,
+  type DecisionTestResult,
+  type DiscoverProviderModelsInput,
+  type DiscoverProviderModelsResult,
+  type ModelProviderItem,
+  type ProviderTestResult,
+  type TestDraftProviderInput,
+  type TestWorkspaceDecisionConfigInput,
+  type UpdateModelProviderInput,
+  type UpdateUserProfileInput,
+  type UpdateWorkspaceDecisionConfigInput,
+  type WorkspaceDecisionConfigItem,
+  type WorkspaceMemberItem,
+  type WorkspaceRole,
 } from "@kova/protocol";
 import type {
+  CustomAgentItem,
   PiRuntimeInfo,
   RuntimeMachineItem,
   RuntimeTokenItem,
@@ -37,10 +45,16 @@ import type {
 import { ConnectorsSection } from "./connectors-section";
 import { MembersSection } from "./members-section";
 import { ModelProvidersSection } from "./model-providers-section";
+import { ProfileSection } from "./profile-section";
+import { WorkspaceSection } from "./workspace-section";
 
 interface SettingsTabProps {
   workspace: Workspace;
+  currentRole: WorkspaceRole;
   currentUser: AuthUser | null;
+  members: WorkspaceMemberItem[];
+  customAgents: CustomAgentItem[];
+  workspaceCount: number;
   memberCount: number;
   activeSection: SettingsSection;
   providers: ModelProviderItem[];
@@ -50,6 +64,25 @@ interface SettingsTabProps {
   enabledConnectorIds: string[];
   piInfo: PiRuntimeInfo | null;
   onSelectSection: (section: SettingsSection) => void;
+  onUpdateWorkspace: (
+    workspaceId: string,
+    patch: { name?: string; keyPrefix?: string; description?: string | null }
+  ) => Promise<{ ok: boolean; workspace?: Workspace; error?: string }>;
+  onDeleteWorkspace: (workspaceId: string) => Promise<{ ok: boolean; error?: string }>;
+  onTransferOwnership: (
+    workspaceId: string,
+    targetUserId: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onLeaveWorkspace: (
+    workspaceId: string,
+    userId: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onReviewAgentShare: (
+    agentId: string,
+    decision: "approve" | "reject",
+    reason?: string
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onUnshareAgent: (agentId: string) => Promise<{ ok: boolean; error?: string }>;
   onCreateProvider: (
     input: CreateModelProviderInput
   ) => Promise<{ ok: boolean; error?: string; provider?: ModelProviderItem }>;
@@ -75,7 +108,14 @@ interface SettingsTabProps {
   onTestDecisionConfig: (
     input: TestWorkspaceDecisionConfigInput
   ) => Promise<{ ok: boolean; result?: DecisionTestResult; error?: string }>;
-  onToggleWorkspaceConnector: (workspaceId: string, connectorId: string, enabled: boolean) => void;
+  onToggleWorkspaceConnector: (
+    workspaceId: string,
+    connectorId: string,
+    enabled: boolean
+  ) => Promise<{ ok: boolean; error?: string }> | void;
+  onUpdateProfile: (
+    input: UpdateUserProfileInput
+  ) => Promise<{ ok: boolean; user?: AuthUser; error?: string }>;
 }
 
 const UPCOMING_SECTIONS = [
@@ -85,7 +125,11 @@ const UPCOMING_SECTIONS = [
 
 export function SettingsTab({
   workspace,
+  currentRole,
   currentUser,
+  members,
+  customAgents,
+  workspaceCount,
   memberCount,
   activeSection,
   providers,
@@ -95,6 +139,12 @@ export function SettingsTab({
   enabledConnectorIds,
   piInfo,
   onSelectSection,
+  onUpdateWorkspace,
+  onDeleteWorkspace,
+  onTransferOwnership,
+  onLeaveWorkspace,
+  onReviewAgentShare,
+  onUnshareAgent,
   onCreateProvider,
   onUpdateProvider,
   onDeleteProvider,
@@ -104,10 +154,16 @@ export function SettingsTab({
   onUpdateDecisionConfig,
   onTestDecisionConfig,
   onToggleWorkspaceConnector,
+  onUpdateProfile,
 }: SettingsTabProps): ReactElement {
   const enabledProviderCount = providers.filter((p) => p.enabled).length;
   const onlineMachineCount = machines.filter((m) => m.status === "online").length;
-  const cloudSandbox = machines.find((m) => m.kind === "cloud-sandbox");
+  const cloudSandbox =
+    machines.find(
+      (m) =>
+        m.kind === "cloud-sandbox" &&
+        (!currentUser?.id || !m.ownerUserId || m.ownerUserId === currentUser.id)
+    ) ?? machines.find((m) => m.kind === "cloud-sandbox");
   const cloudState =
     cloudSandbox?.sandboxState ?? (cloudSandbox?.status === "online" ? "running" : "standby");
   const runtimeStatusText =
@@ -135,6 +191,75 @@ export function SettingsTab({
         </div>
 
         <nav className="space-y-1">
+          <div className="mb-1 px-2.5 text-[10.5px] font-medium text-muted-foreground/80">
+            个人账号
+          </div>
+          <button
+            type="button"
+            aria-current={activeSection === "profile" ? "page" : undefined}
+            onClick={() => onSelectSection("profile")}
+            className={cn(
+              "flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors",
+              activeSection === "profile"
+                ? "bg-accent font-medium text-accent-foreground"
+                : "text-foreground/80 hover:bg-accent/60 hover:text-foreground"
+            )}
+          >
+            {currentUser ? (
+              <UserAvatar
+                name={currentUser.name}
+                avatar={currentUser.avatar}
+                avatarText={currentUser.avatarText}
+                avatarTone={currentUser.avatarTone}
+                decorative
+                className="size-4 shrink-0"
+                fallbackClassName="text-[9px]"
+              />
+            ) : (
+              <UserRoundIcon
+                aria-hidden="true"
+                className={cn(
+                  "size-3.5 shrink-0",
+                  activeSection === "profile" ? "text-foreground" : "text-muted-foreground"
+                )}
+              />
+            )}
+            <span className="min-w-0 flex-1 truncate">个人资料</span>
+          </button>
+
+          <div className="pt-2.5 pb-1">
+            <div className="px-2.5 text-[10.5px] font-medium text-muted-foreground/80">
+              工作区设置
+            </div>
+          </div>
+
+          <button
+            type="button"
+            aria-current={activeSection === "workspace" ? "page" : undefined}
+            onClick={() => onSelectSection("workspace")}
+            className={cn(
+              "flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors",
+              activeSection === "workspace"
+                ? "bg-accent font-medium text-accent-foreground"
+                : "text-foreground/80 hover:bg-accent/60 hover:text-foreground"
+            )}
+          >
+            <Building2Icon
+              aria-hidden="true"
+              className={cn(
+                "size-3.5 shrink-0",
+                activeSection === "workspace" ? "text-foreground" : "text-muted-foreground"
+              )}
+            />
+            <span className="min-w-0 flex-1 truncate">工作区与审批</span>
+            {hasWorkspacePermission(currentRole, "agent:review_share") &&
+              customAgents.some((a) => a.shareStatus === "pending") && (
+                <span className="shrink-0 rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 tabular-nums dark:text-amber-300">
+                  {customAgents.filter((a) => a.shareStatus === "pending").length}
+                </span>
+              )}
+          </button>
+
           <button
             type="button"
             aria-current={activeSection === "providers" ? "page" : undefined}
@@ -291,9 +416,32 @@ export function SettingsTab({
       {/* Right Content Pane */}
       <ScrollArea className="min-w-0 flex-1">
         <div className="mx-auto w-full max-w-4xl px-6 py-6">
-          {activeSection === "providers" ? (
+          {activeSection === "profile" ? (
+            <ProfileSection
+              key={currentUser?.id ?? "anonymous"}
+              currentUser={currentUser}
+              onUpdateProfile={onUpdateProfile}
+            />
+          ) : activeSection === "workspace" ? (
+            <WorkspaceSection
+              key={workspace.id}
+              workspace={workspace}
+              currentRole={currentRole}
+              currentUser={currentUser}
+              members={members}
+              customAgents={customAgents}
+              workspaceCount={workspaceCount}
+              onUpdateWorkspace={onUpdateWorkspace}
+              onDeleteWorkspace={onDeleteWorkspace}
+              onTransferOwnership={onTransferOwnership}
+              onLeaveWorkspace={onLeaveWorkspace}
+              onReviewAgentShare={onReviewAgentShare}
+              onUnshareAgent={onUnshareAgent}
+            />
+          ) : activeSection === "providers" ? (
             <ModelProvidersSection
               workspaceId={workspace.id}
+              currentRole={currentRole}
               providers={providers}
               decisionConfig={decisionConfig}
               onCreateProvider={onCreateProvider}
@@ -317,6 +465,7 @@ export function SettingsTab({
             <ConnectorsSection
               workspaceId={workspace.id}
               enabledConnectorIds={enabledConnectorIds}
+              canManage={hasWorkspacePermission(currentRole, "connector:manage")}
               onToggleConnector={onToggleWorkspaceConnector}
             />
           )}

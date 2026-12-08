@@ -1,9 +1,9 @@
 import { NextResponse } from "next/server";
-import { authenticateDaemonRequest } from "@/server/infra/daemon-auth";
+import { authenticateMachineDaemonRequest } from "@/server/infra/daemon-auth";
 import { reconcileOrphanedRunsForMachine, recordDaemonHeartbeat } from "@/server/domains/runtimes";
 
 export async function POST(request: Request): Promise<NextResponse> {
-  const auth = await authenticateDaemonRequest(request);
+  const auth = await authenticateMachineDaemonRequest(request);
   if (!auth) {
     return NextResponse.json({ error: "无效或已吊销的运行时凭证" }, { status: 401 });
   }
