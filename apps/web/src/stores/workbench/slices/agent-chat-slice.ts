@@ -1,4 +1,5 @@
 import type { ComposerValue } from "@/components/ui/composer";
+import { getExecutionModelOverride } from "@/lib/execution-preferences";
 import {
   getDefaultConnectorIdsForSurface,
   getDefaultWorkspaceConnectorIds,
@@ -94,7 +95,7 @@ export function createAgentChatSlice(set: WorkbenchSet, get: WorkbenchGet) {
       activeAgentChatAbortControllers.set(targetKey, controller);
 
       const scopeKey = `agent-chat:${targetKey}`;
-      const { executionPrefsByScope, enabledConnectorsByWorkspace } = get();
+      const { executionPrefsByScope, enabledConnectorsByWorkspace, store } = get();
       const scopePrefs = executionPrefsByScope[scopeKey];
       const wsConnectors = new Set(
         enabledConnectorsByWorkspace[workspaceId] ?? getDefaultWorkspaceConnectorIds()
@@ -102,10 +103,15 @@ export function createAgentChatSlice(set: WorkbenchSet, get: WorkbenchGet) {
       const effectiveConnectors = (
         scopePrefs?.enabledConnectorIds ?? getDefaultConnectorIdsForSurface("agent_chat")
       ).filter((id) => wsConnectors.has(id));
-      const modelOverride =
-        scopePrefs?.providerId && scopePrefs?.modelId
-          ? { providerId: scopePrefs.providerId, modelId: scopePrefs.modelId }
-          : null;
+      const runtimeId = targetKey.startsWith("runtime:")
+        ? targetKey.slice("runtime:".length)
+        : null;
+      const modelOverride = getExecutionModelOverride(
+        scopePrefs,
+        runtimeId,
+        null,
+        store?.runtimeMachines
+      );
 
       set((state) => ({
         errorByAgentChat: { ...state.errorByAgentChat, [targetKey]: null },

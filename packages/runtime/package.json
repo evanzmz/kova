@@ -1,6 +1,6 @@
 {
   "name": "@kova/runtime",
-  "version": "0.2.0",
+  "version": "0.2.2",
   "private": true,
   "type": "module",
   "description": "Zero-dependency local & cloud-sandbox AI CLI runtime bridge for Kova (Antigravity, Codex, Claude Code, Pi)",

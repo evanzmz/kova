@@ -1,3 +1,4 @@
+import { resolveClaudeModelId, resolveLocalReasoningEffort } from "@/lib/local-runtime-models";
 import { enqueueAgentRun, getAgentRuntimeWithMachine } from "@/server/domains/runtimes";
 import { getHarnessSessionRecord, getOrCreateHarnessSessionId } from "@/server/agent/sessions-repo";
 import {
@@ -9,7 +10,11 @@ import {
   ensureTenantCloudSandbox,
   touchCloudSandboxActivity,
 } from "@/server/domains/sandboxes/service";
-import type { AgentRunExecutionConfig } from "@kova/protocol";
+import {
+  isRuntimeReasoningEffort,
+  type AgentRunExecutionConfig,
+  type RuntimeModelOption,
+} from "@kova/protocol";
 import {
   AgentRouteError,
   type AgentExecutionRequest,
@@ -22,6 +27,8 @@ export interface ResolvedLocalRuntimeTarget {
     id: string;
     provider: string;
     displayName: string;
+    defaultModel?: string;
+    models?: RuntimeModelOption[];
   };
   machine: {
     id: string;
@@ -52,6 +59,8 @@ export async function resolveLocalRuntimeTarget(
       id: loaded.runtime.id,
       provider: loaded.runtime.provider,
       displayName: loaded.runtime.displayName,
+      defaultModel: loaded.runtime.defaultModel,
+      models: loaded.runtime.models,
     },
     machine: {
       id: loaded.machine.id,
@@ -107,20 +116,47 @@ export async function dispatchLocalBridgeAgent(
     agentHandle: request.agentIdentity.handle,
   };
 
-  if (request.modelOverride?.modelId) {
-    const resolved = await resolveWorkspacePiExecutionConfig(
-      request.tenant.workspaceId,
-      request.modelOverride
-    );
+  const override = request.modelOverride;
+  const isClaude = target.runtime.provider === "claude";
+  if (override?.runtimeId === target.runtime.id) {
+    const requestedModelId = typeof override.modelId === "string" ? override.modelId.trim() : "";
+    const modelId = isClaude
+      ? resolveClaudeModelId(requestedModelId, target.runtime.models)
+      : requestedModelId;
+    if (modelId && modelId.length <= 200) executionConfig.modelId = modelId;
+    if (override.reasoningEffort !== undefined) {
+      const effectiveModelId = executionConfig.modelId ?? target.runtime.defaultModel;
+      const model = target.runtime.models?.find((option) => option.id === effectiveModelId);
+      const effort = isRuntimeReasoningEffort(override.reasoningEffort)
+        ? resolveLocalReasoningEffort(override.reasoningEffort, model)
+        : undefined;
+      if (
+        (target.runtime.provider !== "codex" && target.runtime.provider !== "claude") ||
+        !model ||
+        effort === undefined
+      ) {
+        throw new AgentRouteError(
+          "本地模型不支持所选思考强度，请重新选择或切换为自动",
+          400,
+          "UNSUPPORTED_LOCAL_REASONING_EFFORT"
+        );
+      }
+      if (effort !== null) {
+        if (target.runtime.provider === "codex") executionConfig.modelId = model.id;
+        executionConfig.reasoningEffort = effort;
+      }
+    }
+  } else if (!isClaude && !override?.runtimeId && override?.modelId) {
+    const resolved = await resolveWorkspacePiExecutionConfig(request.tenant.workspaceId, override);
     if (resolved.selectedModel) {
       executionConfig.modelProvider = resolved.selectedModel.providerKey;
       executionConfig.modelId = resolved.selectedModel.modelId;
-    } else if (request.modelOverride.modelId) {
-      executionConfig.modelId = request.modelOverride.modelId;
+    } else {
+      executionConfig.modelId = override.modelId;
     }
   }
 
-  const modelLabel = `${target.runtime.provider} · ${target.machine.name}`;
+  const modelLabel = `${executionConfig.modelId ?? target.runtime.provider} · ${target.machine.name}`;
   const queued = await enqueueAgentRun({
     workspaceId: request.tenant.workspaceId,
     userId: request.tenant.userId,
@@ -200,7 +236,7 @@ export async function dispatchCloudSandboxAgent(
 
   const resolvedPiConfig = await resolveWorkspacePiExecutionConfig(
     request.tenant.workspaceId,
-    request.modelOverride
+    request.modelOverride?.runtimeId ? null : request.modelOverride
   );
 
   const ensured = await ensureTenantCloudSandbox({

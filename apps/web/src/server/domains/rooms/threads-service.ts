@@ -47,6 +47,7 @@ import {
   getDefaultConnectorIdsForSurface,
   TEAM_CAPTAIN_CONNECTOR_ID,
   type AuthUser,
+  type ExecutionModelOverride,
   type MessageAttachment,
   type ThinkingLevel,
 } from "@kova/protocol";
@@ -82,7 +83,7 @@ export async function spawnRoomThreadAndDispatch(params: {
   routingEngine: string;
   routingReason: string;
   roomBackgroundMessages: ContextMessageItem[];
-  modelOverride?: { providerId?: string; modelId?: string } | null;
+  modelOverride?: ExecutionModelOverride | null;
   thinkingLevel?: ThinkingLevel;
   enabledConnectorIds?: string[] | null;
   signal?: AbortSignal;
@@ -210,7 +211,8 @@ export async function spawnRoomThreadAndDispatch(params: {
           systemPrompt: compiled.systemPrompt,
           prompt: compiled.prompt,
         },
-        modelOverride: profile.isLocalRuntime ? null : (params.modelOverride ?? null),
+        modelOverride:
+          profile.isLocalRuntime && !params.modelOverride?.runtimeId ? null : params.modelOverride,
         thinkingLevel: profile.isLocalRuntime ? undefined : params.thinkingLevel,
         enabledConnectorIds: effectiveConnectors,
         signal: params.signal,
@@ -277,7 +279,7 @@ export async function createRoomThreadMessageStreamResponse(params: {
   user: AuthUser;
   content: string;
   attachmentFileIds?: string[];
-  modelOverride?: { providerId?: string; modelId?: string } | null;
+  modelOverride?: ExecutionModelOverride | null;
   thinkingLevel?: ThinkingLevel;
   enabledConnectorIds?: string[] | null;
   signal: AbortSignal;
@@ -428,7 +430,10 @@ export async function createRoomThreadMessageStreamResponse(params: {
             systemPrompt: compiled.systemPrompt,
             prompt: compiled.prompt,
           },
-          modelOverride: profile.isLocalRuntime ? null : (params.modelOverride ?? null),
+          modelOverride:
+            profile.isLocalRuntime && !params.modelOverride?.runtimeId
+              ? null
+              : params.modelOverride,
           thinkingLevel: profile.isLocalRuntime ? undefined : params.thinkingLevel,
           enabledConnectorIds: effectiveConnectors,
           signal: params.signal,

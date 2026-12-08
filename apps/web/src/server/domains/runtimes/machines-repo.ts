@@ -14,7 +14,13 @@ import {
   publishWorkbenchEvent,
   touchMachineHeartbeat,
 } from "@/server/infra/realtime";
-import { getLocalCliDisplayName, isLocalCliProvider, type LocalCliProvider } from "@kova/protocol";
+import {
+  getLocalCliDisplayName,
+  isLocalCliProvider,
+  isRuntimeReasoningEffort,
+  type LocalCliProvider,
+  type RuntimeModelOption,
+} from "@kova/protocol";
 import { resolveActiveSandboxDriver, resolveSandboxIdleTimeoutSeconds } from "@kova/sandbox";
 import { DEFAULT_LOCAL_USER_ID } from "@kova/storage";
 import type {
@@ -33,6 +39,35 @@ export interface ProbedCliPayload {
   binaryPath: string;
   version?: string;
   defaultModel?: string;
+  models?: RuntimeModelOption[];
+}
+
+function normalizeRuntimeModels(models: unknown): RuntimeModelOption[] | undefined {
+  if (!Array.isArray(models)) return undefined;
+  const unique = new Map<string, RuntimeModelOption>();
+  for (const model of models.slice(0, 100)) {
+    const id = typeof model?.id === "string" ? model.id.trim() : "";
+    if (!id || id.length > 200) continue;
+    const name = typeof model.name === "string" ? model.name.trim().slice(0, 200) : "";
+    const resolvedModel =
+      typeof model.resolvedModel === "string" ? model.resolvedModel.trim().slice(0, 200) : "";
+    const reasoningEfforts = Array.isArray(model.reasoningEfforts)
+      ? [...new Set<string>(model.reasoningEfforts.slice(0, 20).filter(isRuntimeReasoningEffort))]
+      : undefined;
+    const automaticReasoningEffort =
+      isRuntimeReasoningEffort(model.automaticReasoningEffort) &&
+      reasoningEfforts?.includes(model.automaticReasoningEffort)
+        ? model.automaticReasoningEffort
+        : undefined;
+    unique.set(id, {
+      id,
+      name: name || id,
+      resolvedModel: resolvedModel || undefined,
+      reasoningEfforts,
+      automaticReasoningEffort,
+    });
+  }
+  return [...unique.values()];
 }
 
 function toIso(date: Date | string): string {
@@ -137,6 +172,7 @@ export async function listAllRuntimeMachinesAndTokens(options?: {
       binaryPath: rt.binaryPath ?? undefined,
       version: rt.version ?? undefined,
       defaultModel: rt.defaultModel ?? undefined,
+      models: rt.models ?? undefined,
       status: rt.status as RuntimeStatus,
       createdAt: toIso(rt.createdAt),
       updatedAt: toIso(rt.updatedAt),
@@ -393,8 +429,9 @@ export async function registerDaemonMachine(input: {
   for (const cli of filteredClis) {
     const runtimeId = `rt-${machineId}-${cli.provider}`;
     const label = cli.displayName?.trim() || getLocalCliDisplayName(cli.provider);
+    const models = normalizeRuntimeModels(cli.models);
 
-    await db
+    const [storedRuntime] = await db
       .insert(agentRuntimes)
       .values({
         id: runtimeId,
@@ -405,6 +442,7 @@ export async function registerDaemonMachine(input: {
         binaryPath: cli.binaryPath,
         version: cli.version ?? null,
         defaultModel: cli.defaultModel ?? null,
+        models,
         status: "online",
         createdAt: now,
         updatedAt: now,
@@ -416,10 +454,12 @@ export async function registerDaemonMachine(input: {
           binaryPath: cli.binaryPath,
           version: cli.version ?? null,
           defaultModel: cli.defaultModel ?? null,
+          models,
           status: "online",
           updatedAt: now,
         },
-      });
+      })
+      .returning({ models: agentRuntimes.models });
 
     registeredRuntimes.push({
       id: runtimeId,
@@ -430,6 +470,7 @@ export async function registerDaemonMachine(input: {
       binaryPath: cli.binaryPath,
       version: cli.version,
       defaultModel: cli.defaultModel,
+      models: storedRuntime?.models ?? undefined,
       status: "online",
       createdAt: now.toISOString(),
       updatedAt: now.toISOString(),
@@ -531,6 +572,7 @@ export async function getAgentRuntimeWithMachine(runtimeId: string): Promise<{
     binaryPath: rt.binaryPath ?? undefined,
     version: rt.version ?? undefined,
     defaultModel: rt.defaultModel ?? undefined,
+    models: rt.models ?? undefined,
     status: liveStatus,
     createdAt: toIso(rt.createdAt),
     updatedAt: toIso(rt.updatedAt),

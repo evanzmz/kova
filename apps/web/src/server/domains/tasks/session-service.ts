@@ -16,6 +16,7 @@ import { DEFAULT_LOCAL_USER_ID } from "@kova/storage";
 import {
   getDefaultConnectorIdsForSurface,
   type AuthUser,
+  type ExecutionModelOverride,
   type ThinkingLevel,
 } from "@kova/protocol";
 
@@ -25,7 +26,7 @@ export async function createTaskSessionMessageStreamResponse(params: {
   userId?: string;
   content: string;
   attachmentFileIds?: string[];
-  modelOverride?: { providerId?: string; modelId?: string } | null;
+  modelOverride?: ExecutionModelOverride | null;
   thinkingLevel?: ThinkingLevel;
   enabledConnectorIds?: string[] | null;
   signal: AbortSignal;

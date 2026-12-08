@@ -11,7 +11,7 @@ import { SettingsTab } from "@/features/settings/settings-tab";
 import {
   type ExecutionSurface,
   getDefaultWorkspaceConnectorIds,
-  type ThinkingLevel,
+  type SessionExecutionPreferences,
 } from "@kova/protocol";
 import { useWorkbenchStore } from "@/stores/workbench-store";
 import type {
@@ -466,11 +466,8 @@ export function KovaWorkbench(): ReactElement {
     enabledWorkspaceConnectorIds: workspaceEnabledConnectors,
     contextUsage: contextUsageByScope[scopeKey] ?? null,
     commandNotice: commandNoticeByScope[scopeKey] ?? null,
-    onSelectModelAndThinking: (patch: {
-      providerId: string | null;
-      modelId: string | null;
-      thinkingLevel?: ThinkingLevel;
-    }) => setScopeExecutionPrefs(scopeKey, patch),
+    onSelectModelAndThinking: (patch: Partial<SessionExecutionPreferences>) =>
+      setScopeExecutionPrefs(scopeKey, patch),
     onToggleConnector: (connectorId: string, enabled: boolean) =>
       toggleScopeConnector(scopeKey, scopeType, activeWorkspace.id, connectorId, enabled),
     onRunPiCommand: async (command: "compact" | "session", customInstructions?: string) => {

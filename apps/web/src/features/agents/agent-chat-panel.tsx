@@ -35,7 +35,6 @@ import type {
   MessageAttachment,
   ModelProviderItem,
   SessionExecutionPreferences,
-  ThinkingLevel,
 } from "@kova/protocol";
 import type {
   AgentChatMessageItem,
@@ -83,11 +82,7 @@ interface AgentChatPanelProps {
   contextUsage?: ContextUsageSnapshot | null;
   draft: ComposerValue;
   onDraftChange: (value: ComposerValue) => void;
-  onSelectModelAndThinking: (patch: {
-    providerId: string | null;
-    modelId: string | null;
-    thinkingLevel?: ThinkingLevel;
-  }) => void;
+  onSelectModelAndThinking: (patch: Partial<SessionExecutionPreferences>) => void;
   onToggleConnector: (connectorId: string, enabled: boolean) => void;
   onRunPiCommand: (
     command: "compact" | "session",
@@ -531,6 +526,7 @@ export function AgentChatPanel({
             contextUsage={contextUsage}
             localRuntimeLabel={localLabel}
             localRuntimeBrandHint={brandHint}
+            localRuntime={runtime}
             onSelectModelAndThinking={onSelectModelAndThinking}
             onToggleConnector={onToggleConnector}
             onRunPiCommand={onRunPiCommand}

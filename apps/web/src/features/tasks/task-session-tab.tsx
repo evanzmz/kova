@@ -37,12 +37,12 @@ import type {
   MessageAttachment,
   ModelProviderItem,
   SessionExecutionPreferences,
-  ThinkingLevel,
 } from "@kova/protocol";
 import type { StreamingDraftState, UpdateTaskPatch } from "@/stores/workbench-store";
 import {
   TASK_COLUMNS,
   TASK_STATUS_LABEL,
+  type AgentRuntimeItem,
   type ChatMessageItem,
   type PiRuntimeInfo,
   type RuntimeMachineItem,
@@ -73,11 +73,7 @@ interface TaskSessionTabProps {
   onBackToTask: () => void;
   onUpdateTask: (patch: UpdateTaskPatch) => Promise<void>;
   onChangeRuntime: (runtimeId: string | null) => Promise<void>;
-  onSelectModelAndThinking: (patch: {
-    providerId: string | null;
-    modelId: string | null;
-    thinkingLevel?: ThinkingLevel;
-  }) => void;
+  onSelectModelAndThinking: (patch: Partial<SessionExecutionPreferences>) => void;
   onToggleConnector: (connectorId: string, enabled: boolean) => void;
   onRunPiCommand: (
     command: "compact" | "session",
@@ -153,6 +149,7 @@ export function TaskSessionTab({
       kind: "cloud" | "local";
       brandHint: string | null;
       online: boolean;
+      runtime?: AgentRuntimeItem;
     }> = [
       {
         value: "__cloud__",
@@ -179,6 +176,7 @@ export function TaskSessionTab({
           kind: "local",
           brandHint: getLocalCliBrandHint(rt.provider),
           online: machine.status === "online",
+          runtime: rt,
         });
       }
     }
@@ -662,6 +660,7 @@ export function TaskSessionTab({
               activeRuntimeOption?.kind === "local" ? activeRuntimeOption.label : null
             }
             localRuntimeBrandHint={brandHint}
+            localRuntime={activeRuntimeOption?.runtime}
             onSelectModelAndThinking={onSelectModelAndThinking}
             onToggleConnector={onToggleConnector}
             onRunPiCommand={onRunPiCommand}

@@ -1,5 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { readdirSync, realpathSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
@@ -290,6 +291,51 @@ async function cachedShellResolvedAgents(forceRefresh = false): Promise<Map<stri
 // ---------------------------------------------------------------------------
 // Platform Desktop App Bundle & Native Installer Fallbacks (exact Multica paths)
 // ---------------------------------------------------------------------------
+
+function resolveWindowsNpmShim(shimPath: string, provider: "claude" | "codex"): string {
+  if (process.platform !== "win32" || path.basename(shimPath).toLowerCase() !== `${provider}.cmd`) {
+    return shimPath;
+  }
+
+  // Version checks and drivers launch executables directly without a command shell.
+  const shimDir = path.dirname(shimPath);
+  const modulesDir =
+    path.basename(shimDir) === ".bin" ? path.dirname(shimDir) : path.join(shimDir, "node_modules");
+  if (provider === "claude") {
+    const executable = path.join(modulesDir, "@anthropic-ai", "claude-code", "bin", "claude.exe");
+    return isExecutableFile(executable) ? canonicalizeDiscoveredPath(executable) : shimPath;
+  }
+
+  const targets: Partial<Record<NodeJS.Architecture, string>> = {
+    x64: "x86_64-pc-windows-msvc",
+    arm64: "aarch64-pc-windows-msvc",
+  };
+  const target = targets[process.arch];
+  if (!target) return shimPath;
+
+  let entryPoint: string;
+  try {
+    entryPoint = realpathSync(path.join(modulesDir, "@openai", "codex", "bin", "codex.js"));
+  } catch {
+    return shimPath;
+  }
+
+  let vendorRoot = path.join(path.dirname(entryPoint), "..", "vendor");
+  try {
+    const platformPackage = createRequire(entryPoint).resolve(
+      `@openai/codex-win32-${process.arch}/package.json`
+    );
+    vendorRoot = path.join(path.dirname(platformPackage), "vendor");
+  } catch {
+    // Older npm packages bundle the executable in the main package.
+  }
+
+  for (const binDir of ["bin", "codex"]) {
+    const executable = path.join(vendorRoot, target, binDir, "codex.exe");
+    if (isExecutableFile(executable)) return canonicalizeDiscoveredPath(executable);
+  }
+  return shimPath;
+}
 
 function codexDesktopAppBundlePaths(): string[] {
   if (process.platform !== "darwin") return [];
@@ -611,6 +657,9 @@ export async function probeLocalClisDetailed(options?: {
     }
 
     if (!binaryPath) continue;
+    if (!override && (spec.provider === "claude" || spec.provider === "codex")) {
+      binaryPath = resolveWindowsNpmShim(binaryPath, spec.provider);
+    }
 
     discovered.push({ spec, binaryPath, defaultModel });
   }

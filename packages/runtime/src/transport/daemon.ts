@@ -4,15 +4,22 @@ import os from "node:os";
 import path from "node:path";
 import { getLocalCliDisplayName } from "@kova/protocol";
 import { runCliDriver } from "../drivers/index.js";
+import { probeClaudeCatalog } from "../probe/claude-models.js";
+import { probeCodexCatalog } from "../probe/codex-models.js";
 import { probeLocalClisDetailed } from "../probe/index.js";
 import type {
   ClaimedRun,
   DaemonRunEvent,
+  ProbedCli,
   RuntimeDaemonKind,
   SavedRuntimeConfig,
 } from "../types.js";
 
-export const CLI_VERSION = "0.2.0";
+export const CLI_VERSION = "0.2.2";
+const catalogProbes: Partial<Record<ProbedCli["provider"], typeof probeCodexCatalog>> = {
+  claude: probeClaudeCatalog,
+  codex: probeCodexCatalog,
+};
 const CONFIG_DIR = path.join(os.homedir(), ".kova");
 const CONFIG_FILE = path.join(CONFIG_DIR, "runtime.json");
 const COMPLETE_RETRY_DELAYS_MS = [500, 1000, 2000, 4000, 6000] as const;
@@ -117,11 +124,26 @@ export async function runDaemon(options: ConnectOptions): Promise<void> {
     Number(process.env.KOVA_DISCOVERY_INTERVAL_MS) || 120_000
   );
 
-  const fingerprintClis = (
-    clis: Array<{ provider: string; binaryPath: string; version?: string }>
-  ): string =>
+  const probeRuntimes = async () => {
+    const discovered = await probeLocalClisDetailed();
+    if (kind !== "local") return discovered;
+    await Promise.all(
+      discovered.clis.map(async (cli) => {
+        const probe = catalogProbes[cli.provider];
+        if (!probe) return;
+        const catalog = await probe(cli.binaryPath, cwd, CLI_VERSION).catch(() => undefined);
+        if (catalog) {
+          cli.models = catalog.models;
+          cli.defaultModel = catalog.defaultModel ?? cli.defaultModel;
+        }
+      })
+    );
+    return discovered;
+  };
+
+  const fingerprintClis = (clis: Awaited<ReturnType<typeof probeRuntimes>>["clis"]): string =>
     clis
-      .map((c) => `${c.provider}:${c.binaryPath}:${c.version ?? ""}`)
+      .map((c) => JSON.stringify([c.provider, c.binaryPath, c.version, c.defaultModel, c.models]))
       .sort()
       .join("|");
 
@@ -133,7 +155,7 @@ export async function runDaemon(options: ConnectOptions): Promise<void> {
   const register = async (
     preProbed?: Awaited<ReturnType<typeof probeLocalClisDetailed>>
   ): Promise<void> => {
-    const { clis, skipped } = preProbed ?? (await probeLocalClisDetailed());
+    const { clis, skipped } = preProbed ?? (await probeRuntimes());
     lastCliFingerprint = fingerprintClis(clis);
 
     log(
@@ -477,7 +499,7 @@ export async function runDaemon(options: ConnectOptions): Promise<void> {
   const checkCliDiscovery = async (): Promise<void> => {
     if (stopping || !machineId) return;
     try {
-      const probed = await probeLocalClisDetailed();
+      const probed = await probeRuntimes();
       const nextFp = fingerprintClis(probed.clis);
       if (nextFp !== lastCliFingerprint) {
         log("检测到本机 AI CLI 集合或版本变化，正在热同步注册到 Kova...");

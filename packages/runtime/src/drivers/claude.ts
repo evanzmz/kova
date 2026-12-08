@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import readline from "node:readline";
+import { isRuntimeReasoningEffort } from "@kova/protocol";
 import { createClaudeMcpConfigFile } from "../context/index.js";
 import type {
   ClaimedRun,
@@ -33,6 +34,9 @@ export async function runClaudeDriver(
   }
   if (run.modelId) {
     args.push("--model", run.modelId);
+  }
+  if (isRuntimeReasoningEffort(run.reasoningEffort)) {
+    args.push("--effort", run.reasoningEffort);
   }
   if (run.systemPrompt?.trim()) {
     args.push("--append-system-prompt", run.systemPrompt.trim());

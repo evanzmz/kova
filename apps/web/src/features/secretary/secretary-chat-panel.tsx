@@ -22,7 +22,6 @@ import type {
   MessageAttachment,
   ModelProviderItem,
   SessionExecutionPreferences,
-  ThinkingLevel,
 } from "@kova/protocol";
 import type { SecretaryMessageItem } from "@/types/workbench";
 import type { StreamingDraftState } from "@/stores/workbench-store";
@@ -40,11 +39,7 @@ interface SecretaryChatPanelProps {
   contextUsage?: ContextUsageSnapshot | null;
   draft: ComposerValue;
   onDraftChange: (value: ComposerValue) => void;
-  onSelectModelAndThinking: (patch: {
-    providerId: string | null;
-    modelId: string | null;
-    thinkingLevel?: ThinkingLevel;
-  }) => void;
+  onSelectModelAndThinking: (patch: Partial<SessionExecutionPreferences>) => void;
   onToggleConnector: (connectorId: string, enabled: boolean) => void;
   onRunPiCommand: (
     command: "compact" | "session",

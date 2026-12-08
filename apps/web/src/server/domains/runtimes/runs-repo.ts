@@ -36,6 +36,7 @@ export interface AgentRunRecord {
   modelProvider?: string;
   modelId?: string;
   thinkingLevel?: ThinkingLevel;
+  reasoningEffort?: string;
   enabledConnectorIds?: string[];
   agentId?: string;
   agentName?: string;
@@ -80,6 +81,9 @@ export async function enqueueAgentRun(input: {
         ...(input.executionConfig.modelId ? { modelId: input.executionConfig.modelId } : {}),
         ...(input.executionConfig.thinkingLevel
           ? { thinkingLevel: input.executionConfig.thinkingLevel }
+          : {}),
+        ...(input.executionConfig.reasoningEffort
+          ? { reasoningEffort: input.executionConfig.reasoningEffort }
           : {}),
         ...(input.executionConfig.enabledConnectorIds
           ? { enabledConnectorIds: input.executionConfig.enabledConnectorIds }
@@ -181,6 +185,7 @@ export async function claimNextAgentRunForMachine(
     modelProvider: cfg?.modelProvider,
     modelId: cfg?.modelId,
     thinkingLevel: cfg?.thinkingLevel,
+    reasoningEffort: cfg?.reasoningEffort,
     enabledConnectorIds: cfg?.enabledConnectorIds,
     externalSessionId: row.external_session_id ?? undefined,
     error: row.error ?? undefined,
@@ -217,6 +222,7 @@ export async function getAgentRunById(runId: string): Promise<AgentRunRecord | n
     modelProvider: cfg?.modelProvider,
     modelId: cfg?.modelId,
     thinkingLevel: cfg?.thinkingLevel,
+    reasoningEffort: cfg?.reasoningEffort,
     enabledConnectorIds: cfg?.enabledConnectorIds,
     agentId: cfg?.agentId,
     agentName: cfg?.agentName,

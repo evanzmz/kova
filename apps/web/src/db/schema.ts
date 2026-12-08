@@ -13,6 +13,7 @@ import type {
   MessageAttachment,
   ModelDefinitionItem,
   ProviderStoredCompatConfig,
+  RuntimeModelOption,
   TeamMemberSnapshot,
 } from "@kova/protocol";
 import type { MessageReplyPreview, RoomMember, ToolCallTrace } from "@/types/workbench";
@@ -498,6 +499,7 @@ export const agentRuntimes = pgTable(
     binaryPath: text("binary_path"),
     version: text("version"),
     defaultModel: text("default_model"),
+    models: jsonb("models").$type<RuntimeModelOption[]>(),
     status: text("status").notNull().default("online"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),

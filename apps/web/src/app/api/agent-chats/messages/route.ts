@@ -4,8 +4,7 @@ import {
   requireAuthUser,
   requireWorkspaceMember,
 } from "@/server/domains/auth/session";
-import type { ThinkingLevel } from "@kova/protocol";
-import type { SecretaryModelOverride } from "@/types/workbench";
+import type { ExecutionModelOverride, ThinkingLevel } from "@kova/protocol";
 
 export async function POST(request: Request): Promise<Response> {
   try {
@@ -15,7 +14,7 @@ export async function POST(request: Request): Promise<Response> {
       targetKey?: string;
       content?: string;
       attachmentFileIds?: string[];
-      modelOverride?: SecretaryModelOverride | null;
+      modelOverride?: ExecutionModelOverride | null;
       thinkingLevel?: ThinkingLevel;
       enabledConnectorIds?: string[] | null;
     };

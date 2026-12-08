@@ -1,5 +1,5 @@
 import { createRedisSubscriber, getRedis } from "@/server/infra/redis";
-import type { ThinkingLevel } from "@kova/protocol";
+import type { ExecutionModelOverride, ThinkingLevel } from "@kova/protocol";
 import { DEFAULT_LOCAL_USER_ID } from "@kova/storage";
 import type {
   ActiveRunSnapshot,
@@ -349,7 +349,7 @@ export interface PendingRoomAiTurn {
   attachmentFileIds: string[];
   targetAgentMemberId?: string | null;
   runtimeId?: string | null;
-  modelOverride?: { providerId?: string; modelId?: string } | null;
+  modelOverride?: ExecutionModelOverride | null;
   thinkingLevel?: ThinkingLevel;
   enabledConnectorIds?: string[] | null;
   queuedAt: string;

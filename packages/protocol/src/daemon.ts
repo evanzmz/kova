@@ -29,12 +29,33 @@ export interface ToolCallTrace {
   text?: string;
 }
 
+export interface RuntimeModelOption {
+  id: string;
+  name: string;
+  resolvedModel?: string;
+  reasoningEfforts?: string[];
+  /** Reported by the bridge for this model when the run leaves effort to the CLI. */
+  automaticReasoningEffort?: string;
+}
+
+export function isRuntimeReasoningEffort(value: unknown): value is string {
+  return typeof value === "string" && /^[a-z][a-z0-9_-]{0,31}$/.test(value);
+}
+
+export function isGlmModelWithThreeEffortLevels(model?: RuntimeModelOption): boolean {
+  if (!model) return false;
+  const id = (model.resolvedModel ?? model.id).replace(/\s*\[1m\]$/i, "");
+  // https://docs.bigmodel.cn/api-reference/模型-api/对话补全
+  return /^glm-(?:5\.4|5\.3(?:-flash(?:x(?:-legal)?)?)?)$/i.test(id);
+}
+
 export interface ProbedCli {
   provider: LocalCliProvider;
   displayName: string;
   binaryPath: string;
   version?: string;
   defaultModel?: string;
+  models?: RuntimeModelOption[];
 }
 
 /**
@@ -46,6 +67,7 @@ export interface AgentRunExecutionConfig {
   modelProvider?: string;
   modelId?: string;
   thinkingLevel?: ThinkingLevel;
+  reasoningEffort?: string;
   enabledConnectorIds?: string[];
   agentId?: string;
   agentName?: string;
@@ -67,6 +89,7 @@ export interface ClaimedRun {
   modelProvider?: string;
   modelId?: string;
   thinkingLevel?: ThinkingLevel;
+  reasoningEffort?: string;
   enabledConnectorIds?: string[];
   externalSessionId?: string;
 }

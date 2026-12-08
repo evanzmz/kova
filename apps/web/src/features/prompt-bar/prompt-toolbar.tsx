@@ -34,6 +34,7 @@ import {
   BUILTIN_CONNECTOR_PRESETS,
   getDefaultConnectorIdsForSurface,
   getDefaultWorkspaceConnectorIds,
+  getLocalCliSpec,
   getThinkingLevelLabel,
   resolveAvailableThinkingLevels,
   resolveModelThinkingMode,
@@ -43,6 +44,8 @@ import {
   type SessionExecutionPreferences,
   type ThinkingLevel,
 } from "@kova/protocol";
+import type { AgentRuntimeItem } from "@/types/workbench";
+import { LocalRuntimeModelPicker } from "./local-runtime-model-picker";
 
 function formatCompactTokens(value: number): string {
   if (value >= 1000) {
@@ -68,15 +71,12 @@ export interface PromptBarInnerToolbarProps {
   contextUsage?: ContextUsageSnapshot | null;
   localRuntimeLabel?: string | null;
   localRuntimeBrandHint?: string | null;
+  localRuntime?: AgentRuntimeItem;
   plusMenuOpen: boolean;
   setPlusMenuOpen: (open: boolean) => void;
   modelMenuOpen: boolean;
   setModelMenuOpen: (open: boolean) => void;
-  onSelectModelAndThinking: (patch: {
-    providerId: string | null;
-    modelId: string | null;
-    thinkingLevel?: ThinkingLevel;
-  }) => void;
+  onSelectModelAndThinking: (patch: Partial<SessionExecutionPreferences>) => void;
   onToggleConnector: (connectorId: string, enabled: boolean) => void;
   onRunSessionCommand: () => void;
   onOpenSettings: (section: "providers" | "connectors") => void;
@@ -99,6 +99,7 @@ export function PromptBarInnerToolbar({
   contextUsage,
   localRuntimeLabel,
   localRuntimeBrandHint,
+  localRuntime,
   plusMenuOpen,
   setPlusMenuOpen,
   modelMenuOpen,
@@ -109,6 +110,13 @@ export function PromptBarInnerToolbar({
   onOpenSettings,
 }: PromptBarInnerToolbarProps): ReactElement {
   const isLocalRuntime = Boolean(localRuntimeLabel);
+  const localProtocol = localRuntime && getLocalCliSpec(localRuntime.provider)?.protocol;
+  const canSelectLocalModel =
+    localProtocol === "codex" ||
+    localProtocol === "claude" ||
+    localProtocol === "pi" ||
+    localProtocol === "agy" ||
+    (localProtocol === "stream-json" && localRuntime?.provider !== "amp");
 
   const enabledProviders = useMemo(
     () => providers.filter((p) => p.enabled && p.models.length > 0),
@@ -268,7 +276,31 @@ export function PromptBarInnerToolbar({
           </Button>
         )}
 
-        {isLocalRuntime ? (
+        {localRuntimeLabel && localRuntime && canSelectLocalModel ? (
+          <LocalRuntimeModelPicker
+            key={localRuntime.id}
+            runtimeLabel={localRuntimeLabel}
+            brandHint={localRuntimeBrandHint}
+            provider={localRuntime.provider}
+            models={localRuntime.models ?? []}
+            modelId={prefs?.localModelIds?.[localRuntime.id]}
+            defaultModelId={
+              localProtocol === "codex" || localProtocol === "claude"
+                ? localRuntime.defaultModel
+                : undefined
+            }
+            reasoningEffort={prefs?.localReasoningEfforts?.[localRuntime.id]}
+            onSelect={(modelId, reasoningEffort) =>
+              onSelectModelAndThinking({
+                localModelIds: { ...prefs?.localModelIds, [localRuntime.id]: modelId },
+                localReasoningEfforts: {
+                  ...prefs?.localReasoningEfforts,
+                  [localRuntime.id]: reasoningEffort,
+                },
+              })
+            }
+          />
+        ) : isLocalRuntime ? (
           <div
             title={`当前由本地 ${localRuntimeLabel} 接管执行`}
             className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-xs text-muted-foreground"

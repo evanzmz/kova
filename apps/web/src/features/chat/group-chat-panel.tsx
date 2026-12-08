@@ -32,19 +32,25 @@ import { ChatTypingIndicator } from "@/components/chat/chat-typing-indicator";
 import { useChatScroll } from "@/components/chat/hooks/use-chat-scroll";
 import { ProductBrandIcon } from "@/components/shared/brand-icons";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
-import type { ComposerItemValue, ComposerTrigger, ComposerValue } from "@/components/ui/composer";
+import {
+  getComposerText,
+  type ComposerItemValue,
+  type ComposerTrigger,
+  type ComposerValue,
+} from "@/components/ui/composer";
 import { Drawer, DrawerPopup } from "@/components/ui/drawer";
 import { MessageAttachments } from "@/features/files/message-attachments";
 import { AgentPromptBar } from "@/features/prompt-bar/agent-prompt-bar";
 import { PromptStatusBanners } from "@/features/prompt-bar/prompt-status-banners";
 import { useMediaQuery } from "@/hooks/use-media-query";
+import { getSingleMentionedRuntimeId } from "@/lib/room-mentions";
 import { cn } from "@/lib/utils";
+import { getLocalCliBrandHint } from "@kova/protocol";
 import type {
   ContextUsageSnapshot,
   MessageAttachment,
   ModelProviderItem,
   SessionExecutionPreferences,
-  ThinkingLevel,
   WorkspaceMemberItem,
 } from "@kova/protocol";
 import type {
@@ -108,11 +114,7 @@ interface GroupChatPanelProps {
     prefs?: SessionExecutionPreferences;
     enabledWorkspaceConnectorIds?: string[];
     contextUsage?: ContextUsageSnapshot | null;
-    onSelectModelAndThinking: (patch: {
-      providerId: string | null;
-      modelId: string | null;
-      thinkingLevel?: ThinkingLevel;
-    }) => void;
+    onSelectModelAndThinking: (patch: Partial<SessionExecutionPreferences>) => void;
     onToggleConnector: (connectorId: string, enabled: boolean) => void;
     onRunPiCommand: (
       command: "compact" | "session",
@@ -151,11 +153,7 @@ interface GroupChatPanelProps {
       | { kind: "human"; userId: string }
   ) => Promise<{ ok: boolean; error?: string }>;
   onRemoveRoomMember: (memberId: string) => Promise<{ ok: boolean; error?: string }>;
-  onSelectModelAndThinking: (patch: {
-    providerId: string | null;
-    modelId: string | null;
-    thinkingLevel?: ThinkingLevel;
-  }) => void;
+  onSelectModelAndThinking: (patch: Partial<SessionExecutionPreferences>) => void;
   onToggleConnector: (connectorId: string, enabled: boolean) => void;
   onRunPiCommand: (
     command: "compact" | "session",
@@ -312,6 +310,17 @@ export function GroupChatPanel({
   const autoReplyAi = aiReplyMode === "auto";
   const isBusy = Boolean(streaming);
   const memberHandles = useMemo(() => room.members.map((m) => m.handle), [room.members]);
+  const localRuntimes = useMemo(
+    () =>
+      new Map(
+        workspaceMachines.flatMap((machine) =>
+          machine.kind === "local"
+            ? machine.runtimes.map((runtime) => [runtime.id, runtime] as const)
+            : []
+        )
+      ),
+    [workspaceMachines]
+  );
 
   const mentionTriggers = useMemo<readonly ComposerTrigger[]>(() => {
     const items: ComposerItemValue[] = room.members.map((member) => ({
@@ -343,11 +352,7 @@ export function GroupChatPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [room.id]);
 
-  const handleSendPrompt = (
-    text: string,
-    value: ComposerValue,
-    attachments: MessageAttachment[]
-  ): Promise<void> => {
+  const collectMentions = (text: string, value: ComposerValue): string[] => {
     const extractedMentions = new Set<string>();
     for (const part of value) {
       if (part.type === "mention") {
@@ -361,12 +366,26 @@ export function GroupChatPanel({
       }
     }
 
+    return [...extractedMentions];
+  };
+
+  const mentionedRuntimeId = getSingleMentionedRuntimeId(
+    room,
+    collectMentions(getComposerText(draft), draft)
+  );
+  const mentionedRuntime = mentionedRuntimeId ? localRuntimes.get(mentionedRuntimeId) : undefined;
+
+  const handleSendPrompt = (
+    text: string,
+    value: ComposerValue,
+    attachments: MessageAttachment[]
+  ): Promise<void> => {
     const replyId = replyTarget?.id;
     setReplyTarget(null);
     scroll.scrollToLatest();
     return onSendMessage({
       content: text,
-      mentions: Array.from(extractedMentions),
+      mentions: collectMentions(text, value),
       attachmentFileIds: attachments.length > 0 ? attachments.map((a) => a.fileId) : undefined,
       replyToMessageId: replyId,
     });
@@ -473,6 +492,9 @@ export function GroupChatPanel({
             key={activeThread.id}
             room={room}
             thread={activeThread}
+            localRuntime={
+              activeThread.runtimeId ? localRuntimes.get(activeThread.runtimeId) : undefined
+            }
             teamTasks={teamTasksByThread[activeThread.id] ?? []}
             messages={threadMessagesByThread[activeThread.id] ?? []}
             streaming={streamingByThread[activeThread.id] ?? null}
@@ -1181,6 +1203,11 @@ export function GroupChatPanel({
                 enabledWorkspaceConnectorIds={enabledWorkspaceConnectorIds}
                 contextUsage={contextUsage}
                 extraTriggers={mentionTriggers}
+                localRuntime={mentionedRuntime}
+                localRuntimeLabel={mentionedRuntime?.displayName}
+                localRuntimeBrandHint={
+                  mentionedRuntime && getLocalCliBrandHint(mentionedRuntime.provider)
+                }
                 onSelectModelAndThinking={onSelectModelAndThinking}
                 onToggleConnector={onToggleConnector}
                 onRunPiCommand={onRunPiCommand}

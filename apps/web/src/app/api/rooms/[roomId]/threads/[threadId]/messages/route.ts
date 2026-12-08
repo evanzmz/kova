@@ -12,7 +12,7 @@ import {
   listRoomThreadMessages,
 } from "@/server/domains/rooms/threads-repo";
 import { createRoomThreadMessageStreamResponse } from "@/server/domains/rooms/threads-service";
-import type { ThinkingLevel } from "@kova/protocol";
+import type { ExecutionModelOverride, ThinkingLevel } from "@kova/protocol";
 
 export async function GET(
   _request: Request,
@@ -49,7 +49,7 @@ export async function GET(
 interface SendThreadMessageBody {
   content?: string;
   attachmentFileIds?: string[];
-  modelOverride?: { providerId?: string; modelId?: string } | null;
+  modelOverride?: ExecutionModelOverride | null;
   thinkingLevel?: ThinkingLevel;
   enabledConnectorIds?: string[] | null;
 }

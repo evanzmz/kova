@@ -27,6 +27,8 @@ import {
   consumeSseResponse,
   upsertToolCallTrace,
 } from "../sse-client";
+import { getExecutionModelOverride } from "@/lib/execution-preferences";
+import { getSingleMentionedRuntimeId } from "@/lib/room-mentions";
 import type { StreamingDraftState, WorkbenchGet, WorkbenchSet } from "../types";
 
 export function createChatSlice(set: WorkbenchSet, get: WorkbenchGet) {
@@ -34,9 +36,10 @@ export function createChatSlice(set: WorkbenchSet, get: WorkbenchGet) {
     scopeKey: string,
     surface: ExecutionSurface,
     workspaceId: string,
-    fallbackModelOverride: { providerId: string; modelId: string } | null = null
+    fallbackModelOverride: { providerId: string; modelId: string } | null = null,
+    runtimeId?: string | null
   ) => {
-    const { executionPrefsByScope, enabledConnectorsByWorkspace } = get();
+    const { executionPrefsByScope, enabledConnectorsByWorkspace, store } = get();
     const scopePrefs = executionPrefsByScope[scopeKey];
     const wsConnectors = new Set(
       enabledConnectorsByWorkspace[workspaceId] ?? getDefaultWorkspaceConnectorIds()
@@ -44,10 +47,12 @@ export function createChatSlice(set: WorkbenchSet, get: WorkbenchGet) {
     const effectiveConnectors = (
       scopePrefs?.enabledConnectorIds ?? getDefaultConnectorIdsForSurface(surface)
     ).filter((id) => wsConnectors.has(id));
-    const modelOverride =
-      scopePrefs?.providerId && scopePrefs?.modelId
-        ? { providerId: scopePrefs.providerId, modelId: scopePrefs.modelId }
-        : fallbackModelOverride;
+    const modelOverride = getExecutionModelOverride(
+      scopePrefs,
+      runtimeId,
+      fallbackModelOverride,
+      store?.runtimeMachines
+    );
     return { scopePrefs, effectiveConnectors, modelOverride };
   };
 
@@ -132,7 +137,9 @@ export function createChatSlice(set: WorkbenchSet, get: WorkbenchGet) {
       const { scopePrefs, effectiveConnectors, modelOverride } = resolveExecutionContext(
         scopeKey,
         "room",
-        roomWorkspaceId
+        roomWorkspaceId,
+        null,
+        targetRoom ? getSingleMentionedRuntimeId(targetRoom, payload.mentions) : null
       );
 
       const hadExistingStream = Boolean(get().streamingByRoom[roomId]);
@@ -300,7 +307,19 @@ export function createChatSlice(set: WorkbenchSet, get: WorkbenchGet) {
               },
             }));
           } else if (event === "done") {
-            const doneData = parsed as { contextUsage?: ContextUsageSnapshot | null };
+            const doneData = parsed as {
+              contextUsage?: ContextUsageSnapshot | null;
+              spawnedThreads?: string[];
+            };
+            const { runtimeId, modelId, reasoningEffort } = modelOverride ?? {};
+            if (runtimeId && (modelId || reasoningEffort)) {
+              for (const threadId of doneData.spawnedThreads ?? []) {
+                get().setScopeExecutionPrefs(`room-thread:${threadId}`, {
+                  localModelIds: { [runtimeId]: modelId ?? null },
+                  localReasoningEfforts: { [runtimeId]: reasoningEffort ?? null },
+                });
+              }
+            }
             if (doneData.contextUsage) {
               set((state) => ({
                 contextUsageByScope: {
@@ -505,7 +524,9 @@ export function createChatSlice(set: WorkbenchSet, get: WorkbenchGet) {
       const { scopePrefs, effectiveConnectors, modelOverride } = resolveExecutionContext(
         scopeKey,
         "room_thread",
-        roomWorkspaceId
+        roomWorkspaceId,
+        null,
+        thread?.agentSource === "runtime" ? thread.runtimeId : null
       );
 
       set((state) => ({
@@ -904,7 +925,9 @@ export function createChatSlice(set: WorkbenchSet, get: WorkbenchGet) {
       const { scopePrefs, effectiveConnectors, modelOverride } = resolveExecutionContext(
         scopeKey,
         "task_session",
-        wsId
+        wsId,
+        null,
+        targetSession?.runtimeId
       );
 
       set((state) => ({
