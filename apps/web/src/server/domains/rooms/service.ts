@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { getLocalCliBrandHint } from "@kova/protocol";
 import { desc, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { roomMessages } from "@/db/schema";
@@ -11,6 +12,7 @@ import {
   resolveMentionedRoomAgents,
   type ResolvedRoomAgentProfile,
 } from "@/server/domains/rooms/agent-profile";
+import { spawnRoomTeamThreadAndDispatch } from "@/server/domains/rooms/team-orchestrator";
 import { spawnRoomThreadAndDispatch } from "@/server/domains/rooms/threads-service";
 import {
   listWorkspaceFilesByIds,
@@ -185,12 +187,7 @@ export async function addMemberToRoom(
       agentSource: "runtime",
       runtimeId: rtWithMachine.runtime.id,
       machineName: rtWithMachine.machine.name,
-      brandHint:
-        rtWithMachine.runtime.provider === "codex"
-          ? "codex"
-          : rtWithMachine.runtime.provider === "claude"
-            ? "claude-code"
-            : "pi",
+      brandHint: getLocalCliBrandHint(rtWithMachine.runtime.provider),
     };
   } else {
     const [workspaceHuman] = await listWorkspaceHumanRoomMembersByUserIds(room.workspaceId, [
@@ -400,13 +397,15 @@ export async function createRoomMessageStreamResponse(params: {
     ]);
 
     // Silently decide whether to reply inline in main room or spawn isolated concurrent thread(s).
+    const hasLocalRuntimeTarget =
+      primaryResolved.isLocalRuntime || targetAgents.some((a) => a.agentSource === "runtime");
     const { decision } = await evaluateRoomRouting({
       workspaceId: room.workspaceId,
       roomName: room.name,
       agentName: primaryResolved.member.name,
       agentHandle: primaryResolved.member.handle,
       agentRole: primaryResolved.agentRole,
-      isLocalRuntime: primaryResolved.isLocalRuntime,
+      isLocalRuntime: hasLocalRuntimeTarget,
       userContent: content || "（附件消息）",
       hasAttachments: attachments.length > 0,
       recentMessages: unseenRoomMessages.map((m) => ({
@@ -416,40 +415,56 @@ export async function createRoomMessageStreamResponse(params: {
     });
 
     if (decision.route === "thread") {
-      const allProfiles = await Promise.all(
-        targetAgents.map((agent, idx) =>
-          idx === 0
-            ? Promise.resolve(primaryResolved)
-            : resolveAgentExecutionProfile(agent, agent.runtimeId ?? null)
-        )
-      );
+      // Explicit @multiple Agents -> spawn a single Kova-led Agent Team thread
+      if (targetAgents.length >= 2) {
+        const spawnedTeam = await spawnRoomTeamThreadAndDispatch({
+          room,
+          userId,
+          sender,
+          triggerMessage: userMessage,
+          content,
+          attachments,
+          mentionedAgents: targetAgents,
+          threadTitle: decision.threadTitle,
+          routingEngine: decision.engine,
+          routingReason: decision.reason,
+          roomBackgroundMessages: unseenRoomMessages,
+          modelOverride: params.modelOverride ?? null,
+          thinkingLevel: params.thinkingLevel,
+          enabledConnectorIds: params.enabledConnectorIds ?? null,
+          signal: params.signal,
+        });
 
-      const spawned = await Promise.all(
-        allProfiles.map((profile) =>
-          spawnRoomThreadAndDispatch({
-            room,
-            userId,
-            sender,
-            triggerMessage: userMessage,
-            content,
-            attachments,
-            profile,
-            threadTitle: decision.threadTitle,
-            routingEngine: decision.engine,
-            routingReason: decision.reason,
-            roomBackgroundMessages: unseenRoomMessages,
-            modelOverride: params.modelOverride ?? null,
-            thinkingLevel: params.thinkingLevel,
-            enabledConnectorIds: params.enabledConnectorIds ?? null,
-            signal: params.signal,
-          })
-        )
-      );
+        return createSseResponse(async ({ send }) => {
+          send("user_message", userMessage);
+          send("done", {
+            spawnedThreads: [spawnedTeam.thread.id],
+          });
+        });
+      }
+
+      const spawned = await spawnRoomThreadAndDispatch({
+        room,
+        userId,
+        sender,
+        triggerMessage: userMessage,
+        content,
+        attachments,
+        profile: primaryResolved,
+        threadTitle: decision.threadTitle,
+        routingEngine: decision.engine,
+        routingReason: decision.reason,
+        roomBackgroundMessages: unseenRoomMessages,
+        modelOverride: params.modelOverride ?? null,
+        thinkingLevel: params.thinkingLevel,
+        enabledConnectorIds: params.enabledConnectorIds ?? null,
+        signal: params.signal,
+      });
 
       return createSseResponse(async ({ send }) => {
         send("user_message", userMessage);
         send("done", {
-          spawnedThreads: spawned.map((item) => item.thread.id),
+          spawnedThreads: [spawned.thread.id],
         });
       });
     }

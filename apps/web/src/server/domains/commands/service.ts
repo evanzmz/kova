@@ -1,11 +1,12 @@
 import { inspectAgentSession } from "@/server/agent";
 import { requireRoomMember, requireWorkspaceMember } from "@/server/domains/auth/session";
 import { getRoomRecord } from "@/server/domains/rooms/repo";
-import { getRoomThreadRecord } from "@/server/domains/rooms/threads-repo";
+import { getRoomTeamTaskRecord, getRoomThreadRecord } from "@/server/domains/rooms/threads-repo";
 import { getTaskSessionWithTask } from "@/server/domains/tasks/repo";
 import {
   makeAgentChatScopeKey,
   makeRoomScopeKey,
+  makeRoomTeamTaskScopeKey,
   makeRoomThreadScopeKey,
   makeSecretaryScopeKey,
   makeTaskSessionScopeKey,
@@ -71,6 +72,20 @@ async function resolveScopeMetadata(
       scopeKey: makeRoomThreadScopeKey(thread.id),
       workspaceId: thread.workspaceId,
       resolvedScopeId: thread.id,
+    };
+  }
+
+  if (scopeType === "room_team_task") {
+    const task = await getRoomTeamTaskRecord(scopeId);
+    if (!task) throw new Error("协作子任务不存在");
+    const room = await getRoomRecord(task.roomId);
+    if (!room) throw new Error("群聊不存在");
+    await requireWorkspaceMember(userId, room.workspaceId);
+    requireRoomMember(room, userId);
+    return {
+      scopeKey: makeRoomTeamTaskScopeKey(task.id),
+      workspaceId: task.workspaceId,
+      resolvedScopeId: task.id,
     };
   }
 

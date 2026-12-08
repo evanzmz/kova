@@ -68,6 +68,8 @@ export function KovaWorkbench(): ReactElement {
   const draftsByRoomThread = useWorkbenchStore((s) => s.draftsByRoomThread);
   const streamingByRoomThread = useWorkbenchStore((s) => s.streamingByRoomThread);
   const errorByRoomThread = useWorkbenchStore((s) => s.errorByRoomThread);
+  const streamingByRoomTeamTask = useWorkbenchStore((s) => s.streamingByRoomTeamTask);
+  const errorByRoomTeamTask = useWorkbenchStore((s) => s.errorByRoomTeamTask);
   const draftsByTaskSession = useWorkbenchStore((s) => s.draftsByTaskSession);
   const streamingByTaskSession = useWorkbenchStore((s) => s.streamingByTaskSession);
   const errorByTaskSession = useWorkbenchStore((s) => s.errorByTaskSession);
@@ -715,11 +717,14 @@ export function KovaWorkbench(): ReactElement {
                 defaultAssigneeName={defaultHumanName}
                 messages={store.messagesByRoom[activeChatRoom.id] ?? []}
                 threads={store.threadsByRoom?.[activeChatRoom.id] ?? []}
+                teamTasksByThread={store.teamTasksByThread ?? {}}
                 threadMessagesByThread={store.threadMessagesByThread ?? {}}
                 streaming={streamingByRoom[activeChatRoom.id] ?? null}
                 streamingByThread={streamingByRoomThread}
+                streamingByTeamTask={streamingByRoomTeamTask}
                 errorBanner={errorByRoom[activeChatRoom.id] ?? null}
                 errorByThread={errorByRoomThread}
+                errorByTeamTask={errorByRoomTeamTask}
                 {...getSurfaceExecutionProps(
                   `room:${activeChatRoom.id}`,
                   "room",

@@ -146,13 +146,14 @@ async function createStarterWorkspaceForUser(user: AuthUser): Promise<string> {
   const defaultRoomMembers: RoomMember[] = [
     toRoomMember(user, "owner"),
     {
-      id: "member-agent-pi",
-      handle: "pi",
-      name: "Pi AI",
+      id: "member-agent-kova",
+      handle: "kova",
+      name: "Kova",
       kind: "agent",
-      role: "Pi Coding Agent",
-      avatarText: "Pi",
+      role: "Kova 智能助手",
+      avatarText: "Kv",
       avatarTone: "violet",
+      agentSource: "default",
     },
   ];
 
@@ -175,12 +176,12 @@ async function createStarterWorkspaceForUser(user: AuthUser): Promise<string> {
     });
 
     await tx.insert(agents).values({
-      id: `agent-${wsId}-pi`,
+      id: `agent-${wsId}-kova`,
       workspaceId: wsId,
-      handle: "pi",
-      name: "Pi AI",
-      role: "Pi Coding Agent",
-      avatarText: "Pi",
+      handle: "kova",
+      name: "Kova",
+      role: "Kova 智能助手",
+      avatarText: "Kv",
       avatarTone: "violet",
       isDefault: true,
       createdAt: now,

@@ -1,5 +1,7 @@
 "use client";
 
+import { getLocalCliBrandHint } from "@kova/protocol";
+
 import {
   ArrowLeftIcon,
   BookmarkCheckIcon,
@@ -176,8 +178,7 @@ export function TaskSessionTab({
           label: `${rt.displayName} (${machine.name})`,
           subLabel: machine.status === "online" ? "本地在线" : "本地离线",
           kind: "local",
-          brandHint:
-            rt.provider === "codex" ? "codex" : rt.provider === "claude" ? "claude-code" : "pi",
+          brandHint: getLocalCliBrandHint(rt.provider),
           online: machine.status === "online",
         });
       }
@@ -434,8 +435,7 @@ export function TaskSessionTab({
 
           {contextExpanded && (
             <p className="mt-1.5 pl-5.5 text-xs leading-relaxed text-muted-foreground">
-              {task.description?.trim() ||
-                "暂无任务描述，可直接在下方与 Pi AI 明确实现目标与细节。"}
+              {task.description?.trim() || "暂无任务描述，可直接在下方与 Kova 明确实现目标与细节。"}
             </p>
           )}
         </div>
@@ -458,7 +458,7 @@ export function TaskSessionTab({
                 已进入 {task.code} · {session.title}
               </p>
               <p className="mt-1.5 max-w-md text-xs leading-relaxed text-muted-foreground">
-                这里是人与 Pi AI 专注推进该任务的私聊执行空间。首条消息会自动注入任务上下文，AI
+                这里是人与 Kova 专注推进该任务的私聊执行空间。首条消息会自动注入任务上下文，AI
                 修改的文件和保存的片段会自动沉淀到任务右侧的「产出资产」中。
               </p>
 

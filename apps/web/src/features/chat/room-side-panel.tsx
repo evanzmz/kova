@@ -1,5 +1,7 @@
 "use client";
 
+import { getLocalCliBrandHint } from "@kova/protocol";
+
 import {
   ArrowLeftIcon,
   AtSignIcon,
@@ -1011,8 +1013,7 @@ function RoomMembersView({
           runtimeId: rt.id,
           displayName: rt.displayName,
           machineName: machine.name,
-          brandHint:
-            rt.provider === "codex" ? "codex" : rt.provider === "claude" ? "claude-code" : "pi",
+          brandHint: getLocalCliBrandHint(rt.provider),
           online: machine.status === "online" && rt.status === "online",
           added,
         });

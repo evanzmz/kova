@@ -2,8 +2,9 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
+import { getLocalCliDisplayName } from "@kova/protocol";
 import { runCliDriver } from "../drivers/index.js";
-import { probeLocalClis } from "../probe/index.js";
+import { probeLocalClisDetailed } from "../probe/index.js";
 import type {
   ClaimedRun,
   DaemonRunEvent,
@@ -14,6 +15,15 @@ import type {
 export const CLI_VERSION = "0.2.0";
 const CONFIG_DIR = path.join(os.homedir(), ".kova");
 const CONFIG_FILE = path.join(CONFIG_DIR, "runtime.json");
+const COMPLETE_RETRY_DELAYS_MS = [500, 1000, 2000, 4000, 6000] as const;
+
+function resolveMaxConcurrentRuns(): number {
+  const raw = Number(process.env.KOVA_MAX_CONCURRENT_RUNS);
+  if (Number.isFinite(raw) && raw >= 1) {
+    return Math.min(16, Math.floor(raw));
+  }
+  return 4;
+}
 
 export async function loadSavedConfig(): Promise<SavedRuntimeConfig | null> {
   if (!existsSync(CONFIG_FILE)) return null;
@@ -98,21 +108,42 @@ export async function runDaemon(options: ConnectOptions): Promise<void> {
   let machineId = options.machineId;
   let stopping = false;
   const activeRuns = new Map<string, AbortController>();
+  const maxConcurrentRuns = resolveMaxConcurrentRuns();
   let claiming = false;
   let streamAbort: AbortController | null = null;
+  let lastCliFingerprint = "";
+  const discoveryIntervalMs = Math.max(
+    15_000,
+    Number(process.env.KOVA_DISCOVERY_INTERVAL_MS) || 120_000
+  );
+
+  const fingerprintClis = (
+    clis: Array<{ provider: string; binaryPath: string; version?: string }>
+  ): string =>
+    clis
+      .map((c) => `${c.provider}:${c.binaryPath}:${c.version ?? ""}`)
+      .sort()
+      .join("|");
 
   const log = (msg: string): void => {
     const ts = new Date().toLocaleTimeString("zh-CN", { hour12: false });
     console.log(`[kova-runtime ${ts}] ${msg}`);
   };
 
-  const register = async (): Promise<void> => {
-    const clis = await probeLocalClis();
+  const register = async (
+    preProbed?: Awaited<ReturnType<typeof probeLocalClisDetailed>>
+  ): Promise<void> => {
+    const { clis, skipped } = preProbed ?? (await probeLocalClisDetailed());
+    lastCliFingerprint = fingerprintClis(clis);
+
     log(
       clis.length > 0
-        ? `探测到 ${clis.length} 个 AI CLI: ${clis.map((c) => `${c.provider}${c.version ? `(${c.version})` : ""}`).join(", ")}`
-        : "未探测到 codex / claude / pi，运行节点仍会在线等待安装"
+        ? `探测到 ${clis.length} 个可用 AI CLI: ${clis.map((c) => `${c.provider}${c.version ? `(${c.version})` : ""}`).join(", ")}`
+        : "暂未探测到可用的 AI CLI，运行节点仍会在线并每 2 分钟自动重新检测新安装的工具"
     );
+    for (const s of skipped) {
+      log(`已跳过 ${s.displayName} (${s.provider}): ${s.reason} [${s.binaryPath}]`);
+    }
 
     const res = await fetch(`${server}/api/daemon/register`, {
       method: "POST",
@@ -165,6 +196,7 @@ export async function runDaemon(options: ConnectOptions): Promise<void> {
         body: JSON.stringify({
           machineId,
           runningCount: activeRuns.size,
+          activeRunIds: Array.from(activeRuns.keys()),
         }),
       });
       if (res.status === 404) {
@@ -179,19 +211,45 @@ export async function runDaemon(options: ConnectOptions): Promise<void> {
     }
   };
 
+  const postRunCompleteWithRetry = async (
+    runId: string,
+    payload: Record<string, unknown>
+  ): Promise<void> => {
+    const url = `${server}/api/daemon/runs/${encodeURIComponent(runId)}/complete`;
+    let lastErr: unknown;
+    for (let attempt = 0; attempt <= COMPLETE_RETRY_DELAYS_MS.length; attempt += 1) {
+      try {
+        const res = await fetch(url, {
+          method: "POST",
+          headers,
+          body: JSON.stringify(payload),
+        });
+        if (
+          res.ok ||
+          (res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429)
+        ) {
+          return;
+        }
+        lastErr = new Error(`HTTP ${res.status}`);
+      } catch (err) {
+        lastErr = err;
+      }
+      const delayMs = COMPLETE_RETRY_DELAYS_MS[attempt];
+      if (delayMs === undefined) break;
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+    log(
+      `任务完成回调重试耗尽 run=${runId}: ${lastErr instanceof Error ? lastErr.message : String(lastErr)}`
+    );
+  };
+
   const executeRun = async (run: ClaimedRun): Promise<void> => {
     const controller = new AbortController();
     activeRuns.set(run.id, controller);
     void sendHeartbeat();
 
     const providerLabel =
-      kind === "cloud-sandbox"
-        ? "云端 Harness"
-        : run.provider === "codex"
-          ? "Codex"
-          : run.provider === "claude"
-            ? "Claude Code"
-            : "Pi CLI";
+      kind === "cloud-sandbox" ? "云端 Harness" : getLocalCliDisplayName(run.provider);
 
     log(`开始执行任务 run=${run.id} (${providerLabel}, scope=${run.scopeId})`);
 
@@ -259,19 +317,15 @@ export async function runDaemon(options: ConnectOptions): Promise<void> {
           ? "failed"
           : "completed";
 
-      await fetch(`${server}/api/daemon/runs/${encodeURIComponent(run.id)}/complete`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          status: finalStatus,
-          content: result.content,
-          ...(result.thinking ? { thinking: result.thinking } : {}),
-          toolCalls: result.toolCalls,
-          modelLabel: result.modelLabel ?? modelLabel,
-          agentName: providerLabel,
-          externalSessionId: result.externalSessionId,
-          error: result.error,
-        }),
+      await postRunCompleteWithRetry(run.id, {
+        status: finalStatus,
+        content: result.content,
+        ...(result.thinking ? { thinking: result.thinking } : {}),
+        toolCalls: result.toolCalls,
+        modelLabel: result.modelLabel ?? modelLabel,
+        agentName: providerLabel,
+        externalSessionId: result.externalSessionId,
+        error: result.error,
       });
 
       log(
@@ -280,14 +334,10 @@ export async function runDaemon(options: ConnectOptions): Promise<void> {
     } catch (error) {
       await flushEvents();
       const message = error instanceof Error ? error.message : String(error);
-      await fetch(`${server}/api/daemon/runs/${encodeURIComponent(run.id)}/complete`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({
-          status: controller.signal.aborted ? "cancelled" : "failed",
-          agentName: providerLabel,
-          error: message,
-        }),
+      await postRunCompleteWithRetry(run.id, {
+        status: controller.signal.aborted ? "cancelled" : "failed",
+        agentName: providerLabel,
+        error: message,
       }).catch(() => {});
       log(`任务异常 run=${run.id}: ${message}`);
     } finally {
@@ -303,7 +353,7 @@ export async function runDaemon(options: ConnectOptions): Promise<void> {
     if (claiming || stopping || !machineId) return;
     claiming = true;
     try {
-      while (!stopping) {
+      while (!stopping && activeRuns.size < maxConcurrentRuns) {
         const res = await fetch(`${server}/api/daemon/claim`, {
           method: "POST",
           headers,
@@ -424,6 +474,20 @@ export async function runDaemon(options: ConnectOptions): Promise<void> {
     shutdown();
   });
 
+  const checkCliDiscovery = async (): Promise<void> => {
+    if (stopping || !machineId) return;
+    try {
+      const probed = await probeLocalClisDetailed();
+      const nextFp = fingerprintClis(probed.clis);
+      if (nextFp !== lastCliFingerprint) {
+        log("检测到本机 AI CLI 集合或版本变化，正在热同步注册到 Kova...");
+        await register(probed);
+      }
+    } catch (err) {
+      log(`周期 CLI 探测失败（稍后重试）: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
   await register();
 
   timers.push(
@@ -434,8 +498,8 @@ export async function runDaemon(options: ConnectOptions): Promise<void> {
       void drainClaimQueue();
     }, 10_000),
     setInterval(() => {
-      void register().catch(() => {});
-    }, 300_000)
+      void checkCliDiscovery();
+    }, discoveryIntervalMs)
   );
 
   await runSseLoop();

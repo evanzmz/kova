@@ -1,5 +1,5 @@
 import { enqueueAgentRun, getAgentRuntimeWithMachine } from "@/server/domains/runtimes";
-import { getOrCreateHarnessSessionId } from "@/server/agent/sessions-repo";
+import { getHarnessSessionRecord, getOrCreateHarnessSessionId } from "@/server/agent/sessions-repo";
 import {
   resolveWorkspacePiExecutionConfig,
   syncWorkspaceProvidersToPiAgentVolume,
@@ -29,6 +29,10 @@ export interface ResolvedLocalRuntimeTarget {
     kind: "local";
     status: string;
   };
+}
+
+export function makeLocalRuntimeSessionKey(scopeKey: string, runtimeId: string): string {
+  return `${scopeKey}::rt:${runtimeId}`;
 }
 
 /**
@@ -74,13 +78,25 @@ export async function dispatchLocalBridgeAgent(
     );
   }
 
-  const externalSessionId =
+  // Isolate local CLI session pointers per runtime so local agy/codex/claude/pi never collide
+  // with Cloud Kova's `kova-...` session pointer or with each other in the same room/thread.
+  const harnessSessionKey = makeLocalRuntimeSessionKey(request.scopeKey, target.runtime.id);
+  const rawExternalSessionId =
     request.externalSessionId?.trim() ||
-    (await getOrCreateHarnessSessionId(
-      request.scopeKey,
-      request.surface,
-      request.tenant.workspaceId
-    ));
+    (target.runtime.provider === "pi"
+      ? await getOrCreateHarnessSessionId(
+          harnessSessionKey,
+          request.surface,
+          request.tenant.workspaceId
+        )
+      : (await getHarnessSessionRecord(harnessSessionKey))?.externalSessionId);
+
+  // Non-Pi CLIs (agy / codex / claude) only accept CLI-minted session IDs on resume,
+  // never Kova's synthetic `kova-...` IDs.
+  const externalSessionId =
+    target.runtime.provider !== "pi" && rawExternalSessionId?.startsWith("kova-")
+      ? undefined
+      : rawExternalSessionId;
 
   const executionConfig: AgentRunExecutionConfig = {
     ...(request.context.systemPrompt ? { systemPrompt: request.context.systemPrompt } : {}),

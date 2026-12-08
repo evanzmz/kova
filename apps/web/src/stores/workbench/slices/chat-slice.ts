@@ -10,6 +10,7 @@ import type {
   ChatMessageItem,
   Room,
   RoomAiReplyMode,
+  RoomTeamTaskItem,
   RoomThreadItem,
   RoomThreadMessageItem,
   SecretaryMessageItem,
@@ -91,6 +92,8 @@ export function createChatSlice(set: WorkbenchSet, get: WorkbenchGet) {
     draftsByRoomThread: {} as Record<string, ComposerValue>,
     streamingByRoomThread: {} as Record<string, StreamingDraftState>,
     errorByRoomThread: {} as Record<string, string | null>,
+    streamingByRoomTeamTask: {} as Record<string, StreamingDraftState>,
+    errorByRoomTeamTask: {} as Record<string, string | null>,
     draftsByTaskSession: {} as Record<string, ComposerValue>,
     streamingByTaskSession: {} as Record<string, StreamingDraftState>,
     errorByTaskSession: {} as Record<string, string | null>,
@@ -144,8 +147,8 @@ export function createChatSlice(set: WorkbenchSet, get: WorkbenchGet) {
             ? {
                 ...state.streamingByRoom,
                 [roomId]: {
-                  agentName: initialAgent?.name ?? "Pi AI",
-                  agentHandle: initialAgent?.handle ?? "pi",
+                  agentName: initialAgent?.name ?? "Kova",
+                  agentHandle: initialAgent?.handle ?? "kova",
                   content: "",
                   toolCalls: [],
                 },
@@ -257,8 +260,8 @@ export function createChatSlice(set: WorkbenchSet, get: WorkbenchGet) {
             if (!delta.text) return;
             set((state) => {
               const current = state.streamingByRoom[roomId] ?? {
-                agentName: "Pi AI",
-                agentHandle: "pi",
+                agentName: "Kova",
+                agentHandle: "kova",
                 content: "",
                 toolCalls: [],
               };
@@ -273,8 +276,8 @@ export function createChatSlice(set: WorkbenchSet, get: WorkbenchGet) {
             const trace = parsed as ToolCallTrace;
             set((state) => {
               const current = state.streamingByRoom[roomId] ?? {
-                agentName: "Pi AI",
-                agentHandle: "pi",
+                agentName: "Kova",
+                agentHandle: "kova",
                 content: "",
                 toolCalls: [],
               };
@@ -411,7 +414,10 @@ export function createChatSlice(set: WorkbenchSet, get: WorkbenchGet) {
           cache: "no-store",
         });
         if (!res.ok) return;
-        const data = (await res.json()) as { threads?: RoomThreadItem[] };
+        const data = (await res.json()) as {
+          threads?: RoomThreadItem[];
+          tasksByThread?: Record<string, RoomTeamTaskItem[]>;
+        };
         if (!Array.isArray(data.threads)) return;
         set((state) => {
           if (!state.store) return state;
@@ -422,6 +428,14 @@ export function createChatSlice(set: WorkbenchSet, get: WorkbenchGet) {
                 ...(state.store.threadsByRoom ?? {}),
                 [roomId]: data.threads!,
               },
+              ...(data.tasksByThread
+                ? {
+                    teamTasksByThread: {
+                      ...(state.store.teamTasksByThread ?? {}),
+                      ...data.tasksByThread,
+                    },
+                  }
+                : {}),
             },
           };
         });
@@ -439,6 +453,7 @@ export function createChatSlice(set: WorkbenchSet, get: WorkbenchGet) {
         if (!res.ok) return;
         const data = (await res.json()) as {
           thread?: RoomThreadItem;
+          tasks?: RoomTeamTaskItem[];
           messages?: RoomThreadMessageItem[];
         };
         set((state) => {
@@ -456,6 +471,14 @@ export function createChatSlice(set: WorkbenchSet, get: WorkbenchGet) {
                 ...(state.store.threadsByRoom ?? {}),
                 [roomId]: nextThreads,
               },
+              ...(Array.isArray(data.tasks)
+                ? {
+                    teamTasksByThread: {
+                      ...(state.store.teamTasksByThread ?? {}),
+                      [threadId]: data.tasks,
+                    },
+                  }
+                : {}),
               threadMessagesByThread: {
                 ...(state.store.threadMessagesByThread ?? {}),
                 [threadId]: data.messages ?? [],
@@ -890,8 +913,8 @@ export function createChatSlice(set: WorkbenchSet, get: WorkbenchGet) {
         streamingByTaskSession: {
           ...state.streamingByTaskSession,
           [sessionId]: {
-            agentName: "Pi AI",
-            agentHandle: "pi",
+            agentName: "Kova",
+            agentHandle: "kova",
             content: "",
             toolCalls: [],
           },
@@ -989,8 +1012,8 @@ export function createChatSlice(set: WorkbenchSet, get: WorkbenchGet) {
             if (!delta.text) return;
             set((state) => {
               const current = state.streamingByTaskSession[sessionId] ?? {
-                agentName: "Pi AI",
-                agentHandle: "pi",
+                agentName: "Kova",
+                agentHandle: "kova",
                 content: "",
                 toolCalls: [],
               };
@@ -1005,8 +1028,8 @@ export function createChatSlice(set: WorkbenchSet, get: WorkbenchGet) {
             const trace = parsed as ToolCallTrace;
             set((state) => {
               const current = state.streamingByTaskSession[sessionId] ?? {
-                agentName: "Pi AI",
-                agentHandle: "pi",
+                agentName: "Kova",
+                agentHandle: "kova",
                 content: "",
                 toolCalls: [],
               };

@@ -1,4 +1,5 @@
 export * from "./auth.js";
+export * from "./cli-catalog.js";
 export * from "./daemon.js";
 export * from "./decision.js";
 export * from "./events.js";
@@ -7,3 +8,4 @@ export * from "./files.js";
 export * from "./provider-compat.js";
 export * from "./provider-presets.js";
 export * from "./providers.js";
+export * from "./team.js";

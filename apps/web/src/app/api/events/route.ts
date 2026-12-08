@@ -81,6 +81,13 @@ function shouldDeliverEventToUser(
     case "room_thread_stream_thinking":
     case "room_thread_stream_tool":
     case "room_thread_stream_end":
+    case "room_team_task_created":
+    case "room_team_task_updated":
+    case "room_team_task_stream_start":
+    case "room_team_task_stream_delta":
+    case "room_team_task_stream_thinking":
+    case "room_team_task_stream_tool":
+    case "room_team_task_stream_end":
       return authorizedRoomIds.has(event.roomId);
 
     case "task_created":

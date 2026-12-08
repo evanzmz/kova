@@ -27,7 +27,70 @@ const MCP_FORWARDED_ENV_KEYS = [
 ] as const;
 
 /**
- * Resolves how to launch `@kova/tools`'s `kova-mcp` stdio server in both:
+ * Resolves the native Pi Extension entry point (`pi-extension.js`) in both:
+ * - Local monorepo (`packages/tools/dist/pi-extension.js`)
+ * - Cloud Harness Sandboxes (`/opt/kova-tools/dist/pi-extension.js`)
+ */
+export function resolveKovaPiExtensionPath(): string | null {
+  const envOverride = process.env.KOVA_PI_EXTENSION_PATH?.trim();
+  if (envOverride && existsSync(envOverride)) {
+    return envOverride;
+  }
+
+  try {
+    const currentDir = path.dirname(fileURLToPath(import.meta.url));
+    const monorepoExt = path.resolve(currentDir, "../../../tools/dist/pi-extension.js");
+    if (existsSync(monorepoExt)) {
+      return monorepoExt;
+    }
+  } catch {
+    // Fall through to sandbox path
+  }
+
+  const sandboxExt = "/opt/kova-tools/dist/pi-extension.js";
+  if (existsSync(sandboxExt)) {
+    return sandboxExt;
+  }
+
+  return null;
+}
+
+/**
+ * Removes legacy `mcpServers.kova` from `<agentDir>/mcp.json` once Pi switches to the native
+ * Kova Pi Extension, while keeping any user-configured third-party MCP servers untouched.
+ * Returns `true` if other user-defined MCP servers remain configured.
+ */
+function stripLegacyKovaMcpEntry(agentDir: string): boolean {
+  const mcpConfigPath = path.join(agentDir, "mcp.json");
+  if (!existsSync(mcpConfigPath)) return false;
+
+  try {
+    const parsed = JSON.parse(readFileSync(mcpConfigPath, "utf8")) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return false;
+    }
+    const config = parsed as Record<string, unknown>;
+    const servers =
+      config.mcpServers &&
+      typeof config.mcpServers === "object" &&
+      !Array.isArray(config.mcpServers)
+        ? ({ ...(config.mcpServers as Record<string, unknown>) } as Record<string, unknown>)
+        : {};
+
+    if ("kova" in servers) {
+      delete servers.kova;
+      const nextConfig = { ...config, mcpServers: servers };
+      writeFileSync(mcpConfigPath, `${JSON.stringify(nextConfig, null, 2)}\n`, "utf8");
+    }
+
+    return Object.keys(servers).length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Resolves how to launch `@kova/tools`'s `kova-mcp` stdio server (used by local Codex / Claude CLIs):
  * - Cloud Harness Sandboxes (`/opt/kova-tools/dist/mcp-server.js` or `/usr/local/bin/kova-mcp`)
  * - Local monorepo / laptop CLIs (sibling `packages/tools/dist/mcp-server.js` or PATH `kova-mcp`)
  */
@@ -150,7 +213,8 @@ export function ensurePiMcpServerRegistered(agentDir: string): void {
 }
 
 /**
- * Prepares mounted volume directories, `kova-mcp` registration, and per-run CLI flags for Pi CLI.
+ * Prepares mounted volume directories, native Kova Pi Extension (`--extension`), and per-run CLI flags for Pi CLI.
+ * Pi Cloud Harness Sandboxes load Kova tools & lifecycle/guard hooks natively in-process without MCP.
  * Note: Pi CLI reads the config directory from `PI_CODING_AGENT_DIR` env var (NOT a `--agent-dir` flag).
  */
 export function resolvePiContextInjection(
@@ -170,14 +234,23 @@ export function resolvePiContextInjection(
     mkdirSync(explicitAgentDir, { recursive: true });
   }
 
-  const shouldEnableMcp =
-    run.enabledConnectorIds === undefined || run.enabledConnectorIds.length > 0;
-
-  if (shouldEnableMcp && bridge.serverUrl && bridge.runtimeToken) {
-    try {
-      ensurePiMcpServerRegistered(effectiveAgentDir);
-    } catch {
-      // Non-fatal: continue execution even if mcp.json could not be written
+  const piExtensionPath = resolveKovaPiExtensionPath();
+  if (piExtensionPath) {
+    extraArgs.push("--extension", piExtensionPath);
+    const hasThirdPartyMcpServers = stripLegacyKovaMcpEntry(effectiveAgentDir);
+    if (!hasThirdPartyMcpServers) {
+      extraArgs.push("--no-mcp");
+    }
+  } else {
+    // Fallback to legacy MCP only if pi-extension.js was not bundled
+    const shouldEnableMcp =
+      run.enabledConnectorIds === undefined || run.enabledConnectorIds.length > 0;
+    if (shouldEnableMcp && bridge.serverUrl && bridge.runtimeToken) {
+      try {
+        ensurePiMcpServerRegistered(effectiveAgentDir);
+      } catch {
+        // Non-fatal: continue execution even if mcp.json could not be written
+      }
     }
   }
 
@@ -198,6 +271,7 @@ export function resolvePiContextInjection(
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     ...buildKovaMcpEnv(run, bridge),
+    KOVA_RUNTIME_KIND: bridge.kind,
     ...(explicitAgentDir ? { PI_CODING_AGENT_DIR: explicitAgentDir } : {}),
   };
 

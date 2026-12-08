@@ -13,6 +13,7 @@ import type {
   MessageAttachment,
   ModelDefinitionItem,
   ProviderStoredCompatConfig,
+  TeamMemberSnapshot,
 } from "@kova/protocol";
 import type { MessageReplyPreview, RoomMember, ToolCallTrace } from "@/types/workbench";
 
@@ -201,6 +202,11 @@ export const roomThreads = pgTable(
     routingEngine: text("routing_engine"),
     routingReason: text("routing_reason"),
     scopeKey: text("scope_key").notNull().unique(),
+    originalGoal: text("original_goal"),
+    teamMembers: jsonb("team_members").$type<TeamMemberSnapshot[]>(),
+    teamPhase: text("team_phase"), // "planning" | "executing" | "reviewing" | "waiting_human" | "completed" | "failed" | "cancelled"
+    captainRoundCount: integer("captain_round_count").notNull().default(0),
+    captainWakePending: boolean("captain_wake_pending").notNull().default(false),
     status: text("status").notNull().default("running"), // "running" | "completed" | "failed" | "cancelled"
     statusSummary: text("status_summary"),
     sharedMessageId: text("shared_message_id"),
@@ -217,6 +223,49 @@ export const roomThreads = pgTable(
   ]
 );
 
+export const roomTeamTasks = pgTable(
+  "room_team_tasks",
+  {
+    id: text("id").primaryKey(),
+    threadId: text("thread_id")
+      .notNull()
+      .references(() => roomThreads.id, { onDelete: "cascade" }),
+    roomId: text("room_id")
+      .notNull()
+      .references(() => rooms.id, { onDelete: "cascade" }),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    seq: integer("seq").notNull(),
+    title: text("title").notNull(),
+    brief: text("brief").notNull(),
+    dependsOn: jsonb("depends_on").$type<string[]>().notNull().default([]),
+    assigneeMemberId: text("assignee_member_id").notNull(),
+    assigneeName: text("assignee_name").notNull(),
+    assigneeHandle: text("assignee_handle").notNull(),
+    assigneeSource: text("assignee_source"),
+    brandHint: text("brand_hint"),
+    avatarText: text("avatar_text"),
+    avatarTone: text("avatar_tone"),
+    runtimeId: text("runtime_id"),
+    scopeKey: text("scope_key").notNull().unique(),
+    status: text("status").notNull().default("pending"), // "pending" | "queued" | "running" | "completed" | "failed" | "blocked" | "cancelled"
+    statusSummary: text("status_summary"),
+    resultSummary: text("result_summary"),
+    artifactPaths: jsonb("artifact_paths").$type<string[]>(),
+    attempt: integer("attempt").notNull().default(0),
+    error: text("error"),
+    startedAt: timestamp("started_at", { withTimezone: true }),
+    finishedAt: timestamp("finished_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index("room_team_tasks_thread_seq_idx").on(table.threadId, table.seq),
+    index("room_team_tasks_room_idx").on(table.roomId),
+  ]
+);
+
 export const roomThreadMessages = pgTable(
   "room_thread_messages",
   {
@@ -224,6 +273,8 @@ export const roomThreadMessages = pgTable(
     threadId: text("thread_id")
       .notNull()
       .references(() => roomThreads.id, { onDelete: "cascade" }),
+    teamTaskId: text("team_task_id").references(() => roomTeamTasks.id, { onDelete: "cascade" }),
+    messageKind: text("message_kind").notNull().default("chat"), // "chat" | "plan" | "handoff" | "synthesis"
     senderId: text("sender_id").notNull(),
     senderName: text("sender_name").notNull(),
     senderHandle: text("sender_handle").notNull(),
@@ -319,7 +370,7 @@ export const taskSessions = pgTable(
       .notNull()
       .references(() => workspaces.id, { onDelete: "cascade" }),
     title: text("title").notNull(),
-    agentName: text("agent_name").notNull().default("Pi AI"),
+    agentName: text("agent_name").notNull().default("Kova"),
     modelLabel: text("model_label"),
     runtimeId: text("runtime_id"),
     externalSessionId: text("external_session_id"),
@@ -482,6 +533,7 @@ export const agentRuns = pgTable(
     error: text("error"),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     startedAt: timestamp("started_at", { withTimezone: true }),
+    lastEventAt: timestamp("last_event_at", { withTimezone: true }),
     finishedAt: timestamp("finished_at", { withTimezone: true }),
   },
   (table) => [

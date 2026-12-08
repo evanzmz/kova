@@ -6,7 +6,11 @@ import {
   requireWorkspaceMember,
 } from "@/server/domains/auth/session";
 import { getRoomRecord } from "@/server/domains/rooms/repo";
-import { getRoomThreadInRoom, listRoomThreadMessages } from "@/server/domains/rooms/threads-repo";
+import {
+  getRoomThreadInRoom,
+  listRoomTeamTasksByThread,
+  listRoomThreadMessages,
+} from "@/server/domains/rooms/threads-repo";
 import { createRoomThreadMessageStreamResponse } from "@/server/domains/rooms/threads-service";
 import type { ThinkingLevel } from "@kova/protocol";
 
@@ -29,8 +33,14 @@ export async function GET(
       return NextResponse.json({ error: "二级会话不存在" }, { status: 404 });
     }
 
-    const messages = await listRoomThreadMessages(thread.id);
-    return NextResponse.json({ thread, messages }, { headers: { "Cache-Control": "no-store" } });
+    const [messages, tasks] = await Promise.all([
+      listRoomThreadMessages(thread.id),
+      thread.kind === "team" ? listRoomTeamTasksByThread(thread.id) : Promise.resolve([]),
+    ]);
+    return NextResponse.json(
+      { thread, tasks, messages },
+      { headers: { "Cache-Control": "no-store" } }
+    );
   } catch (error) {
     return authErrorResponse(error, "加载二级会话消息失败");
   }

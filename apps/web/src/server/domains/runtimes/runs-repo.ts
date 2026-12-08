@@ -1,11 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
-import { agentRuns, agentRuntimes, roomThreads, taskSessions } from "@/db/schema";
+import { agentRuns, agentRuntimes, roomTeamTasks, roomThreads, taskSessions } from "@/db/schema";
 import {
   getMachineHeartbeats,
   makeAgentChatScopeKey,
   makeRoomScopeKey,
+  makeRoomTeamTaskScopeKey,
   makeRoomThreadScopeKey,
   makeSecretaryScopeKey,
   makeTaskSessionScopeKey,
@@ -13,6 +14,7 @@ import {
   publishWorkbenchEvent,
   releaseAgentRunLock,
 } from "@/server/infra/realtime";
+import { mapRoomTeamTaskRow, mapRoomThreadRow } from "@/server/domains/rooms/threads-repo";
 import type { AgentRunExecutionConfig, ExecutionSurface, ThinkingLevel } from "@kova/protocol";
 import type { RuntimeProvider } from "@/types/workbench";
 
@@ -44,7 +46,10 @@ export interface AgentRunRecord {
 }
 
 const STALE_RUN_HARD_TIMEOUT_MS = 5 * 60 * 1000;
+const TEAM_RUN_HARD_TIMEOUT_MS = 15 * 60 * 1000;
+const STALE_RUN_INACTIVITY_TIMEOUT_MS = 5 * 60 * 1000;
 const STALE_RUN_OFFLINE_GRACE_MS = 90 * 1000;
+const ORPHAN_RUN_GRACE_MS = 15 * 1000;
 
 function toIso(date: Date | string): string {
   return date instanceof Date ? date.toISOString() : new Date(date).toISOString();
@@ -286,9 +291,234 @@ export async function updateTaskSessionRuntime(
     .where(eq(taskSessions.id, sessionId));
 }
 
+export async function touchAgentRunEventActivity(runId: string): Promise<void> {
+  await db
+    .update(agentRuns)
+    .set({ lastEventAt: new Date() })
+    .where(and(eq(agentRuns.id, runId), eq(agentRuns.status, "running")))
+    .catch(() => {});
+}
+
+function buildScopeKeyForRun(row: {
+  scopeType: string;
+  scopeId: string;
+  workspaceId: string;
+  userId: string | null;
+}): string {
+  if (row.scopeType === "task_session") return makeTaskSessionScopeKey(row.scopeId);
+  if (row.scopeType === "room_thread") return makeRoomThreadScopeKey(row.scopeId);
+  if (row.scopeType === "room_team_task") return makeRoomTeamTaskScopeKey(row.scopeId);
+  if (row.scopeType === "secretary") {
+    return makeSecretaryScopeKey(row.scopeId, row.userId ?? undefined);
+  }
+  if (row.scopeType === "agent_chat") {
+    return makeAgentChatScopeKey(row.workspaceId, row.userId || "user-me", row.scopeId);
+  }
+  return makeRoomScopeKey(row.scopeId);
+}
+
+async function reapSingleAgentRunRow(
+  row: typeof agentRuns.$inferSelect,
+  reason: string,
+  sendAbort: boolean
+): Promise<boolean> {
+  const now = new Date();
+  const [updated] = await db
+    .update(agentRuns)
+    .set({
+      status: "failed",
+      error: reason,
+      finishedAt: now,
+    })
+    .where(
+      and(eq(agentRuns.id, row.id), inArray(agentRuns.status, ["queued", "claimed", "running"]))
+    )
+    .returning({ id: agentRuns.id });
+
+  if (!updated) return false;
+
+  const scopeKey = buildScopeKeyForRun(row);
+  if (sendAbort) {
+    await publishDaemonEvent(row.machineId, {
+      type: "run_abort",
+      runId: row.id,
+      scopeKey,
+    }).catch(() => {});
+  }
+  await releaseAgentRunLock(scopeKey);
+
+  if (row.scopeType === "task_session") {
+    await publishWorkbenchEvent({
+      type: "task_session_stream_end",
+      sessionId: row.scopeId,
+      error: reason,
+    });
+  } else if (row.scopeType === "room_team_task") {
+    const [taskRow] = await db
+      .update(roomTeamTasks)
+      .set({
+        status: "failed",
+        error: reason,
+        statusSummary: reason,
+        finishedAt: now,
+        updatedAt: now,
+      })
+      .where(
+        and(eq(roomTeamTasks.id, row.scopeId), inArray(roomTeamTasks.status, ["queued", "running"]))
+      )
+      .returning();
+
+    if (taskRow) {
+      const mapped = mapRoomTeamTaskRow(taskRow);
+      await publishWorkbenchEvent({
+        type: "room_team_task_updated",
+        roomId: mapped.roomId,
+        threadId: mapped.threadId,
+        task: mapped,
+      });
+      await publishWorkbenchEvent({
+        type: "room_team_task_stream_end",
+        roomId: mapped.roomId,
+        threadId: mapped.threadId,
+        taskId: mapped.id,
+        error: reason,
+      });
+      void import("@/server/domains/rooms/team-orchestrator")
+        .then((mod) => mod.onTeamTaskSettled(mapped.id, "failed", reason))
+        .catch((err) => {
+          console.warn(
+            "[kova-reaper] Failed to notify team orchestrator for reaped task:",
+            err instanceof Error ? err.message : String(err)
+          );
+        });
+    }
+  } else if (row.scopeType === "room_thread") {
+    const [existingThread] = await db
+      .select()
+      .from(roomThreads)
+      .where(eq(roomThreads.id, row.scopeId))
+      .limit(1);
+
+    if (existingThread?.kind === "team") {
+      await publishWorkbenchEvent({
+        type: "room_thread_stream_end",
+        roomId: existingThread.roomId,
+        threadId: existingThread.id,
+        error: reason,
+      });
+      void import("@/server/domains/rooms/team-orchestrator")
+        .then((mod) => mod.onTeamCaptainSettled(existingThread.id, "failed", reason))
+        .catch((err) => {
+          console.warn(
+            "[kova-reaper] Failed to notify team orchestrator for reaped captain:",
+            err instanceof Error ? err.message : String(err)
+          );
+        });
+    } else if (existingThread) {
+      const [threadRow] = await db
+        .update(roomThreads)
+        .set({
+          status: "failed",
+          error: reason,
+          statusSummary: reason,
+          finishedAt: now,
+          updatedAt: now,
+        })
+        .where(eq(roomThreads.id, row.scopeId))
+        .returning();
+      if (threadRow) {
+        await publishWorkbenchEvent({
+          type: "room_thread_updated",
+          roomId: threadRow.roomId,
+          thread: mapRoomThreadRow(threadRow),
+        });
+        await publishWorkbenchEvent({
+          type: "room_thread_stream_end",
+          roomId: threadRow.roomId,
+          threadId: row.scopeId,
+          error: reason,
+        });
+      }
+    }
+  } else if (row.scopeType === "secretary") {
+    await publishWorkbenchEvent({
+      type: "secretary_stream_end",
+      workspaceId: row.scopeId,
+      userId: row.userId ?? undefined,
+      error: reason,
+    });
+  } else if (row.scopeType === "agent_chat") {
+    await publishWorkbenchEvent({
+      type: "agent_chat_stream_end",
+      workspaceId: row.workspaceId,
+      userId: row.userId ?? undefined,
+      targetKey: row.scopeId,
+      error: reason,
+    });
+  } else {
+    await publishWorkbenchEvent({
+      type: "room_stream_end",
+      roomId: row.scopeId,
+      error: reason,
+    });
+  }
+
+  return true;
+}
+
 /**
- * Self-heals stale agent runs whose sandbox/local bridge crashed or exceeded hard timeout:
- * marks them failed in PG, releases Redis run locks, and emits `*_stream_end` to unstick UI.
+ * Reconciles runs that PostgreSQL still thinks are `running` on a machine whose daemon
+ * heartbeat explicitly reports they are no longer in memory (e.g. daemon crashed/restarted).
+ */
+export async function reconcileOrphanedRunsForMachine(
+  machineId: string,
+  workspaceId: string,
+  activeRunIds: string[]
+): Promise<{ reapedIds: string[] }> {
+  const runningRows = await db
+    .select()
+    .from(agentRuns)
+    .where(
+      and(
+        eq(agentRuns.machineId, machineId),
+        eq(agentRuns.workspaceId, workspaceId),
+        eq(agentRuns.status, "running")
+      )
+    );
+
+  if (runningRows.length === 0) return { reapedIds: [] };
+
+  const activeSet = new Set(activeRunIds);
+  const nowMs = Date.now();
+  const reapedIds: string[] = [];
+
+  for (const row of runningRows) {
+    if (activeSet.has(row.id)) continue;
+    const startedMs =
+      row.startedAt instanceof Date
+        ? row.startedAt.getTime()
+        : row.createdAt instanceof Date
+          ? row.createdAt.getTime()
+          : nowMs;
+    if (nowMs - startedMs < ORPHAN_RUN_GRACE_MS) {
+      continue;
+    }
+    const reaped = await reapSingleAgentRunRow(
+      row,
+      "执行进程已中断（运行节点已重启或进程退出），系统已自动释放任务",
+      false
+    );
+    if (reaped) {
+      reapedIds.push(row.id);
+    }
+  }
+
+  return { reapedIds };
+}
+
+/**
+ * Self-heals stale agent runs whose sandbox/local bridge crashed, went silent, or exceeded hard timeout:
+ * marks them failed in PG, releases Redis run locks, emits `*_stream_end`, and notifies Team orchestrator.
  */
 export async function reapStaleAgentRuns(): Promise<{ reapedIds: string[] }> {
   const activeRows = await db
@@ -306,98 +536,40 @@ export async function reapStaleAgentRuns(): Promise<{ reapedIds: string[] }> {
   const reapedIds: string[] = [];
 
   for (const row of activeRows) {
-    const createdMs = row.createdAt instanceof Date ? row.createdAt.getTime() : Date.now();
-    const refMs =
-      row.startedAt instanceof Date ? Math.max(createdMs, row.startedAt.getTime()) : createdMs;
+    const createdMs = row.createdAt instanceof Date ? row.createdAt.getTime() : nowMs;
+    const startedMs = row.startedAt instanceof Date ? row.startedAt.getTime() : createdMs;
+    const lastActivityMs =
+      row.lastEventAt instanceof Date
+        ? Math.max(startedMs, row.lastEventAt.getTime())
+        : Math.max(createdMs, startedMs);
     const hb = heartbeats.get(row.machineId);
 
-    const exceededHardTimeout = nowMs - createdMs > STALE_RUN_HARD_TIMEOUT_MS;
-    const offlineTooLong = !hb?.alive && nowMs - refMs > STALE_RUN_OFFLINE_GRACE_MS;
+    const isTeamSurface = row.scopeType === "room_team_task" || row.scopeType === "room_thread";
+    const hardTimeoutMs = isTeamSurface ? TEAM_RUN_HARD_TIMEOUT_MS : STALE_RUN_HARD_TIMEOUT_MS;
 
-    if (!exceededHardTimeout && !offlineTooLong) {
+    const exceededHardTimeout = nowMs - createdMs > hardTimeoutMs;
+    const exceededInactivity =
+      row.status === "running" && nowMs - lastActivityMs > STALE_RUN_INACTIVITY_TIMEOUT_MS;
+    const offlineTooLong =
+      !hb?.alive && nowMs - Math.max(createdMs, startedMs) > STALE_RUN_OFFLINE_GRACE_MS;
+
+    if (!exceededHardTimeout && !exceededInactivity && !offlineTooLong) {
       continue;
     }
 
     const reason = exceededHardTimeout
-      ? "执行超时，系统已自动释放锁定，请重新发送"
-      : "执行节点已离线，系统已自动恢复会话，请重新发送";
+      ? "执行超时，系统已自动释放锁定"
+      : exceededInactivity
+        ? "执行长时间无响应，系统已自动中止并释放任务"
+        : "执行节点已离线，系统已自动释放任务";
 
-    const [updated] = await db
-      .update(agentRuns)
-      .set({
-        status: "failed",
-        error: reason,
-        finishedAt: new Date(),
-      })
-      .where(
-        and(eq(agentRuns.id, row.id), inArray(agentRuns.status, ["queued", "claimed", "running"]))
-      )
-      .returning({ id: agentRuns.id });
-
-    if (!updated) continue;
-
-    reapedIds.push(row.id);
-
-    const scopeKey =
-      row.scopeType === "task_session"
-        ? makeTaskSessionScopeKey(row.scopeId)
-        : row.scopeType === "room_thread"
-          ? makeRoomThreadScopeKey(row.scopeId)
-          : row.scopeType === "secretary"
-            ? makeSecretaryScopeKey(row.scopeId, row.userId ?? undefined)
-            : row.scopeType === "agent_chat"
-              ? makeAgentChatScopeKey(row.workspaceId, row.userId || "user-me", row.scopeId)
-              : makeRoomScopeKey(row.scopeId);
-
-    await releaseAgentRunLock(scopeKey);
-
-    if (row.scopeType === "task_session") {
-      await publishWorkbenchEvent({
-        type: "task_session_stream_end",
-        sessionId: row.scopeId,
-        error: reason,
-      });
-    } else if (row.scopeType === "room_thread") {
-      const [threadRow] = await db
-        .update(roomThreads)
-        .set({
-          status: "failed",
-          error: reason,
-          statusSummary: reason,
-          finishedAt: new Date(),
-          updatedAt: new Date(),
-        })
-        .where(eq(roomThreads.id, row.scopeId))
-        .returning({ roomId: roomThreads.roomId });
-      if (threadRow) {
-        await publishWorkbenchEvent({
-          type: "room_thread_stream_end",
-          roomId: threadRow.roomId,
-          threadId: row.scopeId,
-          error: reason,
-        });
-      }
-    } else if (row.scopeType === "secretary") {
-      await publishWorkbenchEvent({
-        type: "secretary_stream_end",
-        workspaceId: row.scopeId,
-        userId: row.userId ?? undefined,
-        error: reason,
-      });
-    } else if (row.scopeType === "agent_chat") {
-      await publishWorkbenchEvent({
-        type: "agent_chat_stream_end",
-        workspaceId: row.workspaceId,
-        userId: row.userId ?? undefined,
-        targetKey: row.scopeId,
-        error: reason,
-      });
-    } else {
-      await publishWorkbenchEvent({
-        type: "room_stream_end",
-        roomId: row.scopeId,
-        error: reason,
-      });
+    const reaped = await reapSingleAgentRunRow(
+      row,
+      reason,
+      exceededHardTimeout || exceededInactivity
+    );
+    if (reaped) {
+      reapedIds.push(row.id);
     }
   }
 

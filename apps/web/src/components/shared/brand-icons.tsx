@@ -28,6 +28,7 @@ import type { ReactElement } from "react";
 import { cn } from "@/lib/utils";
 
 export type BrandIconKind =
+  | "antigravity"
   | "deepseek"
   | "claude"
   | "claude-code"
@@ -53,7 +54,10 @@ export type BrandIconKind =
 
 export function resolveBrandFromString(input?: string | null): BrandIconKind {
   const value = (input ?? "").toLowerCase();
-  if (value.includes("deepseek")) return "deepseek";
+  if (value.includes("antigravity") || value === "agy" || value.startsWith("agy-")) {
+    return "antigravity";
+  }
+  if (value.includes("deepseek") || value === "dsh" || value === "reasonix") return "deepseek";
   if (value.includes("openrouter")) return "openrouter";
   if (value.includes("claude-code") || value.includes("claudecode")) return "claude-code";
   if (value.includes("claude") || value.includes("anthropic")) return "claude";
@@ -61,6 +65,7 @@ export function resolveBrandFromString(input?: string | null): BrandIconKind {
   if (
     value.includes("zhipu") ||
     value.includes("bigmodel") ||
+    value.includes("zcode") ||
     value === "zai" ||
     value.startsWith("zai-")
   ) {
@@ -71,7 +76,7 @@ export function resolveBrandFromString(input?: string | null): BrandIconKind {
   }
   if (value.includes("kimi")) return "kimi";
   if (value.includes("moonshot")) return "moonshot";
-  if (value.includes("minimax")) return "minimax";
+  if (value.includes("minimax") || value === "mcode") return "minimax";
   if (value.includes("ollama")) return "ollama";
   if (value.includes("vllm") || value.includes("sglang")) return "vllm";
   if (value.includes("silicon")) return "siliconcloud";
@@ -83,7 +88,7 @@ export function resolveBrandFromString(input?: string | null): BrandIconKind {
   if (value.includes("mistral")) return "mistral";
   if (value.includes("openai") || value.includes("gpt")) return "openai";
   if (value.includes("gemini") || value.includes("google")) return "gemini";
-  if (value.includes("github")) return "github";
+  if (value.includes("github") || value.includes("copilot")) return "github";
   if (value.includes("mcp")) return "mcp";
   return "pi";
 }
@@ -103,6 +108,29 @@ export function ProductBrandIcon({ brand, hint, className }: ProductBrandIconPro
   const iconClass = cn("size-4 shrink-0", className);
 
   switch (resolved) {
+    case "antigravity":
+      return (
+        <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" className={iconClass}>
+          <defs>
+            <linearGradient
+              id="kova-agy-grad"
+              x1="3"
+              y1="20"
+              x2="21"
+              y2="4"
+              gradientUnits="userSpaceOnUse"
+            >
+              <stop offset="0%" stopColor="#4285F4" />
+              <stop offset="50%" stopColor="#8E6BFF" />
+              <stop offset="100%" stopColor="#34A853" />
+            </linearGradient>
+          </defs>
+          <path
+            d="M4.5 19.2L10.4 4.8C11 3.4 13 3.4 13.6 4.8L19.5 19.2C20 20.4 18.6 21.4 17.6 20.6L13.1 17.2C12.4 16.7 11.6 16.7 10.9 17.2L6.4 20.6C5.4 21.4 4 20.4 4.5 19.2Z"
+            fill="url(#kova-agy-grad)"
+          />
+        </svg>
+      );
     case "deepseek":
       return <DeepSeek.Color aria-hidden="true" className={iconClass} size="1em" />;
     case "claude":

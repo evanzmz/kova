@@ -15,15 +15,19 @@ export interface ResolvedRoomAgentProfile {
 
 export function resolveMentionedRoomAgents(room: Room, mentions: string[]): RoomMember[] {
   if (mentions.length === 0) return [];
-  const lowerMentions = new Set(mentions.map((m) => m.trim().toLowerCase()).filter(Boolean));
   const matched: RoomMember[] = [];
-  for (const member of room.members) {
-    if (member.kind !== "agent") continue;
-    if (
-      lowerMentions.has(member.handle.toLowerCase()) ||
-      lowerMentions.has(member.name.toLowerCase())
-    ) {
-      matched.push(member);
+  const seenIds = new Set<string>();
+  for (const raw of mentions) {
+    const target = raw.trim().toLowerCase();
+    if (!target) continue;
+    const found = room.members.find(
+      (member) =>
+        member.kind === "agent" &&
+        (member.handle.toLowerCase() === target || member.name.toLowerCase() === target)
+    );
+    if (found && !seenIds.has(found.id)) {
+      seenIds.add(found.id);
+      matched.push(found);
     }
   }
   return matched;

@@ -7,6 +7,7 @@ import {
   ShieldCheckIcon,
   XCircleIcon,
   XIcon,
+  ZapIcon,
 } from "lucide-react";
 import { type ReactElement, useMemo, useState } from "react";
 import { ProductBrandIcon } from "@/components/shared/brand-icons";
@@ -47,7 +48,7 @@ import {
   type UpdateWorkspaceDecisionConfigInput,
   type WorkspaceDecisionConfigItem,
 } from "@kova/protocol";
-import { DecisionModelCard } from "./decision-model-card";
+import { DecisionModelDialog } from "./decision-model-dialog";
 import { ProviderCard } from "./provider-card";
 import {
   createDraftFromExisting,
@@ -110,6 +111,10 @@ export function ModelProvidersSection({
     draft: createDraftFromPreset(PROVIDER_PRESETS[0], providers.length === 0),
   }));
 
+  const [decisionDialog, setDecisionDialog] = useState<{ open: boolean; key: number }>({
+    open: false,
+    key: 0,
+  });
   const [presetCategory, setPresetCategory] = useState<"all" | ProviderPresetCategory>("all");
   const [testingState, setTestingState] = useState<{
     providerId: string;
@@ -280,10 +285,25 @@ export function ModelProvidersSection({
             ）。
           </p>
         </div>
-        <Button type="button" size="sm" onClick={() => openCreateDialog("deepseek")}>
-          <PlusIcon aria-hidden="true" className="size-3.5" />
-          添加服务商
-        </Button>
+        <div className="flex shrink-0 items-center gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={() => setDecisionDialog((prev) => ({ open: true, key: prev.key + 1 }))}
+            className="gap-1.5"
+          >
+            <ZapIcon aria-hidden="true" className="size-3.5 text-violet-600 dark:text-violet-300" />
+            <span>决策模型</span>
+            <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+              {decisionConfig?.mode === "system_one" ? "System One" : "文本"}
+            </span>
+          </Button>
+          <Button type="button" size="sm" onClick={() => openCreateDialog("deepseek")}>
+            <PlusIcon aria-hidden="true" className="size-3.5" />
+            添加服务商
+          </Button>
+        </div>
       </div>
 
       {inlineNotice && (
@@ -390,16 +410,6 @@ export function ModelProvidersSection({
           </div>
         </div>
       </div>
-
-      {/* Dual-Mode Decision Model Configuration */}
-      <DecisionModelCard
-        key={`${workspaceId}:${decisionConfig?.updatedAt ?? "default"}`}
-        workspaceId={workspaceId}
-        providers={providers}
-        config={decisionConfig}
-        onSaveConfig={onUpdateDecisionConfig}
-        onTestConfig={onTestDecisionConfig}
-      />
 
       {/* Configured Providers List */}
       <div className="space-y-3">
@@ -534,6 +544,18 @@ export function ModelProvidersSection({
         onUpdateProvider={onUpdateProvider}
         onTestDraftProvider={onTestDraftProvider}
         onDiscoverProviderModels={onDiscoverProviderModels}
+        onSaved={(message) => setInlineNotice({ tone: "ok", text: message })}
+      />
+
+      <DecisionModelDialog
+        key={`${workspaceId}:${decisionDialog.key}:${decisionConfig?.updatedAt ?? "default"}`}
+        open={decisionDialog.open}
+        onOpenChange={(open) => setDecisionDialog((prev) => ({ ...prev, open }))}
+        workspaceId={workspaceId}
+        providers={providers}
+        config={decisionConfig}
+        onSaveConfig={onUpdateDecisionConfig}
+        onTestConfig={onTestDecisionConfig}
         onSaved={(message) => setInlineNotice({ tone: "ok", text: message })}
       />
 

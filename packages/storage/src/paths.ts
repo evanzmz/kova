@@ -154,6 +154,9 @@ export function resolveSessionStorageKey(params: {
   if (params.surface === "room_thread") {
     return `${workspaceSessionsPrefix(safeWs)}/room-thread--${safeScope}.jsonl`;
   }
+  if (params.surface === "room_team_task") {
+    return `${workspaceSessionsPrefix(safeWs)}/room-team-task--${safeScope}.jsonl`;
+  }
   return `${workspaceSessionsPrefix(safeWs)}/task-session--${safeScope}.jsonl`;
 }
 

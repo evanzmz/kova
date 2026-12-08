@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { eq } from "drizzle-orm";
+import { eq, like, or } from "drizzle-orm";
 import { db } from "@/db";
 import { harnessSessions } from "@/db/schema";
 import type { ExecutionSurface } from "@kova/protocol";
@@ -67,20 +67,54 @@ export async function getOrCreateHarnessSessionId(
 
 export async function updateHarnessSessionMeta(
   scopeKey: string,
-  patch: { externalSessionId?: string; lastModelLabel?: string }
-): Promise<void> {
-  const updates: Partial<typeof harnessSessions.$inferInsert> = {
-    updatedAt: new Date(),
-  };
-  if (patch.externalSessionId?.trim()) {
-    updates.externalSessionId = patch.externalSessionId.trim();
+  patch: {
+    externalSessionId?: string;
+    lastModelLabel?: string;
+    scopeType?: ExecutionSurface;
+    workspaceId?: string;
   }
-  if (patch.lastModelLabel?.trim()) {
-    updates.lastModelLabel = patch.lastModelLabel.trim();
+): Promise<void> {
+  const now = new Date();
+  const trimmedSessionId = patch.externalSessionId?.trim();
+  const trimmedModelLabel = patch.lastModelLabel?.trim();
+
+  const existing = await getHarnessSessionRecord(scopeKey);
+  if (!existing) {
+    if (trimmedSessionId && patch.scopeType && patch.workspaceId) {
+      await db
+        .insert(harnessSessions)
+        .values({
+          scopeKey,
+          scopeType: patch.scopeType,
+          workspaceId: patch.workspaceId,
+          externalSessionId: trimmedSessionId,
+          lastModelLabel: trimmedModelLabel ?? null,
+          updatedAt: now,
+        })
+        .onConflictDoNothing();
+    }
+    return;
+  }
+
+  const updates: Partial<typeof harnessSessions.$inferInsert> = {
+    updatedAt: now,
+  };
+  if (trimmedSessionId) {
+    updates.externalSessionId = trimmedSessionId;
+  }
+  if (trimmedModelLabel) {
+    updates.lastModelLabel = trimmedModelLabel;
   }
   await db.update(harnessSessions).set(updates).where(eq(harnessSessions.scopeKey, scopeKey));
 }
 
 export async function deleteHarnessSession(scopeKey: string): Promise<void> {
-  await db.delete(harnessSessions).where(eq(harnessSessions.scopeKey, scopeKey));
+  await db
+    .delete(harnessSessions)
+    .where(
+      or(
+        eq(harnessSessions.scopeKey, scopeKey),
+        like(harnessSessions.scopeKey, `${scopeKey}::rt:%`)
+      )
+    );
 }

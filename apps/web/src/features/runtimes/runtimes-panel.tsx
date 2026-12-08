@@ -52,6 +52,7 @@ import type {
   RuntimeProvider,
   RuntimeTokenItem,
 } from "@/types/workbench";
+import { getLocalCliBrandHint } from "@kova/protocol";
 import { ProductBrandIcon } from "@/components/shared/brand-icons";
 import { formatRelativeUpdate } from "@/lib/time-utils";
 
@@ -59,16 +60,10 @@ type StatusFilter = "all" | "online" | "offline";
 type CommandMode = "npx" | "pnpm-dlx" | "local-dev";
 
 function providerBrandHint(provider: RuntimeProvider, piInfo: PiRuntimeInfo | null): string | null {
-  switch (provider) {
-    case "codex":
-      return "codex";
-    case "claude":
-      return "claude-code";
-    case "pi":
-      return "pi";
-    case "cloud-harness":
-      return piInfo?.provider ?? piInfo?.model ?? "pi";
+  if (provider === "cloud-harness") {
+    return piInfo?.provider ?? piInfo?.model ?? "pi";
   }
+  return getLocalCliBrandHint(provider);
 }
 
 function formatIdleTtlLabel(seconds?: number): string {
@@ -220,7 +215,8 @@ export function RuntimesPanel({
               <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px]">
                 @kova/runtime
               </code>{" "}
-              接入本机 Codex、Claude Code 与 Pi CLI）。
+              自动探测并接入本机 Antigravity / Claude Code / Codex / Hermes / Pi / ZCode 等 31 款 AI
+              CLI）。
             </p>
           </div>
         ) : (
@@ -474,7 +470,7 @@ export function RuntimesPanel({
                 </span>
               </div>
               <span className="text-[11px] text-muted-foreground">
-                按需通过 CLI 桥接本机 Codex / Claude Code / Pi，无需内网穿透
+                自动探测本机 31 款 AI CLI 并免重启热同步，无需内网穿透
               </span>
             </div>
 
@@ -487,8 +483,8 @@ export function RuntimesPanel({
                   {statusFilter === "all" ? "尚未接入本地机器" : "当前筛选条件下无本地机器"}
                 </p>
                 <p className="mt-1 max-w-md text-xs leading-relaxed text-muted-foreground">
-                  如果你想使用自己电脑或开发机上的 Codex、Claude Code 或本地 Pi CLI
-                  直接读写代码仓库，运行一行 <code>npx @kova/runtime</code> 命令即可接入。
+                  如果你想使用自己电脑或开发机上的 Antigravity (agy)、Codex、Claude Code 或本地 Pi
+                  CLI 直接读写代码仓库，运行一行 <code>npx @kova/runtime</code> 命令即可接入。
                 </p>
                 <Button
                   type="button"

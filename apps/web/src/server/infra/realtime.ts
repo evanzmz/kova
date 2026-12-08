@@ -31,6 +31,10 @@ export function makeRoomThreadScopeKey(threadId: string): string {
   return `room-thread:${threadId}`;
 }
 
+export function makeRoomTeamTaskScopeKey(taskId: string): string {
+  return `room-team-task:${taskId}`;
+}
+
 export function makeTaskSessionScopeKey(sessionId: string): string {
   return `task-session:${sessionId}`;
 }
@@ -173,15 +177,18 @@ export async function subscribeAbortSignal(
 export interface MachineHeartbeatState {
   alive: boolean;
   runningCount: number;
+  activeRunIds?: string[];
   updatedAt?: string;
 }
 
 export async function touchMachineHeartbeat(
   machineId: string,
-  runningCount: number
+  runningCount: number,
+  activeRunIds?: string[]
 ): Promise<void> {
   const payload = JSON.stringify({
     runningCount: Math.max(0, Math.floor(runningCount)),
+    ...(Array.isArray(activeRunIds) ? { activeRunIds } : {}),
     updatedAt: new Date().toISOString(),
   });
   await getRedis().set(`${RUNTIME_HB_PREFIX}${machineId}`, payload, "EX", RUNTIME_HB_TTL_SECONDS);
@@ -211,10 +218,15 @@ export async function getMachineHeartbeats(
         return;
       }
       try {
-        const parsed = JSON.parse(raw) as { runningCount?: number; updatedAt?: string };
+        const parsed = JSON.parse(raw) as {
+          runningCount?: number;
+          activeRunIds?: string[];
+          updatedAt?: string;
+        };
         result.set(id, {
           alive: true,
           runningCount: parsed.runningCount ?? 0,
+          activeRunIds: Array.isArray(parsed.activeRunIds) ? parsed.activeRunIds : undefined,
           updatedAt: parsed.updatedAt,
         });
       } catch {
@@ -271,6 +283,58 @@ export async function subscribeDaemonEvents(
       subscriber.disconnect();
     }
   };
+}
+
+const TEAM_RECONCILE_LOCK_PREFIX = "kova:team-reconcile:";
+
+/**
+ * Serializes Agent Team state reconciliation per `threadId` across concurrent
+ * `/complete` callbacks, watchdog reapers, and user interventions.
+ */
+export async function withTeamReconcileLock<T>(
+  threadId: string,
+  fn: () => Promise<T>,
+  options?: { ttlSeconds?: number; maxWaitMs?: number }
+): Promise<T> {
+  const client = getRedis();
+  const key = `${TEAM_RECONCILE_LOCK_PREFIX}${threadId}`;
+  const token = `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  const ttlSeconds = options?.ttlSeconds ?? 15;
+  const deadline = Date.now() + (options?.maxWaitMs ?? 8000);
+
+  let acquired = false;
+  while (Date.now() < deadline) {
+    const res = await client.set(key, token, "EX", ttlSeconds, "NX").catch(() => null);
+    if (res === "OK") {
+      acquired = true;
+      break;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 60));
+  }
+
+  try {
+    return await fn();
+  } finally {
+    if (acquired) {
+      try {
+        const current = await client.get(key);
+        if (current === token) {
+          await client.del(key);
+        }
+      } catch {
+        // Lock expires automatically via TTL
+      }
+    }
+  }
+}
+
+export async function isAgentRunLockActive(scopeKey: string): Promise<boolean> {
+  try {
+    const exists = await getRedis().exists(`${RUN_LOCK_PREFIX}${scopeKey}`);
+    return exists === 1;
+  } catch {
+    return false;
+  }
 }
 
 // ---------------------------------------------------------------------------

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { authenticateDaemonRequest } from "@/server/infra/daemon-auth";
-import { recordDaemonHeartbeat } from "@/server/domains/runtimes";
+import { reconcileOrphanedRunsForMachine, recordDaemonHeartbeat } from "@/server/domains/runtimes";
 
 export async function POST(request: Request): Promise<NextResponse> {
   const auth = await authenticateDaemonRequest(request);
@@ -12,15 +12,38 @@ export async function POST(request: Request): Promise<NextResponse> {
     const body = (await request.json()) as {
       machineId?: string;
       runningCount?: number;
+      activeRunIds?: string[];
     };
     const machineId = body.machineId?.trim();
     if (!machineId) {
       return NextResponse.json({ error: "缺少 machineId" }, { status: 400 });
     }
 
-    const ok = await recordDaemonHeartbeat(machineId, auth.workspaceId, body.runningCount ?? 0);
+    const activeRunIds = Array.isArray(body.activeRunIds)
+      ? body.activeRunIds.filter(
+          (id): id is string => typeof id === "string" && id.trim().length > 0
+        )
+      : undefined;
+
+    const ok = await recordDaemonHeartbeat(
+      machineId,
+      auth.workspaceId,
+      body.runningCount ?? (activeRunIds ? activeRunIds.length : 0),
+      activeRunIds
+    );
     if (!ok) {
       return NextResponse.json({ error: "runtime machine not found" }, { status: 404 });
+    }
+
+    if (activeRunIds !== undefined) {
+      void reconcileOrphanedRunsForMachine(machineId, auth.workspaceId, activeRunIds).catch(
+        (err) => {
+          console.warn(
+            "[kova-heartbeat] Failed to reconcile orphaned runs:",
+            err instanceof Error ? err.message : String(err)
+          );
+        }
+      );
     }
 
     return NextResponse.json({ ok: true, ts: new Date().toISOString() });

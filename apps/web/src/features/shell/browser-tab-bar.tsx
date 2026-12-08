@@ -1,5 +1,7 @@
 "use client";
 
+import { getLocalCliBrandHint } from "@kova/protocol";
+
 import {
   ArrowLeftIcon,
   ArrowRightIcon,
@@ -299,13 +301,7 @@ export function BrowserTabBar({
               ) : tab.kind === "agent" ? (
                 tab.targetKind === "runtime" ? (
                   <ProductBrandIcon
-                    hint={
-                      agentRuntime?.provider === "codex"
-                        ? "codex"
-                        : agentRuntime?.provider === "claude"
-                          ? "claude-code"
-                          : "pi"
-                    }
+                    hint={agentRuntime ? getLocalCliBrandHint(agentRuntime.provider) : "pi"}
                     className="size-3.5 shrink-0"
                   />
                 ) : (

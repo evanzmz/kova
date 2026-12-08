@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
-import { probeLocalClis } from "./probe/index.js";
+import { existsSync } from "node:fs";
+import { clearShellResolveCache, probeLocalClisDetailed } from "./probe/index.js";
 import { CLI_VERSION, loadSavedConfig, runDaemon } from "./transport/daemon.js";
 
 function printHelp(): void {
@@ -14,8 +15,8 @@ kova-runtime v${CLI_VERSION} — Kova 本地 / 云端沙箱 AI CLI 运行时桥�
   kova-runtime status
 
 命令:
-  connect   探测 Codex / Claude Code / Pi 并持续桥接到 Kova 控制面
-  probe     仅探测已安装的 AI CLI 路径与版本
+  connect   探测本机全部受支持的 AI CLI（31 款）并持续桥接到 Kova 控制面（支持免重启自动发现新安装 CLI）
+  probe     仅探测已安装的 AI CLI 路径、版本与版本门禁跳过原因
   status    查看已保存的连接配置 (~/.kova/runtime.json)
 
 选项:
@@ -69,16 +70,29 @@ async function main(): Promise<void> {
   }
 
   if (first === "probe") {
-    const clis = await probeLocalClis();
-    if (clis.length === 0) {
-      console.log("未探测到 codex、claude 或 pi。");
+    clearShellResolveCache();
+    const { clis, skipped } = await probeLocalClisDetailed({ forceRefreshShellCache: true });
+    if (clis.length === 0 && skipped.length === 0) {
+      console.log("未探测到任何受支持的 AI CLI（请确认已安装并加入 PATH）。");
       return;
     }
-    console.log(`探测到 ${clis.length} 个 AI CLI:`);
-    for (const cli of clis) {
-      console.log(
-        `  - ${cli.displayName} (${cli.provider})  v${cli.version ?? "unknown"}  ${cli.binaryPath}`
-      );
+    if (clis.length > 0) {
+      console.log(`探测到 ${clis.length} 个可用 AI CLI:`);
+      for (const cli of clis) {
+        console.log(
+          `  - ${cli.displayName} (${cli.provider})  v${cli.version ?? "unknown"}  ${cli.binaryPath}`
+        );
+      }
+    } else {
+      console.log("未探测到满足版本要求的可用 AI CLI。");
+    }
+    if (skipped.length > 0) {
+      console.log(`\n已跳过 ${skipped.length} 个 CLI（未满足最低版本或无法解析版本）:`);
+      for (const item of skipped) {
+        console.log(
+          `  - ${item.displayName} (${item.provider})  ${item.reason}  ${item.binaryPath}`
+        );
+      }
     }
     return;
   }
@@ -106,7 +120,8 @@ async function main(): Promise<void> {
 
     const server = flags.server || flags.s || process.env.KOVA_SERVER_URL || saved?.server;
     const token = flags.token || flags.t || process.env.KOVA_RUNTIME_TOKEN || saved?.token;
-    const cwd = flags.cwd || flags.C || process.env.KOVA_RUNTIME_CWD || saved?.cwd || process.cwd();
+    const savedCwd = saved?.cwd && existsSync(saved.cwd) ? saved.cwd : undefined;
+    const cwd = flags.cwd || flags.C || process.env.KOVA_RUNTIME_CWD || savedCwd || process.cwd();
     const name = flags.name || flags.n || process.env.KOVA_RUNTIME_NAME || saved?.name;
     const rawKind = flags.kind || process.env.KOVA_RUNTIME_KIND || saved?.kind;
     const kind = rawKind === "cloud-sandbox" ? "cloud-sandbox" : "local";

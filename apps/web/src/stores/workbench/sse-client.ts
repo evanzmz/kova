@@ -7,6 +7,7 @@ export interface SseEventPacket {
 
 export const activeRoomAbortControllers = new Map<string, AbortController>();
 export const activeRoomThreadAbortControllers = new Map<string, AbortController>();
+export const activeRoomTeamTaskAbortControllers = new Map<string, AbortController>();
 export const activeTaskSessionAbortControllers = new Map<string, AbortController>();
 export const activeSecretaryAbortControllers = new Map<string, AbortController>();
 export const activeAgentChatAbortControllers = new Map<string, AbortController>();

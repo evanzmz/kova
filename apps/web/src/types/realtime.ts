@@ -4,6 +4,7 @@ import type {
   ChatMessageItem,
   CustomAgentItem,
   Room,
+  RoomTeamTaskItem,
   RoomThreadItem,
   RoomThreadMessageItem,
   SecretaryMessageItem,
@@ -16,7 +17,8 @@ import type {
 
 export interface ActiveRunSnapshot {
   scopeKey: string;
-  scopeType: "room" | "room_thread" | "task_session" | "secretary" | "agent_chat";
+  scopeType:
+    "room" | "room_thread" | "room_team_task" | "task_session" | "secretary" | "agent_chat";
   targetId: string;
   agentName: string;
   agentHandle: string;
@@ -68,6 +70,55 @@ export type WorkbenchRealtimeEvent =
   | { type: "room_thread_stream_thinking"; roomId: string; threadId: string; text: string }
   | { type: "room_thread_stream_tool"; roomId: string; threadId: string; trace: ToolCallTrace }
   | { type: "room_thread_stream_end"; roomId: string; threadId: string; error?: string }
+  | {
+      type: "room_team_task_created";
+      roomId: string;
+      threadId: string;
+      task: RoomTeamTaskItem;
+    }
+  | {
+      type: "room_team_task_updated";
+      roomId: string;
+      threadId: string;
+      task: RoomTeamTaskItem;
+    }
+  | {
+      type: "room_team_task_stream_start";
+      roomId: string;
+      threadId: string;
+      taskId: string;
+      agentName: string;
+      agentHandle: string;
+      modelLabel?: string;
+    }
+  | {
+      type: "room_team_task_stream_delta";
+      roomId: string;
+      threadId: string;
+      taskId: string;
+      text: string;
+    }
+  | {
+      type: "room_team_task_stream_thinking";
+      roomId: string;
+      threadId: string;
+      taskId: string;
+      text: string;
+    }
+  | {
+      type: "room_team_task_stream_tool";
+      roomId: string;
+      threadId: string;
+      taskId: string;
+      trace: ToolCallTrace;
+    }
+  | {
+      type: "room_team_task_stream_end";
+      roomId: string;
+      threadId: string;
+      taskId: string;
+      error?: string;
+    }
   | { type: "task_created"; task: TaskItem }
   | { type: "task_updated"; task: TaskItem }
   | { type: "task_deleted"; taskId: string }

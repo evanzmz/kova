@@ -19,7 +19,10 @@ import { listModelProviders } from "@/server/domains/providers/repo";
 import { listWorkspaceDecisionConfigs } from "@/server/domains/providers/decision-repo";
 import { getWorkspacePiRuntimeInfo } from "@/server/domains/providers/service";
 import { listRoomReadStatesForUser } from "@/server/domains/rooms/repo";
-import { listRoomThreadsGroupedByRooms } from "@/server/domains/rooms/threads-repo";
+import {
+  listRoomTeamTasksGroupedByThreads,
+  listRoomThreadsGroupedByRooms,
+} from "@/server/domains/rooms/threads-repo";
 import { listAllRuntimeMachinesAndTokens } from "@/server/domains/runtimes";
 import { listAllSecretaryMessagesByWorkspace } from "@/server/domains/secretary/repo";
 import {
@@ -74,6 +77,7 @@ function emptyStore(): LocalStoreData {
     rooms: [],
     messagesByRoom: {},
     threadsByRoom: {},
+    teamTasksByThread: {},
     threadMessagesByThread: {},
     roomReadAtByRoom: {},
     secretaryMessagesByWorkspace: {},
@@ -359,6 +363,12 @@ export async function readWorkbenchStore(options?: {
     listWorkspaceDecisionConfigs(authorizedWsIds),
   ]);
 
+  const allTeamThreadIds = Object.values(threadsByRoom)
+    .flat()
+    .filter((t) => t.kind === "team")
+    .map((t) => t.id);
+  const teamTasksByThread = await listRoomTeamTasksGroupedByThreads(allTeamThreadIds);
+
   const authorizedWsSet = new Set(authorizedWsIds);
   const modelProvidersList = allProviders.filter((p) => authorizedWsSet.has(p.workspaceId));
 
@@ -369,6 +379,7 @@ export async function readWorkbenchStore(options?: {
     rooms: mappedRooms,
     messagesByRoom,
     threadsByRoom,
+    teamTasksByThread,
     threadMessagesByThread: {},
     roomReadAtByRoom,
     secretaryMessagesByWorkspace,

@@ -20,6 +20,8 @@ export {
   finishAgentRun,
   getAgentRunById,
   reapStaleAgentRuns,
+  reconcileOrphanedRunsForMachine,
+  touchAgentRunEventActivity,
   updateTaskSessionRuntime,
   type AgentRunRecord,
 } from "./runs-repo";

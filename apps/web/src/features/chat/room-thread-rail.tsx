@@ -1,16 +1,18 @@
 "use client";
 
-import { AlertCircleIcon, CheckIcon, Loader2Icon } from "lucide-react";
+import { AlertCircleIcon, CheckIcon, CircleIcon, Loader2Icon, UsersIcon } from "lucide-react";
 import { type ReactElement, useEffect, useMemo, useState } from "react";
 import { ProductBrandIcon } from "@/components/shared/brand-icons";
 import { cn } from "@/lib/utils";
 import type { StreamingDraftState } from "@/stores/workbench/types";
-import type { RoomThreadItem } from "@/types/workbench";
+import type { RoomTeamTaskItem, RoomThreadItem } from "@/types/workbench";
 
 interface RoomThreadRailProps {
   threads: RoomThreadItem[];
+  teamTasksByThread: Record<string, RoomTeamTaskItem[]>;
   activeThreadId: string | null;
   streamingByThread: Record<string, StreamingDraftState>;
+  streamingByTeamTask: Record<string, StreamingDraftState>;
   onSelectThread: (threadId: string) => void;
 }
 
@@ -42,13 +44,24 @@ function formatElapsed(startedAt: string, finishedAt: string | undefined, nowMs:
 
 export function RoomThreadRail({
   threads,
+  teamTasksByThread,
   activeThreadId,
   streamingByThread,
+  streamingByTeamTask,
   onSelectThread,
 }: RoomThreadRailProps): ReactElement | null {
-  const hasRunning = threads.some(
-    (t) => t.status === "running" || Boolean(streamingByThread[t.id])
-  );
+  const isThreadEffectivelyRunning = (thread: RoomThreadItem): boolean => {
+    if (thread.status === "running" || Boolean(streamingByThread[thread.id])) return true;
+    if (thread.kind === "team") {
+      const tasks = teamTasksByThread[thread.id] ?? [];
+      return tasks.some(
+        (t) => t.status === "running" || t.status === "queued" || Boolean(streamingByTeamTask[t.id])
+      );
+    }
+    return false;
+  };
+
+  const hasRunning = threads.some(isThreadEffectivelyRunning);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
   useEffect(() => {
@@ -59,12 +72,13 @@ export function RoomThreadRail({
 
   const sortedThreads = useMemo(() => {
     return [...threads].sort((a, b) => {
-      const aRunning = a.status === "running" || Boolean(streamingByThread[a.id]) ? 1 : 0;
-      const bRunning = b.status === "running" || Boolean(streamingByThread[b.id]) ? 1 : 0;
+      const aRunning = isThreadEffectivelyRunning(a) ? 1 : 0;
+      const bRunning = isThreadEffectivelyRunning(b) ? 1 : 0;
       if (aRunning !== bRunning) return bRunning - aRunning;
       return new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime();
     });
-  }, [threads, streamingByThread]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [threads, streamingByThread, teamTasksByThread, streamingByTeamTask]);
 
   if (sortedThreads.length === 0) return null;
 
@@ -74,9 +88,12 @@ export function RoomThreadRail({
       className="relative z-10 flex w-[54px] shrink-0 flex-col items-center gap-2.5 border-l bg-muted/20 py-3"
     >
       {sortedThreads.map((thread) => {
+        const isTeam = thread.kind === "team";
+        const teamTasks = isTeam ? (teamTasksByThread[thread.id] ?? []) : [];
         const stream = streamingByThread[thread.id];
-        const isRunning = thread.status === "running" || Boolean(stream);
-        const isFailed = !isRunning && thread.status === "failed";
+        const isRunning = isThreadEffectivelyRunning(thread);
+        const isFailed =
+          !isRunning && (thread.status === "failed" || thread.teamPhase === "waiting_human");
         const isCompleted = !isRunning && thread.status === "completed";
         const isShared = Boolean(thread.sharedMessageId);
         const isSelected = activeThreadId === thread.id;
@@ -87,12 +104,18 @@ export function RoomThreadRail({
         );
 
         const activeTool = stream?.toolCalls.find((tc) => tc.status === "running");
+        const completedCount = teamTasks.filter((t) => t.status === "completed").length;
+        const effectiveTotal = teamTasks.filter((t) => t.status !== "cancelled").length;
+        const memberCount = thread.teamMembers?.length ?? 0;
+
         const liveStatusText = isRunning
-          ? activeTool
-            ? `正在执行 ${activeTool.name.replace(/^mcp__kova__/, "")}…`
-            : thread.statusSummary || "正在处理中…"
+          ? isTeam && effectiveTotal > 0
+            ? `并行协作中 · ${completedCount}/${effectiveTotal} 完成`
+            : activeTool
+              ? `正在执行 ${activeTool.name.replace(/^mcp__kova__/, "")}…`
+              : thread.statusSummary || "正在处理中…"
           : isFailed
-            ? thread.error || "执行失败"
+            ? thread.error || thread.statusSummary || "部分任务需人工处理"
             : isShared
               ? "已分享总结到群聊"
               : thread.statusSummary || "已完成处理";
@@ -108,7 +131,7 @@ export function RoomThreadRail({
 
             <button
               type="button"
-              aria-label={`${thread.agentName}：${thread.title}`}
+              aria-label={`${isTeam ? "Agent Team" : thread.agentName}：${thread.title}`}
               aria-pressed={isSelected}
               onClick={() => onSelectThread(thread.id)}
               className={cn(
@@ -139,7 +162,11 @@ export function RoomThreadRail({
               )}
 
               {/* Avatar Core */}
-              {thread.agentSource === "runtime" ? (
+              {isTeam ? (
+                <span className="relative flex size-7.5 items-center justify-center rounded-full bg-gradient-to-br from-violet-600 to-indigo-600 text-[10px] font-semibold text-white shadow-2xs">
+                  <UsersIcon aria-hidden="true" className="size-3.5" />
+                </span>
+              ) : thread.agentSource === "runtime" ? (
                 <span className="relative flex size-7.5 items-center justify-center rounded-full bg-background shadow-2xs">
                   <ProductBrandIcon hint={thread.brandHint} className="size-4" />
                 </span>
@@ -158,7 +185,7 @@ export function RoomThreadRail({
               <span
                 aria-hidden="true"
                 className={cn(
-                  "absolute -right-0.5 -bottom-0.5 flex size-4 items-center justify-center rounded-full border border-background shadow-2xs",
+                  "absolute -right-0.5 -bottom-0.5 flex size-4 items-center justify-center rounded-full border border-background font-mono text-[8.5px] font-semibold shadow-2xs",
                   isRunning
                     ? "bg-violet-600 text-white"
                     : isFailed
@@ -168,7 +195,9 @@ export function RoomThreadRail({
                         : "bg-emerald-500 text-white"
                 )}
               >
-                {isRunning ? (
+                {isTeam && !isFailed && memberCount > 1 ? (
+                  <span>{memberCount}</span>
+                ) : isRunning ? (
                   <Loader2Icon className="size-2.5 animate-spin" />
                 ) : isFailed ? (
                   <AlertCircleIcon className="size-2.5" />
@@ -181,7 +210,7 @@ export function RoomThreadRail({
             {/* Hover Preview Card (to the left of the rail) */}
             <div
               role="tooltip"
-              className="pointer-events-none invisible absolute top-1/2 right-[calc(100%+8px)] z-40 w-60 -translate-y-1/2 rounded-xl border bg-popover p-2.5 text-left opacity-0 shadow-lg transition-all duration-150 group-focus-within/rail:visible group-focus-within/rail:opacity-100 group-hover/rail:visible group-hover/rail:opacity-100"
+              className="pointer-events-none invisible absolute top-1/2 right-[calc(100%+8px)] z-40 w-64 -translate-y-1/2 rounded-xl border bg-popover p-2.5 text-left opacity-0 shadow-lg transition-all duration-150 group-focus-within/rail:visible group-focus-within/rail:opacity-100 group-hover/rail:visible group-hover/rail:opacity-100"
             >
               <div className="flex items-center justify-between gap-2">
                 <span className="truncate text-xs font-semibold text-foreground">
@@ -194,22 +223,66 @@ export function RoomThreadRail({
                 )}
               </div>
               <div className="mt-0.5 flex items-center gap-1.5 text-[10.5px] text-muted-foreground">
-                <span className="truncate font-medium text-foreground/80">{thread.agentName}</span>
+                <span className="truncate font-medium text-foreground/80">
+                  {isTeam ? `Agent Team · Kova 统筹` : thread.agentName}
+                </span>
                 <span>·</span>
                 <span className="truncate">{thread.createdByName} 发起</span>
               </div>
-              <p
-                className={cn(
-                  "mt-1.5 line-clamp-2 text-[11px] leading-snug",
-                  isFailed
-                    ? "text-destructive"
-                    : isRunning
-                      ? "text-violet-600 dark:text-violet-300"
-                      : "text-muted-foreground"
-                )}
-              >
-                {liveStatusText}
-              </p>
+
+              {isTeam && teamTasks.length > 0 && (
+                <div className="mt-2 space-y-1 border-t pt-1.5">
+                  {teamTasks.slice(0, 4).map((task) => {
+                    const taskRunning =
+                      task.status === "running" ||
+                      task.status === "queued" ||
+                      Boolean(streamingByTeamTask[task.id]);
+                    return (
+                      <div key={task.id} className="flex items-center gap-1.5 text-[10.5px]">
+                        {taskRunning ? (
+                          <Loader2Icon className="size-2.5 shrink-0 animate-spin text-violet-500" />
+                        ) : task.status === "completed" ? (
+                          <CheckIcon className="size-2.5 shrink-0 text-emerald-500" />
+                        ) : task.status === "failed" ? (
+                          <AlertCircleIcon className="size-2.5 shrink-0 text-destructive" />
+                        ) : (
+                          <CircleIcon className="size-2.5 shrink-0 text-muted-foreground/60" />
+                        )}
+                        <span className="shrink-0 font-mono text-[9.5px] text-muted-foreground">
+                          T{task.seq}
+                        </span>
+                        <span className="shrink-0 font-medium text-foreground/80">
+                          {task.assigneeName}
+                        </span>
+                        <span className="min-w-0 flex-1 truncate text-muted-foreground">
+                          {task.title}
+                        </span>
+                      </div>
+                    );
+                  })}
+                  {teamTasks.length > 4 && (
+                    <div className="text-[10px] text-muted-foreground">
+                      +{teamTasks.length - 4} 项子任务…
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                <span
+                  className={cn(
+                    "size-1.5 shrink-0 rounded-full",
+                    isRunning
+                      ? "bg-violet-500"
+                      : isFailed
+                        ? "bg-destructive"
+                        : isShared
+                          ? "bg-muted-foreground/60"
+                          : "bg-emerald-500"
+                  )}
+                />
+                <span className="truncate">{liveStatusText}</span>
+              </div>
             </div>
           </div>
         );

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import readline from "node:readline";
+import { buildKovaToolContextFromEnv } from "./context.js";
 import { findKovaTool, listEnabledKovaTools } from "./registry.js";
-import type { KovaToolContext } from "./types.js";
 
 interface JsonRpcRequest {
   jsonrpc: "2.0";
@@ -15,36 +15,8 @@ const SERVER_INFO = {
   version: "0.2.0",
 };
 
-function parseEnabledConnectorIds(): string[] | undefined {
-  const raw = process.env.KOVA_ENABLED_CONNECTORS;
-  if (raw === undefined) return undefined;
-  const trimmed = raw.trim();
-  if (!trimmed || trimmed === "*") return undefined;
-  if (trimmed === "__none__") return [];
-  return trimmed
-    .split(",")
-    .map((item) => item.trim())
-    .filter(Boolean);
-}
-
-function readOptionalEnv(name: string): string | undefined {
-  const val = process.env[name]?.trim();
-  if (!val || val === "__none__") return undefined;
-  return val;
-}
-
-function buildToolContext(): KovaToolContext {
-  return {
-    serverUrl: readOptionalEnv("KOVA_SERVER_URL"),
-    runtimeToken: readOptionalEnv("KOVA_RUNTIME_TOKEN"),
-    workspaceId: readOptionalEnv("KOVA_WORKSPACE_ID"),
-    scopeType: readOptionalEnv("KOVA_SCOPE_TYPE"),
-    scopeId: readOptionalEnv("KOVA_SCOPE_ID"),
-    taskId: readOptionalEnv("KOVA_TASK_ID"),
-    enabledConnectorIds: parseEnabledConnectorIds(),
-    userVolumeDir: readOptionalEnv("KOVA_USER_VOLUME_DIR") || "/kova/user",
-    workspaceVolumeDir: readOptionalEnv("KOVA_WORKSPACE_VOLUME_DIR") || "/kova/workspace",
-  };
+function buildToolContext() {
+  return buildKovaToolContextFromEnv(process.env);
 }
 
 function writeResponse(payload: Record<string, unknown>): void {

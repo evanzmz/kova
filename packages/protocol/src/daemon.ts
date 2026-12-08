@@ -1,11 +1,12 @@
+import type { LocalCliProvider } from "./cli-catalog.js";
 import type { ExecutionSurface, ThinkingLevel } from "./execution.js";
 
 export type RuntimeMachineKind = "cloud" | "local" | "cloud-sandbox";
-export type RuntimeProvider = "cloud-harness" | "codex" | "claude" | "pi";
+export type RuntimeProvider = "cloud-harness" | LocalCliProvider;
 export type RuntimeStatus = "online" | "offline";
 export type SandboxLifecycleState = "standby" | "starting" | "running" | "paused" | "error";
 export type RuntimeDaemonKind = "local" | "cloud-sandbox";
-export type LocalCliProvider = "codex" | "claude" | "pi";
+export type { LocalCliProvider };
 
 export interface ToolCallTrace {
   id: string;

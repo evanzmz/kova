@@ -3,7 +3,7 @@
   "version": "0.2.0",
   "private": true,
   "type": "module",
-  "description": "Zero-dependency local & cloud-sandbox AI CLI runtime bridge for Kova (Codex, Claude Code, Pi)",
+  "description": "Zero-dependency local & cloud-sandbox AI CLI runtime bridge for Kova (Antigravity, Codex, Claude Code, Pi)",
   "bin": {
     "kova": "./dist/index.js",
     "kova-runtime": "./dist/index.js"

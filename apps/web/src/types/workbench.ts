@@ -4,14 +4,28 @@ import {
   type AuthUser,
   type MessageAttachment,
   type ModelProviderItem,
+  type RoomTeamTaskStatus,
+  type RoomThreadMessageKind,
+  type RuntimeProvider as ProtocolRuntimeProvider,
   type TaskPriority,
   type TaskStatus,
+  type TeamMemberSnapshot,
+  type TeamPhase,
   type WorkspaceDecisionConfigItem,
   type WorkspaceFileItem,
   type WorkspaceMemberItem,
 } from "@kova/protocol";
 
-export { TASK_PRIORITY_LABEL, TASK_STATUS_LABEL, type TaskPriority, type TaskStatus };
+export {
+  TASK_PRIORITY_LABEL,
+  TASK_STATUS_LABEL,
+  type RoomTeamTaskStatus,
+  type RoomThreadMessageKind,
+  type TaskPriority,
+  type TaskStatus,
+  type TeamMemberSnapshot,
+  type TeamPhase,
+};
 
 export type MemberKind = "human" | "agent";
 
@@ -69,6 +83,36 @@ export interface MessageReplyPreview {
 export type RoomMessageType = "chat" | "thread_card" | "thread_summary";
 export type RoomThreadStatus = "running" | "completed" | "failed" | "cancelled";
 
+export interface RoomTeamTaskItem {
+  id: string;
+  threadId: string;
+  roomId: string;
+  workspaceId: string;
+  seq: number;
+  title: string;
+  brief: string;
+  dependsOn: string[];
+  assigneeMemberId: string;
+  assigneeName: string;
+  assigneeHandle: string;
+  assigneeSource?: RoomAgentSource;
+  brandHint?: string;
+  avatarText?: string;
+  avatarTone?: RoomMember["avatarTone"];
+  runtimeId?: string;
+  scopeKey: string;
+  status: RoomTeamTaskStatus;
+  statusSummary?: string;
+  resultSummary?: string;
+  artifactPaths?: string[];
+  attempt: number;
+  error?: string;
+  startedAt?: string;
+  finishedAt?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface RoomThreadItem {
   id: string;
   roomId: string;
@@ -87,6 +131,9 @@ export interface RoomThreadItem {
   avatarTone?: RoomMember["avatarTone"];
   runtimeId?: string;
   scopeKey: string;
+  teamMembers?: TeamMemberSnapshot[];
+  teamPhase?: TeamPhase;
+  captainRoundCount?: number;
   status: RoomThreadStatus;
   statusSummary?: string;
   sharedMessageId?: string;
@@ -101,6 +148,8 @@ export interface RoomThreadItem {
 export interface RoomThreadMessageItem {
   id: string;
   threadId: string;
+  teamTaskId?: string;
+  messageKind?: RoomThreadMessageKind;
   senderId: string;
   senderName: string;
   senderHandle: string;
@@ -251,7 +300,7 @@ export interface TaskAsset {
 }
 
 export type RuntimeMachineKind = "cloud" | "local" | "cloud-sandbox";
-export type RuntimeProvider = "cloud-harness" | "codex" | "claude" | "pi";
+export type RuntimeProvider = ProtocolRuntimeProvider;
 export type RuntimeStatus = "online" | "offline";
 export type SandboxLifecycleState = "standby" | "starting" | "running" | "paused" | "error";
 
@@ -344,6 +393,7 @@ export interface LocalStoreData {
   rooms: Room[];
   messagesByRoom: Record<string, ChatMessageItem[]>;
   threadsByRoom?: Record<string, RoomThreadItem[]>;
+  teamTasksByThread?: Record<string, RoomTeamTaskItem[]>;
   threadMessagesByThread?: Record<string, RoomThreadMessageItem[]>;
   roomReadAtByRoom?: Record<string, string>;
   secretaryMessagesByWorkspace: Record<string, SecretaryMessageItem[]>;

@@ -48,7 +48,7 @@ import {
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { CreateAgentDialog } from "@/features/agents/create-agent-dialog";
 import { cn } from "@/lib/utils";
-import type { AuthUser, WorkspaceMemberItem } from "@kova/protocol";
+import { getLocalCliBrandHint, type AuthUser, type WorkspaceMemberItem } from "@kova/protocol";
 import type {
   AgentChatTargetKind,
   CustomAgentItem,
@@ -109,16 +109,10 @@ function resolveRuntimeBrandHint(
   provider: RuntimeProvider,
   piInfo: PiRuntimeInfo | null
 ): string | null {
-  switch (provider) {
-    case "codex":
-      return "codex";
-    case "claude":
-      return "claude-code";
-    case "pi":
-      return "pi";
-    case "cloud-harness":
-      return piInfo?.provider ?? piInfo?.model ?? "pi";
+  if (provider === "cloud-harness") {
+    return piInfo?.provider ?? piInfo?.model ?? "pi";
   }
+  return getLocalCliBrandHint(provider);
 }
 
 interface LeftNavSidebarProps {

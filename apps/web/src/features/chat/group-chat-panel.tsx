@@ -7,6 +7,7 @@ import {
   BotIcon,
   CheckCircle2Icon,
   CheckIcon,
+  CircleIcon,
   ClipboardCheckIcon,
   ClipboardPlusIcon,
   CopyIcon,
@@ -18,6 +19,7 @@ import {
   Settings2Icon,
   Trash2Icon,
   UserPlusIcon,
+  UsersIcon,
   XIcon,
 } from "lucide-react";
 import { Fragment, type ReactElement, useEffect, useMemo, useRef, useState } from "react";
@@ -57,6 +59,7 @@ import type {
   Room,
   RoomAiReplyMode,
   RoomMember,
+  RoomTeamTaskItem,
   RoomThreadItem,
   RoomThreadMessageItem,
   RuntimeMachineItem,
@@ -84,11 +87,14 @@ interface GroupChatPanelProps {
   defaultAssigneeName: string;
   messages: ChatMessageItem[];
   threads: RoomThreadItem[];
+  teamTasksByThread: Record<string, RoomTeamTaskItem[]>;
   threadMessagesByThread: Record<string, RoomThreadMessageItem[]>;
   streaming: StreamingDraftState | null;
   streamingByThread: Record<string, StreamingDraftState>;
+  streamingByTeamTask: Record<string, StreamingDraftState>;
   errorBanner: string | null;
   errorByThread: Record<string, string | null>;
+  errorByTeamTask: Record<string, string | null>;
   commandNotice: { tone: "info" | "error"; text: string } | null;
   providers: ModelProviderItem[];
   prefs?: SessionExecutionPreferences;
@@ -191,11 +197,14 @@ export function GroupChatPanel({
   defaultAssigneeName,
   messages,
   threads,
+  teamTasksByThread,
   threadMessagesByThread,
   streaming,
   streamingByThread,
+  streamingByTeamTask,
   errorBanner,
   errorByThread,
+  errorByTeamTask,
   commandNotice,
   providers,
   prefs,
@@ -347,7 +356,8 @@ export function GroupChatPanel({
       }
     }
     for (const handle of memberHandles) {
-      if (new RegExp(`(^|\\s)@${handle}(\\b|\\s|$)`, "i").test(text)) {
+      const escaped = handle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      if (new RegExp(`(^|\\s)@${escaped}(?=$|[\\s,，.。!！?？:：;；、)）\\]】])`, "i").test(text)) {
         extractedMentions.add(handle);
       }
     }
@@ -464,9 +474,12 @@ export function GroupChatPanel({
             key={activeThread.id}
             room={room}
             thread={activeThread}
+            teamTasks={teamTasksByThread[activeThread.id] ?? []}
             messages={threadMessagesByThread[activeThread.id] ?? []}
             streaming={streamingByThread[activeThread.id] ?? null}
+            streamingByTeamTask={streamingByTeamTask}
             errorBanner={errorByThread[activeThread.id] ?? null}
+            errorByTeamTask={errorByTeamTask}
             currentUserId={currentUserId}
             providers={execProps.providers}
             prefs={execProps.prefs}
@@ -610,7 +623,7 @@ export function GroupChatPanel({
                   </div>
                   <p className="text-sm font-medium text-foreground">开始在「{room.name}」中聊天</p>
                   <p className="mt-1 max-w-sm text-xs text-muted-foreground">
-                    直接发消息与本地 Pi Coding SDK 对话，支持输入 @ 唤起成员提及。
+                    直接发消息与 Kova 或群内智能体对话，支持输入 @ 唤起成员提及。
                   </p>
                 </div>
               )}
@@ -637,18 +650,39 @@ export function GroupChatPanel({
                 const linkedThread = message.threadId ? threadsById[message.threadId] : undefined;
 
                 if (message.messageType === "thread_card" && message.threadId) {
+                  const isTeamCard = linkedThread?.kind === "team";
+                  const cardTeamTasks = isTeamCard
+                    ? (teamTasksByThread[message.threadId] ?? [])
+                    : [];
                   const threadStream = streamingByThread[message.threadId];
+                  const hasRunningWorker = cardTeamTasks.some(
+                    (t) =>
+                      t.status === "running" ||
+                      t.status === "queued" ||
+                      Boolean(streamingByTeamTask[t.id])
+                  );
                   const isThreadRunning =
-                    linkedThread?.status === "running" || Boolean(threadStream);
-                  const isThreadFailed = !isThreadRunning && linkedThread?.status === "failed";
+                    linkedThread?.status === "running" || Boolean(threadStream) || hasRunningWorker;
+                  const isThreadFailed =
+                    !isThreadRunning &&
+                    (linkedThread?.status === "failed" ||
+                      linkedThread?.teamPhase === "waiting_human");
                   const isThreadShared = Boolean(linkedThread?.sharedMessageId);
+                  const completedSubtasks = cardTeamTasks.filter(
+                    (t) => t.status === "completed"
+                  ).length;
+                  const effectiveSubtasks = cardTeamTasks.filter(
+                    (t) => t.status !== "cancelled"
+                  ).length;
                   const activeTool = threadStream?.toolCalls.find((tc) => tc.status === "running");
                   const liveStatus = isThreadRunning
-                    ? activeTool
-                      ? `正在执行 ${activeTool.name.replace(/^mcp__kova__/, "")}…`
-                      : linkedThread?.statusSummary || "正在处理中…"
+                    ? isTeamCard && effectiveSubtasks > 0
+                      ? `并行协作中 · ${completedSubtasks}/${effectiveSubtasks} 完成`
+                      : activeTool
+                        ? `正在执行 ${activeTool.name.replace(/^mcp__kova__/, "")}…`
+                        : linkedThread?.statusSummary || "正在处理中…"
                     : isThreadFailed
-                      ? linkedThread?.error || "执行失败"
+                      ? linkedThread?.error || linkedThread?.statusSummary || "执行失败"
                       : isThreadShared
                         ? "已将总结分享到群聊"
                         : linkedThread?.statusSummary || "已完成处理，点击查看详情";
@@ -724,8 +758,12 @@ export function GroupChatPanel({
                                   )}
                                 />
                               )}
-                              {member?.agentSource === "runtime" ||
-                              linkedThread?.agentSource === "runtime" ? (
+                              {isTeamCard ? (
+                                <span className="relative flex size-7 items-center justify-center rounded-full bg-gradient-to-br from-violet-600 to-indigo-600 text-white">
+                                  <UsersIcon aria-hidden="true" className="size-3.5" />
+                                </span>
+                              ) : member?.agentSource === "runtime" ||
+                                linkedThread?.agentSource === "runtime" ? (
                                 <span className="relative flex size-7 items-center justify-center rounded-full bg-background">
                                   <ProductBrandIcon
                                     hint={linkedThread?.brandHint ?? member?.brandHint}
@@ -768,9 +806,13 @@ export function GroupChatPanel({
                                   )}
                                   <span>
                                     {isThreadRunning
-                                      ? "执行中"
+                                      ? isTeamCard && effectiveSubtasks > 0
+                                        ? `${completedSubtasks}/${effectiveSubtasks}`
+                                        : "执行中"
                                       : isThreadFailed
-                                        ? "失败"
+                                        ? linkedThread?.teamPhase === "waiting_human"
+                                          ? "需处理"
+                                          : "失败"
                                         : isThreadShared
                                           ? "已分享"
                                           : "已完成"}
@@ -779,7 +821,7 @@ export function GroupChatPanel({
                               </div>
                               <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
                                 <span className="shrink-0 font-medium text-foreground/75">
-                                  {message.senderName}
+                                  {isTeamCard ? "Agent Team · Kova" : message.senderName}
                                 </span>
                                 <span>·</span>
                                 <span className="truncate">{liveStatus}</span>
@@ -787,10 +829,80 @@ export function GroupChatPanel({
                             </div>
 
                             <span className="inline-flex shrink-0 items-center gap-1 rounded-lg border bg-muted/40 px-2.5 py-1 text-[11px] font-medium text-foreground transition-colors hover:bg-muted">
-                              <span>进入会话</span>
+                              <span>{isTeamCard ? "协作空间" : "进入会话"}</span>
                               <ArrowRightIcon aria-hidden="true" className="size-3" />
                             </span>
                           </button>
+
+                          {isTeamCard && cardTeamTasks.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenThreadExplicit(message.threadId!)}
+                              className="mt-2.5 block w-full space-y-1.5 border-t pt-2.5 text-left"
+                            >
+                              {cardTeamTasks.slice(0, 4).map((task) => {
+                                const taskBusy =
+                                  task.status === "running" ||
+                                  task.status === "queued" ||
+                                  Boolean(streamingByTeamTask[task.id]);
+                                return (
+                                  <div
+                                    key={task.id}
+                                    className="flex items-center gap-2 text-[11px]"
+                                  >
+                                    {taskBusy ? (
+                                      <Loader2Icon
+                                        aria-hidden="true"
+                                        className="size-3 shrink-0 animate-spin text-violet-500"
+                                      />
+                                    ) : task.status === "completed" ? (
+                                      <CheckCircle2Icon
+                                        aria-hidden="true"
+                                        className="size-3 shrink-0 text-emerald-500"
+                                      />
+                                    ) : task.status === "failed" ? (
+                                      <AlertCircleIcon
+                                        aria-hidden="true"
+                                        className="size-3 shrink-0 text-destructive"
+                                      />
+                                    ) : (
+                                      <CircleIcon
+                                        aria-hidden="true"
+                                        className="size-3 shrink-0 text-muted-foreground/55"
+                                      />
+                                    )}
+                                    <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+                                      T{task.seq}
+                                    </span>
+                                    <span className="shrink-0 font-medium text-foreground/85">
+                                      {task.assigneeName}
+                                    </span>
+                                    <span className="min-w-0 flex-1 truncate text-muted-foreground">
+                                      {task.title}
+                                    </span>
+                                    <span className="shrink-0 text-[10px] text-muted-foreground/80">
+                                      {taskBusy
+                                        ? "执行中"
+                                        : task.status === "completed"
+                                          ? "完成"
+                                          : task.status === "failed"
+                                            ? "失败"
+                                            : task.status === "blocked"
+                                              ? "受阻"
+                                              : task.status === "cancelled"
+                                                ? "取消"
+                                                : "待开始"}
+                                    </span>
+                                  </div>
+                                );
+                              })}
+                              {cardTeamTasks.length > 4 && (
+                                <div className="pl-5 text-[10.5px] text-muted-foreground">
+                                  还有 {cardTeamTasks.length - 4} 项子任务…
+                                </div>
+                              )}
+                            </button>
+                          )}
                         </div>
                       </div>
                     </Fragment>
@@ -989,7 +1101,7 @@ export function GroupChatPanel({
                           <AvatarFallback
                             className={cn("text-[11px] font-semibold", getAvatarToneClass("agent"))}
                           >
-                            Pi
+                            {(streaming.agentName || "Kv").slice(0, 2)}
                           </AvatarFallback>
                         </Avatar>
                       }
@@ -1083,8 +1195,10 @@ export function GroupChatPanel({
         {/* Layout A: Compact Vertical Avatar Rail for Active / Completed Secondary Threads */}
         <RoomThreadRail
           threads={threads}
+          teamTasksByThread={teamTasksByThread}
           activeThreadId={activeThreadId}
           streamingByThread={streamingByThread}
+          streamingByTeamTask={streamingByTeamTask}
           onSelectThread={handleOpenThread}
         />
 
@@ -1094,7 +1208,11 @@ export function GroupChatPanel({
             aria-label={activeThread ? "二级会话工作区" : "群聊右侧协作面板"}
             className={cn(
               "hidden shrink-0 border-l bg-background/60 lg:flex lg:flex-col",
-              activeThread ? "w-[388px] xl:w-[440px]" : "w-[356px] xl:w-[392px]"
+              activeThread?.kind === "team"
+                ? "w-[440px] xl:w-[520px]"
+                : activeThread
+                  ? "w-[388px] xl:w-[440px]"
+                  : "w-[356px] xl:w-[392px]"
             )}
           >
             {sidePanelElement}

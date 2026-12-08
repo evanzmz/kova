@@ -14,6 +14,7 @@ import {
   publishWorkbenchEvent,
   touchMachineHeartbeat,
 } from "@/server/infra/realtime";
+import { getLocalCliDisplayName, isLocalCliProvider, type LocalCliProvider } from "@kova/protocol";
 import { resolveActiveSandboxDriver, resolveSandboxIdleTimeoutSeconds } from "@kova/sandbox";
 import { DEFAULT_LOCAL_USER_ID } from "@kova/storage";
 import type {
@@ -27,19 +28,12 @@ import type {
 } from "@/types/workbench";
 
 export interface ProbedCliPayload {
-  provider: "codex" | "claude" | "pi";
+  provider: LocalCliProvider;
   displayName?: string;
   binaryPath: string;
   version?: string;
   defaultModel?: string;
 }
-
-const PROVIDER_DEFAULT_LABEL: Record<RuntimeProvider, string> = {
-  "cloud-harness": "云端 Harness",
-  codex: "Codex CLI",
-  claude: "Claude Code",
-  pi: "Pi CLI",
-};
 
 function toIso(date: Date | string): string {
   return date instanceof Date ? date.toISOString() : new Date(date).toISOString();
@@ -393,13 +387,12 @@ export async function registerDaemonMachine(input: {
     }
   }
 
-  const validProviders = new Set(["codex", "claude", "pi"]);
-  const filteredClis = input.clis.filter((c) => validProviders.has(c.provider));
+  const filteredClis = input.clis.filter((c) => isLocalCliProvider(c.provider));
   const registeredRuntimes: AgentRuntimeItem[] = [];
 
   for (const cli of filteredClis) {
     const runtimeId = `rt-${machineId}-${cli.provider}`;
-    const label = cli.displayName?.trim() || PROVIDER_DEFAULT_LABEL[cli.provider];
+    const label = cli.displayName?.trim() || getLocalCliDisplayName(cli.provider);
 
     await db
       .insert(agentRuntimes)
@@ -443,13 +436,13 @@ export async function registerDaemonMachine(input: {
     });
   }
 
-  const keepProviders = filteredClis.map((c) => c.provider);
+  const keepProviders = new Set<string>(filteredClis.map((c) => c.provider));
   const existingRuntimes = await db
     .select()
     .from(agentRuntimes)
     .where(eq(agentRuntimes.machineId, machineId));
   for (const existing of existingRuntimes) {
-    if (!keepProviders.includes(existing.provider as "codex" | "claude" | "pi")) {
+    if (!keepProviders.has(existing.provider)) {
       await db.delete(agentRuntimes).where(eq(agentRuntimes.id, existing.id));
     }
   }
@@ -467,7 +460,8 @@ export async function registerDaemonMachine(input: {
 export async function recordDaemonHeartbeat(
   machineId: string,
   workspaceId: string,
-  runningCount: number
+  runningCount: number,
+  activeRunIds?: string[]
 ): Promise<boolean> {
   const [existing] = await db
     .select({
@@ -482,7 +476,7 @@ export async function recordDaemonHeartbeat(
   if (!existing) return false;
 
   const prevHb = (await getMachineHeartbeats([machineId])).get(machineId);
-  await touchMachineHeartbeat(machineId, runningCount);
+  await touchMachineHeartbeat(machineId, runningCount, activeRunIds);
 
   const shouldWriteDb =
     existing.status !== "online" ||

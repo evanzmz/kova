@@ -921,6 +921,52 @@ export async function summarizeThreadForRoomShare(params: {
   return fallbackLatest();
 }
 
+/**
+ * Condenses a long Agent Team worker deliverable into a concise handoff summary
+ * for downstream dependent tasks and the Kova Team Captain.
+ */
+export async function summarizeTeamTaskDeliverable(params: {
+  workspaceId: string;
+  taskSeq: number;
+  taskTitle: string;
+  assigneeName: string;
+  rawOutput: string;
+}): Promise<string> {
+  const trimmed = params.rawOutput.trim();
+  if (!trimmed) return "已完成执行（无文本输出）。";
+  if (trimmed.length <= 700) return trimmed;
+
+  const deterministicFallback = () =>
+    `${trimmed.slice(0, 480).trim()}\n…（已节选）…\n${trimmed.slice(-220).trim()}`;
+
+  try {
+    const stored = await getWorkspaceDecisionConfig(params.workspaceId);
+    const target = await resolveTextModelTarget(
+      params.workspaceId,
+      stored.mode === "text_llm" ? stored.textProviderId : null,
+      stored.mode === "text_llm" ? stored.textModelId : null
+    );
+    if (!target) return deterministicFallback();
+
+    const res = await callLightNoThinkingTextModel({
+      provider: target.provider,
+      modelDef: target.modelDef,
+      systemPrompt:
+        "你是多智能体协作摘要助手。请把队员的交付正文浓缩为 250~450 字的精炼中文交付摘要，务必保留：核心结论、关键文件路径/代码改动、验证结果、以及未解决风险。不要寒暄。",
+      userPrompt: `子任务 T${params.taskSeq}「${params.taskTitle}」（执行人：${params.assigneeName}）\n\n原始输出：\n${trimmed.slice(0, 6000)}`,
+      structuredRouting: false,
+      maxTokens: 420,
+      timeoutMs: 6500,
+    });
+    if (res.ok && res.text.trim()) {
+      return res.text.trim();
+    }
+  } catch {
+    // Fallback cleanly without blocking orchestration
+  }
+  return deterministicFallback();
+}
+
 export async function updateWorkspaceDecisionModelConfig(
   input: UpdateWorkspaceDecisionConfigInput
 ) {

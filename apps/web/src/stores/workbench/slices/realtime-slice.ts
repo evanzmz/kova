@@ -2,6 +2,7 @@ import type { ActiveRunSnapshot, WorkbenchRealtimeEvent } from "@/types/realtime
 import {
   activeAgentChatAbortControllers,
   activeRoomAbortControllers,
+  activeRoomTeamTaskAbortControllers,
   activeRoomThreadAbortControllers,
   activeSecretaryAbortControllers,
   activeTaskSessionAbortControllers,
@@ -230,8 +231,8 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
         set((state) => {
           if (!state.store?.rooms.some((r) => r.id === event.roomId)) return state;
           const current = state.streamingByRoom[event.roomId] ?? {
-            agentName: "Pi AI",
-            agentHandle: "pi",
+            agentName: "Kova",
+            agentHandle: "kova",
             content: "",
             thinking: "",
             toolCalls: [],
@@ -250,8 +251,8 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
         set((state) => {
           if (!state.store?.rooms.some((r) => r.id === event.roomId)) return state;
           const current = state.streamingByRoom[event.roomId] ?? {
-            agentName: "Pi AI",
-            agentHandle: "pi",
+            agentName: "Kova",
+            agentHandle: "kova",
             content: "",
             thinking: "",
             toolCalls: [],
@@ -273,8 +274,8 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
         set((state) => {
           if (!state.store?.rooms.some((r) => r.id === event.roomId)) return state;
           const current = state.streamingByRoom[event.roomId] ?? {
-            agentName: "Pi AI",
-            agentHandle: "pi",
+            agentName: "Kova",
+            agentHandle: "kova",
             content: "",
             toolCalls: [],
           };
@@ -473,6 +474,130 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
         });
         break;
 
+      // --- Room Agent Team Subtasks ---
+      case "room_team_task_created":
+      case "room_team_task_updated":
+        set((state) => {
+          if (!state.store || !state.store.rooms.some((r) => r.id === event.roomId)) return state;
+          const existing = state.store.teamTasksByThread?.[event.threadId] ?? [];
+          const has = existing.some((t) => t.id === event.task.id);
+          const nextList = has
+            ? existing.map((t) => (t.id === event.task.id ? event.task : t))
+            : [...existing, event.task].sort((a, b) => a.seq - b.seq);
+          return {
+            store: {
+              ...state.store,
+              teamTasksByThread: {
+                ...(state.store.teamTasksByThread ?? {}),
+                [event.threadId]: nextList,
+              },
+            },
+          };
+        });
+        break;
+
+      case "room_team_task_stream_start":
+        if (activeRoomTeamTaskAbortControllers.has(event.taskId)) break;
+        set((state) => {
+          if (!state.store?.rooms.some((r) => r.id === event.roomId)) return state;
+          return {
+            errorByRoomTeamTask: { ...state.errorByRoomTeamTask, [event.taskId]: null },
+            streamingByRoomTeamTask: {
+              ...state.streamingByRoomTeamTask,
+              [event.taskId]: {
+                agentName: event.agentName,
+                agentHandle: event.agentHandle,
+                modelLabel: event.modelLabel,
+                content: state.streamingByRoomTeamTask[event.taskId]?.content ?? "",
+                thinking: state.streamingByRoomTeamTask[event.taskId]?.thinking ?? "",
+                toolCalls: state.streamingByRoomTeamTask[event.taskId]?.toolCalls ?? [],
+              },
+            },
+          };
+        });
+        break;
+
+      case "room_team_task_stream_delta":
+        if (activeRoomTeamTaskAbortControllers.has(event.taskId)) break;
+        set((state) => {
+          if (!state.store?.rooms.some((r) => r.id === event.roomId)) return state;
+          const current = state.streamingByRoomTeamTask[event.taskId] ?? {
+            agentName: "Agent",
+            agentHandle: "agent",
+            content: "",
+            thinking: "",
+            toolCalls: [],
+          };
+          return {
+            streamingByRoomTeamTask: {
+              ...state.streamingByRoomTeamTask,
+              [event.taskId]: { ...current, content: current.content + event.text },
+            },
+          };
+        });
+        break;
+
+      case "room_team_task_stream_thinking":
+        if (activeRoomTeamTaskAbortControllers.has(event.taskId)) break;
+        set((state) => {
+          if (!state.store?.rooms.some((r) => r.id === event.roomId)) return state;
+          const current = state.streamingByRoomTeamTask[event.taskId] ?? {
+            agentName: "Agent",
+            agentHandle: "agent",
+            content: "",
+            thinking: "",
+            toolCalls: [],
+          };
+          return {
+            streamingByRoomTeamTask: {
+              ...state.streamingByRoomTeamTask,
+              [event.taskId]: {
+                ...current,
+                thinking: (current.thinking ?? "") + event.text,
+              },
+            },
+          };
+        });
+        break;
+
+      case "room_team_task_stream_tool":
+        if (activeRoomTeamTaskAbortControllers.has(event.taskId)) break;
+        set((state) => {
+          if (!state.store?.rooms.some((r) => r.id === event.roomId)) return state;
+          const current = state.streamingByRoomTeamTask[event.taskId] ?? {
+            agentName: "Agent",
+            agentHandle: "agent",
+            content: "",
+            thinking: "",
+            toolCalls: [],
+          };
+          return {
+            streamingByRoomTeamTask: {
+              ...state.streamingByRoomTeamTask,
+              [event.taskId]: {
+                ...current,
+                toolCalls: upsertToolCallTrace(current.toolCalls, event.trace),
+              },
+            },
+          };
+        });
+        break;
+
+      case "room_team_task_stream_end":
+        if (activeRoomTeamTaskAbortControllers.has(event.taskId)) break;
+        set((state) => {
+          if (!state.store?.rooms.some((r) => r.id === event.roomId)) return state;
+          const nextStreaming = { ...state.streamingByRoomTeamTask };
+          delete nextStreaming[event.taskId];
+          return {
+            streamingByRoomTeamTask: nextStreaming,
+            errorByRoomTeamTask: event.error
+              ? { ...state.errorByRoomTeamTask, [event.taskId]: event.error }
+              : state.errorByRoomTeamTask,
+          };
+        });
+        break;
+
       // --- Tasks & Task Sessions ---
       case "task_created":
         set((state) => {
@@ -601,8 +726,8 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
         if (activeTaskSessionAbortControllers.has(event.sessionId)) break;
         set((state) => {
           const current = state.streamingByTaskSession[event.sessionId] ?? {
-            agentName: "Pi AI",
-            agentHandle: "pi",
+            agentName: "Kova",
+            agentHandle: "kova",
             content: "",
             thinking: "",
             toolCalls: [],
@@ -620,8 +745,8 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
         if (activeTaskSessionAbortControllers.has(event.sessionId)) break;
         set((state) => {
           const current = state.streamingByTaskSession[event.sessionId] ?? {
-            agentName: "Pi AI",
-            agentHandle: "pi",
+            agentName: "Kova",
+            agentHandle: "kova",
             content: "",
             thinking: "",
             toolCalls: [],
@@ -642,8 +767,8 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
         if (activeTaskSessionAbortControllers.has(event.sessionId)) break;
         set((state) => {
           const current = state.streamingByTaskSession[event.sessionId] ?? {
-            agentName: "Pi AI",
-            agentHandle: "pi",
+            agentName: "Kova",
+            agentHandle: "kova",
             content: "",
             toolCalls: [],
           };
@@ -1020,6 +1145,7 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
             set((state) => {
               const nextRoomStreaming = { ...state.streamingByRoom };
               const nextRoomThreadStreaming = { ...state.streamingByRoomThread };
+              const nextTeamTaskStreaming = { ...state.streamingByRoomTeamTask };
               const nextTaskStreaming = { ...state.streamingByTaskSession };
               const nextSecretaryStreaming = { ...state.streamingBySecretary };
               const nextAgentChatStreaming = { ...state.streamingByAgentChat };
@@ -1042,6 +1168,11 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
                   !nextRoomThreadStreaming[run.targetId]
                 ) {
                   nextRoomThreadStreaming[run.targetId] = draft;
+                } else if (
+                  run.scopeType === "room_team_task" &&
+                  !nextTeamTaskStreaming[run.targetId]
+                ) {
+                  nextTeamTaskStreaming[run.targetId] = draft;
                 } else if (run.scopeType === "task_session" && !nextTaskStreaming[run.targetId]) {
                   nextTaskStreaming[run.targetId] = draft;
                 } else if (run.scopeType === "secretary" && !nextSecretaryStreaming[run.targetId]) {
@@ -1056,6 +1187,7 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
               return {
                 streamingByRoom: nextRoomStreaming,
                 streamingByRoomThread: nextRoomThreadStreaming,
+                streamingByRoomTeamTask: nextTeamTaskStreaming,
                 streamingByTaskSession: nextTaskStreaming,
                 streamingBySecretary: nextSecretaryStreaming,
                 streamingByAgentChat: nextAgentChatStreaming,

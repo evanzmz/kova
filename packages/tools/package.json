@@ -12,6 +12,10 @@
     ".": {
       "types": "./src/index.ts",
       "default": "./dist/index.js"
+    },
+    "./pi-extension": {
+      "types": "./src/pi-extension.ts",
+      "default": "./dist/pi-extension.js"
     }
   },
   "scripts": {

@@ -1,4 +1,6 @@
 import { NextResponse } from "next/server";
+import { getLocalCliDisplayName } from "@kova/protocol";
+import { makeLocalRuntimeSessionKey } from "@/server/agent/local-bridge";
 import { updateHarnessSessionMeta } from "@/server/agent/sessions-repo";
 import { appendAgentChatMessage, getAgentRecord } from "@/server/domains/agents/repo";
 import { parseAgentChatTargetKey } from "@/server/domains/agents/service";
@@ -11,10 +13,17 @@ import { appendRoomMessage, getRoomMessageRecord } from "@/server/domains/rooms/
 import { dispatchQueuedRoomFollowUp } from "@/server/domains/rooms/service";
 import {
   appendRoomThreadMessage,
+  getRoomTeamTaskRecord,
   getRoomThreadRecord,
+  updateRoomTeamTaskRecord,
   updateRoomThreadRecord,
 } from "@/server/domains/rooms/threads-repo";
-import { finishAgentRun, getAgentRunById } from "@/server/domains/runtimes";
+import { onTeamCaptainSettled, onTeamTaskSettled } from "@/server/domains/rooms/team-orchestrator";
+import {
+  finishAgentRun,
+  getAgentRunById,
+  getAgentRuntimeWithMachine,
+} from "@/server/domains/runtimes";
 import { touchCloudSandboxActivity } from "@/server/domains/sandboxes/service";
 import { appendSecretaryMessage } from "@/server/domains/secretary/repo";
 import { appendTaskSessionMessage } from "@/server/domains/tasks/repo";
@@ -23,6 +32,7 @@ import { authenticateDaemonRequest } from "@/server/infra/daemon-auth";
 import {
   makeAgentChatScopeKey,
   makeRoomScopeKey,
+  makeRoomTeamTaskScopeKey,
   makeRoomThreadScopeKey,
   makeSecretaryScopeKey,
   makeTaskSessionScopeKey,
@@ -72,15 +82,25 @@ export async function POST(
         ? makeTaskSessionScopeKey(run.scopeId)
         : run.scopeType === "room_thread"
           ? makeRoomThreadScopeKey(run.scopeId)
-          : run.scopeType === "secretary"
-            ? makeSecretaryScopeKey(run.scopeId, run.userId)
-            : run.scopeType === "agent_chat"
-              ? makeAgentChatScopeKey(run.workspaceId, run.userId || "user-me", run.scopeId)
-              : makeRoomScopeKey(run.scopeId);
+          : run.scopeType === "room_team_task"
+            ? makeRoomTeamTaskScopeKey(run.scopeId)
+            : run.scopeType === "secretary"
+              ? makeSecretaryScopeKey(run.scopeId, run.userId)
+              : run.scopeType === "agent_chat"
+                ? makeAgentChatScopeKey(run.workspaceId, run.userId || "user-me", run.scopeId)
+                : makeRoomScopeKey(run.scopeId);
 
-    await updateHarnessSessionMeta(scopeKey, {
+    const runtimeWithMachine = await getAgentRuntimeWithMachine(run.runtimeId);
+    const harnessSessionKey =
+      runtimeWithMachine?.machine.kind === "local"
+        ? makeLocalRuntimeSessionKey(scopeKey, run.runtimeId)
+        : scopeKey;
+
+    await updateHarnessSessionMeta(harnessSessionKey, {
       externalSessionId: body.externalSessionId,
       lastModelLabel: body.modelLabel,
+      scopeType: run.scopeType,
+      workspaceId: run.workspaceId,
     });
 
     const text = body.content?.trim();
@@ -88,11 +108,9 @@ export async function POST(
     const toolCalls = Array.isArray(body.toolCalls) ? body.toolCalls : [];
     const providerLabel =
       body.agentName ??
-      (run.provider === "codex"
-        ? "Codex"
-        : run.provider === "claude"
-          ? "Claude Code"
-          : "云端 Harness");
+      (runtimeWithMachine?.machine.kind === "local"
+        ? getLocalCliDisplayName(run.provider)
+        : "云端 Harness");
 
     const runArtifacts = await listWorkspaceFilesByRunId(run.workspaceId, run.id);
     const artifactAttachments = runArtifacts.map(toMessageAttachment);
@@ -228,11 +246,89 @@ export async function POST(
         targetKey: run.scopeId,
         error: finalStatus === "failed" ? body.error || "执行失败" : undefined,
       });
+    } else if (run.scopeType === "room_team_task") {
+      const teamTask = await getRoomTeamTaskRecord(run.scopeId);
+      if (teamTask) {
+        if (text || toolCalls.length > 0 || artifactAttachments.length > 0) {
+          const workerMsg = await appendRoomThreadMessage(teamTask.threadId, {
+            teamTaskId: teamTask.id,
+            messageKind: "chat",
+            senderId: run.agentId || teamTask.assigneeMemberId,
+            senderName: run.agentName || teamTask.assigneeName,
+            senderHandle: run.agentHandle || teamTask.assigneeHandle,
+            senderKind: "agent",
+            content: text || "已完成执行。",
+            thinking,
+            attachments: artifactAttachments.length > 0 ? artifactAttachments : undefined,
+            toolCalls: toolCalls.length > 0 ? toolCalls : undefined,
+            modelLabel: body.modelLabel ?? (run.provider !== "pi" ? run.provider : "云端 Harness"),
+          });
+
+          if (runArtifacts.length > 0) {
+            await bindFilesToContext(
+              run.workspaceId,
+              runArtifacts.map((f) => f.id),
+              { messageId: workerMsg.id }
+            );
+          }
+
+          await publishWorkbenchEvent({
+            type: "room_thread_message_added",
+            roomId: teamTask.roomId,
+            threadId: teamTask.threadId,
+            message: workerMsg,
+          });
+        }
+
+        const artifactPaths = runArtifacts.map((a) => a.sandboxPath);
+
+        if (finalStatus !== "completed") {
+          const failedOrCancelled = await updateRoomTeamTaskRecord(teamTask.id, {
+            status: finalStatus,
+            statusSummary: finalStatus === "cancelled" ? "已停止执行" : body.error || "执行失败",
+            error: finalStatus === "failed" ? body.error || "执行失败" : null,
+            finishedAt: new Date(),
+          });
+          if (failedOrCancelled) {
+            await publishWorkbenchEvent({
+              type: "room_team_task_updated",
+              roomId: teamTask.roomId,
+              threadId: teamTask.threadId,
+              task: failedOrCancelled,
+            });
+          }
+        }
+
+        await releaseAgentRunLock(scopeKey);
+        await publishWorkbenchEvent({
+          type: "room_team_task_stream_end",
+          roomId: teamTask.roomId,
+          threadId: teamTask.threadId,
+          taskId: teamTask.id,
+          error: finalStatus === "failed" ? body.error || "执行失败" : undefined,
+        });
+
+        await onTeamTaskSettled(
+          teamTask.id,
+          finalStatus,
+          finalStatus === "completed" ? text || "已完成执行。" : body.error || "执行失败",
+          artifactPaths
+        ).catch((err) => {
+          console.warn(
+            "[kova-team] onTeamTaskSettled failed:",
+            err instanceof Error ? err.message : String(err)
+          );
+        });
+      } else {
+        await releaseAgentRunLock(scopeKey);
+      }
     } else if (run.scopeType === "room_thread") {
       const thread = await getRoomThreadRecord(run.scopeId);
       if (thread) {
         if (text || toolCalls.length > 0 || artifactAttachments.length > 0) {
           const threadMessage = await appendRoomThreadMessage(thread.id, {
+            teamTaskId: undefined,
+            messageKind: thread.kind === "team" ? "chat" : "chat",
             senderId: run.agentId || thread.agentMemberId,
             senderName: run.agentName || thread.agentName,
             senderHandle: run.agentHandle || thread.agentHandle,
@@ -260,36 +356,45 @@ export async function POST(
           });
         }
 
-        const summaryLine =
-          finalStatus === "failed"
-            ? body.error || "执行失败"
-            : finalStatus === "cancelled"
-              ? "已停止执行"
-              : toolCalls.length > 0
-                ? `已完成处理 · 执行了 ${toolCalls.length} 个工具`
-                : "已完成处理";
-
-        const updatedThread = await updateRoomThreadRecord(thread.id, {
-          status: finalStatus,
-          statusSummary: summaryLine,
-          error: finalStatus === "failed" ? body.error || "执行失败" : null,
-          finishedAt: new Date(),
-        });
-
         await releaseAgentRunLock(scopeKey);
-        if (updatedThread) {
-          await publishWorkbenchEvent({
-            type: "room_thread_updated",
-            roomId: thread.roomId,
-            thread: updatedThread,
-          });
-        }
         await publishWorkbenchEvent({
           type: "room_thread_stream_end",
           roomId: thread.roomId,
           threadId: thread.id,
           error: finalStatus === "failed" ? body.error || "执行失败" : undefined,
         });
+
+        if (thread.kind === "team") {
+          await onTeamCaptainSettled(thread.id, finalStatus, body.error).catch((err) => {
+            console.warn(
+              "[kova-team] onTeamCaptainSettled failed:",
+              err instanceof Error ? err.message : String(err)
+            );
+          });
+        } else {
+          const summaryLine =
+            finalStatus === "failed"
+              ? body.error || "执行失败"
+              : finalStatus === "cancelled"
+                ? "已停止执行"
+                : toolCalls.length > 0
+                  ? `已完成处理 · 执行了 ${toolCalls.length} 个工具`
+                  : "已完成处理";
+
+          const updatedThread = await updateRoomThreadRecord(thread.id, {
+            status: finalStatus,
+            statusSummary: summaryLine,
+            error: finalStatus === "failed" ? body.error || "执行失败" : null,
+            finishedAt: new Date(),
+          });
+          if (updatedThread) {
+            await publishWorkbenchEvent({
+              type: "room_thread_updated",
+              roomId: thread.roomId,
+              thread: updatedThread,
+            });
+          }
+        }
       } else {
         await releaseAgentRunLock(scopeKey);
       }

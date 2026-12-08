@@ -6,7 +6,10 @@ import {
   requireWorkspaceMember,
 } from "@/server/domains/auth/session";
 import { getRoomRecord } from "@/server/domains/rooms/repo";
-import { listRoomThreadsByRoom } from "@/server/domains/rooms/threads-repo";
+import {
+  listRoomTeamTasksGroupedByThreads,
+  listRoomThreadsByRoom,
+} from "@/server/domains/rooms/threads-repo";
 
 export async function GET(
   _request: Request,
@@ -23,7 +26,12 @@ export async function GET(
     requireRoomMember(room, user.id);
 
     const threads = await listRoomThreadsByRoom(room.id);
-    return NextResponse.json({ threads }, { headers: { "Cache-Control": "no-store" } });
+    const teamIds = threads.filter((t) => t.kind === "team").map((t) => t.id);
+    const tasksByThread = await listRoomTeamTasksGroupedByThreads(teamIds);
+    return NextResponse.json(
+      { threads, tasksByThread },
+      { headers: { "Cache-Control": "no-store" } }
+    );
   } catch (error) {
     return authErrorResponse(error, "加载群聊会话列表失败");
   }

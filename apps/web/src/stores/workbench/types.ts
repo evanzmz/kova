@@ -105,6 +105,8 @@ export interface WorkbenchStoreState {
   draftsByRoomThread: Record<string, ComposerValue>;
   streamingByRoomThread: Record<string, StreamingDraftState>;
   errorByRoomThread: Record<string, string | null>;
+  streamingByRoomTeamTask: Record<string, StreamingDraftState>;
+  errorByRoomTeamTask: Record<string, string | null>;
   draftsByTaskSession: Record<string, ComposerValue>;
   streamingByTaskSession: Record<string, StreamingDraftState>;
   errorByTaskSession: Record<string, string | null>;

@@ -26,6 +26,7 @@ import {
   type CloudSandboxDriver,
 } from "@kova/sandbox";
 import { syncWorkspaceProvidersToPiAgentVolume } from "@/server/domains/providers/pi-sync";
+import { hasActiveTeamThreadForTenant } from "@/server/domains/rooms/threads-repo";
 import { DEFAULT_LOCAL_USER_ID, type TenantStorageContext } from "@kova/storage";
 import {
   findSandboxInstanceByMachineId,
@@ -649,9 +650,14 @@ export async function reapIdleCloudSandboxes(): Promise<{
       continue;
     }
 
-    // Never release while a prompt is still running inside the sandbox
-    if (inst.machineId && (await hasActiveRunsForMachine(inst.machineId))) {
-      await touchSandboxInstanceActivityByMachine(inst.machineId);
+    // Never release while a prompt or an active Agent Team is running for this tenant
+    if (
+      (inst.machineId && (await hasActiveRunsForMachine(inst.machineId))) ||
+      (await hasActiveTeamThreadForTenant(inst.workspaceId, inst.userId))
+    ) {
+      if (inst.machineId) {
+        await touchSandboxInstanceActivityByMachine(inst.machineId);
+      }
       continue;
     }
 

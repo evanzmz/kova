@@ -2,8 +2,13 @@ import path from "node:path";
 import { NextResponse } from "next/server";
 import { authenticateDaemonRequest } from "@/server/infra/daemon-auth";
 import { publishWorkbenchEvent } from "@/server/infra/realtime";
-import { getAgentRunById } from "@/server/domains/runtimes";
-import { getRoomThreadRecord, updateRoomThreadRecord } from "@/server/domains/rooms/threads-repo";
+import { getAgentRunById, touchAgentRunEventActivity } from "@/server/domains/runtimes";
+import {
+  getRoomTeamTaskRecord,
+  getRoomThreadRecord,
+  updateRoomTeamTaskRecord,
+  updateRoomThreadRecord,
+} from "@/server/domains/rooms/threads-repo";
 import { addTaskAssetRecord } from "@/server/domains/tasks/repo";
 import {
   extractTextDelta,
@@ -34,9 +39,10 @@ export async function POST(
     const body = (await request.json()) as { events?: DaemonEventInput[] };
     const events = Array.isArray(body.events) ? body.events : [];
 
-    // Keep Cloud Harness sandbox TTL alive while streaming
+    // Keep Cloud Harness sandbox TTL alive & update Watchdog inactivity timestamp while streaming
     if (events.length > 0) {
       void touchCloudSandboxActivity(run.machineId);
+      void touchAgentRunEventActivity(run.id);
     }
 
     for (const rawEvent of events) {
@@ -156,13 +162,80 @@ export async function POST(
           if (trace.status === "running") {
             const cleanTool = trace.name.replace(/^mcp__kova__/, "");
             const updatedThread = await updateRoomThreadRecord(thread.id, {
-              statusSummary: `正在执行 ${cleanTool}…`,
+              statusSummary:
+                thread.kind === "team"
+                  ? cleanTool.startsWith("kova_team_")
+                    ? "Kova 队长正在调度协作分工…"
+                    : `Kova 正在执行 ${cleanTool}…`
+                  : `正在执行 ${cleanTool}…`,
             });
             if (updatedThread) {
               await publishWorkbenchEvent({
                 type: "room_thread_updated",
                 roomId: thread.roomId,
                 thread: updatedThread,
+              });
+            }
+          }
+        }
+      } else if (run.scopeType === "room_team_task") {
+        const teamTask = await getRoomTeamTaskRecord(run.scopeId);
+        if (!teamTask) continue;
+        if (normalized.type === "agent_start") {
+          await publishWorkbenchEvent({
+            type: "room_team_task_stream_start",
+            roomId: teamTask.roomId,
+            threadId: teamTask.threadId,
+            taskId: teamTask.id,
+            agentName: run.agentName || teamTask.assigneeName,
+            agentHandle: run.agentHandle || teamTask.assigneeHandle,
+            modelLabel: normalized.modelLabel,
+          });
+          continue;
+        }
+        const delta = extractTextDelta(normalized);
+        if (delta) {
+          await publishWorkbenchEvent({
+            type: "room_team_task_stream_delta",
+            roomId: teamTask.roomId,
+            threadId: teamTask.threadId,
+            taskId: teamTask.id,
+            text: delta,
+          });
+          continue;
+        }
+        const thinkingDelta = extractThinkingDelta(normalized);
+        if (thinkingDelta) {
+          await publishWorkbenchEvent({
+            type: "room_team_task_stream_thinking",
+            roomId: teamTask.roomId,
+            threadId: teamTask.threadId,
+            taskId: teamTask.id,
+            text: thinkingDelta,
+          });
+          continue;
+        }
+        const trace = extractToolTrace(normalized);
+        if (trace) {
+          await publishWorkbenchEvent({
+            type: "room_team_task_stream_tool",
+            roomId: teamTask.roomId,
+            threadId: teamTask.threadId,
+            taskId: teamTask.id,
+            trace,
+          });
+          if (trace.status === "running") {
+            const cleanTool = trace.name.replace(/^mcp__kova__/, "");
+            const updatedTask = await updateRoomTeamTaskRecord(teamTask.id, {
+              status: "running",
+              statusSummary: `正在执行 ${cleanTool}…`,
+            });
+            if (updatedTask) {
+              await publishWorkbenchEvent({
+                type: "room_team_task_updated",
+                roomId: teamTask.roomId,
+                threadId: teamTask.threadId,
+                task: updatedTask,
               });
             }
           }

@@ -2,6 +2,9 @@ export interface JsonSchemaProperty {
   type: "string" | "number" | "boolean" | "object" | "array";
   description?: string;
   enum?: readonly string[];
+  items?: JsonSchemaProperty;
+  properties?: Record<string, JsonSchemaProperty>;
+  required?: readonly string[];
 }
 
 export interface KovaToolInputSchema {
@@ -33,6 +36,8 @@ export interface KovaToolDefinition {
   category: "builtin" | "custom";
   /** Optional connector toggle ID (`workspace-ops`, `workspace-files`, etc.). */
   connectorId?: string;
+  /** When true, only exposed if `enabledConnectorIds` explicitly includes `connectorId`. */
+  optInOnly?: boolean;
   inputSchema: KovaToolInputSchema;
   execute: (args: Record<string, unknown>, ctx: KovaToolContext) => Promise<KovaToolResult>;
 }

@@ -1,4 +1,10 @@
-import type { ExecutionSurface, MessageAttachment, TaskPriority, TaskStatus } from "@kova/protocol";
+import type {
+  ExecutionSurface,
+  MessageAttachment,
+  TaskPriority,
+  TaskStatus,
+  TeamMemberSnapshot,
+} from "@kova/protocol";
 
 export type ContextSurface = ExecutionSurface;
 
@@ -71,6 +77,8 @@ export interface RoomThreadContextInput {
   threadId: string;
   threadTitle: string;
   isFirstTurn: boolean;
+  isTeamCaptain?: boolean;
+  teamRoster?: TeamMemberSnapshot[];
   agentName?: string;
   agentHandle?: string;
   agentRole?: string;
@@ -79,6 +87,42 @@ export interface RoomThreadContextInput {
   localMachineName?: string;
   userContent: string;
   roomBackgroundMessages?: ContextMessageItem[];
+  attachments?: MessageAttachment[];
+  enabledConnectorIds?: string[] | null;
+  budget?: ContextBudgetPolicy;
+}
+
+export interface RoomTeamTaskDependencyDeliverable {
+  seq: number;
+  title: string;
+  assigneeName: string;
+  assigneeHandle: string;
+  status: string;
+  resultSummary: string;
+  artifactPaths?: string[];
+}
+
+export interface RoomTeamTaskContextInput {
+  roomId: string;
+  roomName: string;
+  roomDescription?: string;
+  roomAnnouncement?: string;
+  threadId: string;
+  threadTitle: string;
+  taskId: string;
+  taskSeq: number;
+  taskTitle: string;
+  taskBrief: string;
+  isFirstTurn: boolean;
+  agentName: string;
+  agentHandle: string;
+  agentRole?: string;
+  customSystemPrompt?: string;
+  isLocalRuntime?: boolean;
+  localMachineName?: string;
+  originalUserGoal: string;
+  upstreamDeliverables?: RoomTeamTaskDependencyDeliverable[];
+  userContent: string;
   attachments?: MessageAttachment[];
   enabledConnectorIds?: string[] | null;
   budget?: ContextBudgetPolicy;

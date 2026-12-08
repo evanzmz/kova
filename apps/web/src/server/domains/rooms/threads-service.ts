@@ -19,10 +19,18 @@ import {
 import {
   appendRoomThreadMessage,
   createRoomThreadRecord,
+  getRawRoomThreadRow,
+  getRoomTeamTaskRecord,
   getRoomThreadInRoom,
+  listRoomTeamTasksByThread,
   listRoomThreadMessages,
+  updateRoomTeamTaskRecord,
   updateRoomThreadRecord,
 } from "@/server/domains/rooms/threads-repo";
+import {
+  formatTeamBoardDigestForCaptain,
+  KOVA_CAPTAIN_MEMBER,
+} from "@/server/domains/rooms/team-orchestrator";
 import {
   acquireAgentRunLock,
   publishWorkbenchEvent,
@@ -30,9 +38,14 @@ import {
   updateAgentRunSnapshot,
 } from "@/server/infra/realtime";
 import { createSseResponse } from "@/server/infra/sse";
-import { compileRoomThreadContext, type ContextMessageItem } from "@kova/context-engine";
+import {
+  compileRoomTeamTaskContext,
+  compileRoomThreadContext,
+  type ContextMessageItem,
+} from "@kova/context-engine";
 import {
   getDefaultConnectorIdsForSurface,
+  TEAM_CAPTAIN_CONNECTOR_ID,
   type AuthUser,
   type MessageAttachment,
   type ThinkingLevel,
@@ -286,9 +299,19 @@ export async function createRoomThreadMessageStreamResponse(params: {
   if (!room) return Response.json({ error: "群聊不存在" }, { status: 404 });
   if (!thread) return Response.json({ error: "二级会话不存在" }, { status: 404 });
 
-  const targetMember =
-    room.members.find((m) => m.id === thread.agentMemberId) ?? pickDefaultRoomAgent(room);
-  const profile = await resolveAgentExecutionProfile(targetMember, thread.runtimeId);
+  const isTeam = thread.kind === "team";
+  const targetMember = isTeam
+    ? KOVA_CAPTAIN_MEMBER
+    : (room.members.find((m) => m.id === thread.agentMemberId) ?? pickDefaultRoomAgent(room));
+  const profile = isTeam
+    ? {
+        member: KOVA_CAPTAIN_MEMBER,
+        runtimeId: null,
+        isLocalRuntime: false,
+        agentRole: KOVA_CAPTAIN_MEMBER.role,
+        initialModelLabel: "正在唤醒云端 Harness 沙箱…",
+      }
+    : await resolveAgentExecutionProfile(targetMember, thread.runtimeId);
 
   const runId = randomUUID();
   const startedAt = new Date().toISOString();
@@ -328,7 +351,8 @@ export async function createRoomThreadMessageStreamResponse(params: {
 
   const runningThread = await updateRoomThreadRecord(thread.id, {
     status: "running",
-    statusSummary: "继续处理中…",
+    ...(isTeam ? { teamPhase: "reviewing" as const, captainWakePending: false } : {}),
+    statusSummary: isTeam ? "Kova 队长正在响应指令…" : "继续处理中…",
     error: null,
     finishedAt: null,
     startedAt: new Date(),
@@ -353,8 +377,19 @@ export async function createRoomThreadMessageStreamResponse(params: {
     send("user_message", userMsg);
 
     try {
-      const effectiveConnectors =
+      const baseConnectors =
         params.enabledConnectorIds ?? getDefaultConnectorIdsForSurface("room_thread");
+      const effectiveConnectors = isTeam
+        ? Array.from(new Set([...baseConnectors, TEAM_CAPTAIN_CONNECTOR_ID]))
+        : baseConnectors.filter((id) => id !== TEAM_CAPTAIN_CONNECTOR_ID);
+
+      let promptTurnContent = `[${params.user.name}]: ${content || "请查看并分析我随消息上传的附件。"}`;
+      if (isTeam) {
+        const boardTasks = await listRoomTeamTasksByThread(thread.id);
+        const digest = formatTeamBoardDigestForCaptain(boardTasks);
+        promptTurnContent = `${digest}\n\n[用户最新指令 — ${params.user.name}]: ${content || "请查看并分析我随消息上传的附件。"}`;
+      }
+
       const compiled = compileRoomThreadContext({
         roomId: room.id,
         roomName: room.name,
@@ -363,13 +398,15 @@ export async function createRoomThreadMessageStreamResponse(params: {
         threadId: thread.id,
         threadTitle: thread.title,
         isFirstTurn: false,
+        isTeamCaptain: isTeam,
+        teamRoster: isTeam ? thread.teamMembers : undefined,
         agentName: profile.member.name,
         agentHandle: profile.member.handle,
         agentRole: profile.agentRole,
         customSystemPrompt: profile.customSystemPrompt,
         isLocalRuntime: profile.isLocalRuntime,
         localMachineName: profile.localMachineName,
-        userContent: `[${params.user.name}]: ${content || "请查看并分析我随消息上传的附件。"}`,
+        userContent: promptTurnContent,
         attachments: attachments.length > 0 ? attachments : undefined,
         enabledConnectorIds: effectiveConnectors,
       });
@@ -459,6 +496,258 @@ export async function createRoomThreadMessageStreamResponse(params: {
     } finally {
       if (!handedOff) {
         await releaseAgentRunLock(thread.scopeKey, runId);
+      }
+    }
+  });
+}
+
+/**
+ * Sends a direct follow-up message from a human user to a specific Worker subtask inside an Agent Team.
+ */
+export async function createTeamTaskMessageStreamResponse(params: {
+  roomId: string;
+  threadId: string;
+  taskId: string;
+  user: AuthUser;
+  content: string;
+  attachmentFileIds?: string[];
+  modelOverride?: { providerId?: string; modelId?: string } | null;
+  thinkingLevel?: ThinkingLevel;
+  enabledConnectorIds?: string[] | null;
+  signal: AbortSignal;
+}): Promise<Response> {
+  const content = params.content.trim();
+  const attachmentFileIds = Array.isArray(params.attachmentFileIds)
+    ? params.attachmentFileIds.filter(
+        (id): id is string => typeof id === "string" && id.trim().length > 0
+      )
+    : [];
+  if (!content && attachmentFileIds.length === 0) {
+    return Response.json({ error: "消息内容与附件不能同时为空" }, { status: 400 });
+  }
+
+  const [room, rawThread, task] = await Promise.all([
+    getRoomRecord(params.roomId),
+    getRawRoomThreadRow(params.threadId),
+    getRoomTeamTaskRecord(params.taskId),
+  ]);
+  if (!room) return Response.json({ error: "群聊不存在" }, { status: 404 });
+  if (!rawThread || rawThread.roomId !== room.id || rawThread.kind !== "team") {
+    return Response.json({ error: "协作会话不存在" }, { status: 404 });
+  }
+  if (!task || task.threadId !== rawThread.id) {
+    return Response.json({ error: "子任务不存在" }, { status: 404 });
+  }
+
+  const roomMember = room.members.find(
+    (m) =>
+      m.id === task.assigneeMemberId || m.handle.toLowerCase() === task.assigneeHandle.toLowerCase()
+  ) ?? {
+    id: task.assigneeMemberId,
+    handle: task.assigneeHandle,
+    name: task.assigneeName,
+    kind: "agent" as const,
+    avatarText: task.avatarText || task.assigneeName.slice(0, 2),
+    avatarTone: task.avatarTone ?? "blue",
+    agentSource: task.assigneeSource ?? "default",
+    runtimeId: task.runtimeId,
+    brandHint: task.brandHint,
+  };
+  const profile = await resolveAgentExecutionProfile(roomMember, task.runtimeId ?? null);
+
+  const runId = randomUUID();
+  const startedAt = new Date().toISOString();
+  const acquired = await acquireAgentRunLock(task.scopeKey, runId, {
+    scopeKey: task.scopeKey,
+    scopeType: "room_team_task",
+    targetId: task.id,
+    agentName: profile.member.name,
+    agentHandle: profile.member.handle,
+    modelLabel: profile.initialModelLabel,
+    startedAt,
+  });
+  if (!acquired) {
+    return Response.json(
+      { error: "该队员当前正在执行中，请稍候或先中止该子任务" },
+      { status: 409 }
+    );
+  }
+
+  const messageId = `rtm-${randomUUID().slice(0, 8)}`;
+  const attachments = await resolveAndBindMessageAttachments({
+    workspaceId: room.workspaceId,
+    fileIds: attachmentFileIds,
+    roomId: room.id,
+    messageId,
+  });
+
+  const userMsg = await appendRoomThreadMessage(rawThread.id, {
+    id: messageId,
+    teamTaskId: task.id,
+    messageKind: "chat",
+    senderId: params.user.id,
+    senderName: params.user.name,
+    senderHandle: params.user.handle,
+    senderKind: "human",
+    content,
+    attachments: attachments.length > 0 ? attachments : undefined,
+  });
+
+  const runningTask = await updateRoomTeamTaskRecord(task.id, {
+    status: "running",
+    statusSummary: "正在回复追问…",
+    error: null,
+    finishedAt: null,
+  });
+  const runningThread = await updateRoomThreadRecord(rawThread.id, {
+    status: "running",
+    teamPhase: "executing",
+    statusSummary: `T${task.seq} ${task.assigneeName} 正在处理追问…`,
+    finishedAt: null,
+  });
+
+  await publishWorkbenchEvent({
+    type: "room_thread_message_added",
+    roomId: room.id,
+    threadId: rawThread.id,
+    message: userMsg,
+  });
+  if (runningTask) {
+    await publishWorkbenchEvent({
+      type: "room_team_task_updated",
+      roomId: room.id,
+      threadId: rawThread.id,
+      task: runningTask,
+    });
+  }
+  if (runningThread) {
+    await publishWorkbenchEvent({
+      type: "room_thread_updated",
+      roomId: room.id,
+      thread: runningThread,
+    });
+  }
+
+  return createSseResponse(async ({ send }) => {
+    let handedOff = false;
+    send("user_message", userMsg);
+
+    try {
+      const workerConnectors = (
+        params.enabledConnectorIds ?? getDefaultConnectorIdsForSurface("room_team_task")
+      ).filter((id) => id !== TEAM_CAPTAIN_CONNECTOR_ID);
+
+      const compiled = compileRoomTeamTaskContext({
+        roomId: room.id,
+        roomName: room.name,
+        roomDescription: room.description,
+        roomAnnouncement: room.announcement,
+        threadId: rawThread.id,
+        threadTitle: rawThread.title,
+        taskId: task.id,
+        taskSeq: task.seq,
+        taskTitle: task.title,
+        taskBrief: task.brief,
+        isFirstTurn: false,
+        agentName: profile.member.name,
+        agentHandle: profile.member.handle,
+        agentRole: profile.agentRole,
+        customSystemPrompt: profile.customSystemPrompt,
+        isLocalRuntime: profile.isLocalRuntime,
+        localMachineName: profile.localMachineName,
+        originalUserGoal: rawThread.originalGoal || rawThread.title,
+        userContent: `[${params.user.name} 追问]: ${content || "请查看随消息上传的附件。"}`,
+        attachments: attachments.length > 0 ? attachments : undefined,
+        enabledConnectorIds: workerConnectors,
+      });
+
+      const result = await runAgent(
+        {
+          tenant: { workspaceId: room.workspaceId, userId: params.user.id },
+          surface: "room_team_task",
+          scopeKey: task.scopeKey,
+          scopeId: task.id,
+          runtimeId: profile.runtimeId,
+          agentIdentity: {
+            id: profile.member.id,
+            name: profile.member.name,
+            handle: profile.member.handle,
+          },
+          context: {
+            systemPrompt: compiled.systemPrompt,
+            prompt: compiled.prompt,
+          },
+          modelOverride: profile.isLocalRuntime ? null : (params.modelOverride ?? null),
+          thinkingLevel: profile.isLocalRuntime ? undefined : params.thinkingLevel,
+          enabledConnectorIds: workerConnectors,
+          signal: params.signal,
+        },
+        (event) => {
+          if (event.type === "agent_start") {
+            send("agent_start", {
+              agentName: event.agentName,
+              agentHandle: event.agentHandle,
+              modelLabel: event.modelLabel,
+            });
+            void updateAgentRunSnapshot(task.scopeKey, {
+              scopeKey: task.scopeKey,
+              scopeType: "room_team_task",
+              targetId: task.id,
+              agentName: event.agentName,
+              agentHandle: event.agentHandle,
+              modelLabel: event.modelLabel,
+              startedAt,
+            });
+            void publishWorkbenchEvent({
+              type: "room_team_task_stream_start",
+              roomId: room.id,
+              threadId: rawThread.id,
+              taskId: task.id,
+              agentName: event.agentName,
+              agentHandle: event.agentHandle,
+              modelLabel: event.modelLabel,
+            });
+          }
+        }
+      );
+
+      handedOff = true;
+      send("queued", {
+        runId: result.runId,
+        mode: result.mode,
+        machineId: result.machineId,
+        runtimeId: result.runtimeId,
+        agentName: result.agentName,
+        agentHandle: result.agentHandle,
+        modelLabel: result.modelLabel,
+      });
+    } catch (error) {
+      const errMsg = error instanceof Error ? error.message : "调用队员执行失败";
+      send("error", { message: errMsg });
+      const failed = await updateRoomTeamTaskRecord(task.id, {
+        status: "failed",
+        error: errMsg,
+        statusSummary: errMsg,
+        finishedAt: new Date(),
+      });
+      if (failed) {
+        await publishWorkbenchEvent({
+          type: "room_team_task_updated",
+          roomId: room.id,
+          threadId: rawThread.id,
+          task: failed,
+        });
+      }
+      await publishWorkbenchEvent({
+        type: "room_team_task_stream_end",
+        roomId: room.id,
+        threadId: rawThread.id,
+        taskId: task.id,
+        error: errMsg,
+      });
+    } finally {
+      if (!handedOff) {
+        await releaseAgentRunLock(task.scopeKey, runId);
       }
     }
   });
@@ -573,22 +862,43 @@ export async function previewRoomThreadShare(params: {
   if (!room) throw new Error("群聊不存在");
   if (!thread) throw new Error("二级会话不存在");
 
-  const [messages, trigger] = await Promise.all([
+  const [messages, trigger, teamTasks] = await Promise.all([
     listRoomThreadMessages(thread.id),
     getRoomMessageRecord(room.id, thread.triggerMessageId),
+    thread.kind === "team" ? listRoomTeamTasksByThread(thread.id) : Promise.resolve([]),
   ]);
+
+  const summaryMessages =
+    thread.kind === "team"
+      ? [
+          ...teamTasks
+            .filter((t) => t.resultSummary)
+            .map((t) => ({
+              senderName: `${t.assigneeName} (T${t.seq} ${t.title})`,
+              senderKind: "agent",
+              content: t.resultSummary ?? "",
+            })),
+          ...messages
+            .filter((m) => !m.teamTaskId)
+            .map((m) => ({
+              senderName: m.senderName,
+              senderKind: m.senderKind,
+              content: m.content,
+            })),
+        ]
+      : messages.map((m) => ({
+          senderName: m.senderName,
+          senderKind: m.senderKind,
+          content: m.content,
+        }));
 
   const summary = await summarizeThreadForRoomShare({
     workspaceId: room.workspaceId,
     roomName: room.name,
     threadTitle: thread.title,
-    agentName: thread.agentName,
+    agentName: thread.kind === "team" ? "Kova Agent Team" : thread.agentName,
     triggerContent: trigger?.content ?? thread.title,
-    messages: messages.map((m) => ({
-      senderName: m.senderName,
-      senderKind: m.senderKind,
-      content: m.content,
-    })),
+    messages: summaryMessages,
   });
 
   return { summary };

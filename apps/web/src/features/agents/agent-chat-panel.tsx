@@ -18,6 +18,7 @@ import { ChatThinkingBlock } from "@/components/chat/chat-thinking-block";
 import { ChatToolTraceList } from "@/components/chat/chat-tool-trace";
 import { ChatTypingIndicator } from "@/components/chat/chat-typing-indicator";
 import { useChatScroll } from "@/components/chat/hooks/use-chat-scroll";
+import { getLocalCliBrandHint } from "@kova/protocol";
 import { ProductBrandIcon } from "@/components/shared/brand-icons";
 import { Avatar, AvatarFallback } from "@/components/ui/avatar";
 import { Badge } from "@/components/ui/badge";
@@ -63,16 +64,7 @@ function getToneClasses(tone?: CustomAgentItem["avatarTone"]): string {
 }
 
 function resolveRuntimeBrandHint(provider: AgentRuntimeItem["provider"]): string | null {
-  switch (provider) {
-    case "codex":
-      return "codex";
-    case "claude":
-      return "claude-code";
-    case "pi":
-      return "pi";
-    default:
-      return null;
-  }
+  return getLocalCliBrandHint(provider);
 }
 
 interface AgentChatPanelProps {

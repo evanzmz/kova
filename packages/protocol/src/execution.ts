@@ -70,7 +70,8 @@ export function getThinkingLevelLabel(level?: ThinkingLevel | null): string {
   return THINKING_LABEL_MAP[level] ?? "均衡";
 }
 
-export type ExecutionSurface = "secretary" | "room" | "room_thread" | "task_session" | "agent_chat";
+export type ExecutionSurface =
+  "secretary" | "room" | "room_thread" | "room_team_task" | "task_session" | "agent_chat";
 
 export type TaskStatus = "backlog" | "todo" | "in_progress" | "in_review" | "blocked";
 export type TaskPriority = "urgent" | "high" | "medium" | "low";
@@ -108,7 +109,14 @@ export const BUILTIN_CONNECTOR_PRESETS: readonly ConnectorPresetItem[] = [
     kind: "builtin",
     brandHint: "mcp",
     badgeText: "内置",
-    defaultEnabledFor: ["secretary", "room", "room_thread", "task_session", "agent_chat"],
+    defaultEnabledFor: [
+      "secretary",
+      "room",
+      "room_thread",
+      "room_team_task",
+      "task_session",
+      "agent_chat",
+    ],
   },
   {
     id: "workspace-files",
@@ -117,7 +125,14 @@ export const BUILTIN_CONNECTOR_PRESETS: readonly ConnectorPresetItem[] = [
     kind: "builtin",
     brandHint: "pi",
     badgeText: "内置",
-    defaultEnabledFor: ["secretary", "room", "room_thread", "task_session", "agent_chat"],
+    defaultEnabledFor: [
+      "secretary",
+      "room",
+      "room_thread",
+      "room_team_task",
+      "task_session",
+      "agent_chat",
+    ],
   },
   {
     id: "github",

@@ -5,15 +5,19 @@ import { agents, roomMessages, rooms, users, workspaceMembers, workspaces } from
 import type { AuthUser, WorkspaceMemberItem, WorkspaceRole } from "@kova/protocol";
 import type { ChatMessageItem, Room, RoomMember, Workspace } from "@/types/workbench";
 
-export const DEFAULT_PI_AGENT_MEMBER: RoomMember = {
-  id: "member-agent-pi",
-  handle: "pi",
-  name: "Pi AI",
+export const DEFAULT_KOVA_AGENT_MEMBER: RoomMember = {
+  id: "member-agent-kova",
+  handle: "kova",
+  name: "Kova",
   kind: "agent",
-  role: "Pi Coding Agent",
-  avatarText: "Pi",
+  role: "Kova 智能助手",
+  avatarText: "Kv",
   avatarTone: "violet",
+  agentSource: "default",
 };
+
+/** @deprecated Prefer `DEFAULT_KOVA_AGENT_MEMBER` */
+export const DEFAULT_PI_AGENT_MEMBER: RoomMember = DEFAULT_KOVA_AGENT_MEMBER;
 
 function toAvatarTone(raw: string): RoomMember["avatarTone"] {
   if (raw === "blue" || raw === "violet" || raw === "emerald" || raw === "amber") {
@@ -182,7 +186,7 @@ export async function createWorkspaceRecord(input: {
         workspaceId: id,
         handle: DEFAULT_PI_AGENT_MEMBER.handle,
         name: DEFAULT_PI_AGENT_MEMBER.name,
-        role: DEFAULT_PI_AGENT_MEMBER.role ?? "Pi Coding Agent",
+        role: DEFAULT_KOVA_AGENT_MEMBER.role ?? "Kova 智能助手",
         avatarText: DEFAULT_PI_AGENT_MEMBER.avatarText,
         avatarTone: DEFAULT_PI_AGENT_MEMBER.avatarTone,
         isDefault: true,

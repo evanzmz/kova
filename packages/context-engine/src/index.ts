@@ -9,6 +9,7 @@ export {
 export { buildMcpToolGuidance, formatAttachmentsContextBlock } from "./mcp-guide";
 export { compileAgentChatContext } from "./surfaces/agent-chat";
 export { compileRoomContext } from "./surfaces/room";
+export { compileRoomTeamTaskContext } from "./surfaces/room-team-task";
 export { compileRoomThreadContext } from "./surfaces/room-thread";
 export { compileSecretaryContext } from "./surfaces/secretary";
 export { compileTaskSessionContext } from "./surfaces/task-session";
@@ -23,6 +24,8 @@ export type {
   ContextTaskCommentItem,
   ContextTaskSummary,
   RoomContextInput,
+  RoomTeamTaskContextInput,
+  RoomTeamTaskDependencyDeliverable,
   RoomThreadContextInput,
   SecretaryContextInput,
   SecretaryWorkspaceIndex,

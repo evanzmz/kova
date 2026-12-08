@@ -24,7 +24,7 @@ COPY packages/runtime/package.json ./package.json
 COPY packages/runtime/dist ./dist
 RUN chmod +x ./dist/index.js && ln -sf /opt/kova-runtime/dist/index.js /usr/local/bin/kova-runtime
 
-# Install compiled `@kova/tools` MCP Server (`kova-mcp`)
+# Install compiled `@kova/tools` (Native Pi Extension `/opt/kova-tools/dist/pi-extension.js` + hooks + CLI compat)
 WORKDIR /opt/kova-tools
 COPY packages/tools/package.json ./package.json
 COPY packages/tools/dist ./dist

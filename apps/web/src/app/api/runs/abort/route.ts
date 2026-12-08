@@ -6,6 +6,7 @@ import {
   publishDaemonEvent,
 } from "@/server/infra/realtime";
 import { getRoomRecord } from "@/server/domains/rooms/repo";
+import { abortEntireTeamThread } from "@/server/domains/rooms/team-orchestrator";
 import { getRoomThreadRecord } from "@/server/domains/rooms/threads-repo";
 import { findActiveRunForScope } from "@/server/domains/runtimes";
 import {
@@ -44,6 +45,19 @@ export async function POST(request: Request): Promise<NextResponse> {
       }
       await requireWorkspaceMember(user.id, room.workspaceId);
       requireRoomMember(room, user.id);
+
+      if (thread.kind === "team") {
+        await abortEntireTeamThread(thread.id);
+        return NextResponse.json({ ok: true, cascadedTeam: true });
+      }
+    } else if (scopeKey.startsWith("room-team-task:")) {
+      return NextResponse.json(
+        {
+          error:
+            "多 Agent 协作不允许直接停止单个子 Agent 任务，请通过队长总控调整分工或停止整个协作",
+        },
+        { status: 403 }
+      );
     }
 
     await publishAbortSignal(scopeKey);

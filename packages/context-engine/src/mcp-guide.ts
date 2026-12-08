@@ -50,15 +50,21 @@ export function buildMcpToolGuidance(
 
   const hasWorkspaceOps = effective.includes("workspace-ops");
   const hasWorkspaceFiles = effective.includes("workspace-files");
+  const hasTeamCaptain = effective.includes("team-captain");
 
-  if (!hasWorkspaceOps && !hasWorkspaceFiles) {
+  if (!hasWorkspaceOps && !hasWorkspaceFiles && !hasTeamCaptain) {
     return "当前会话未开启 Kova 工作区连接器，请仅基于已有对话上下文与本地环境工具协作。";
   }
 
   const lines: string[] = [
-    "可用的 Kova MCP 工具（遵循 Push 极简索引 / Pull 按需拉取原则，先查真实数据再行动，绝不编造工作区状态）：",
+    "可用的 Kova 内置工具（遵循 Push 极简索引 / Pull 按需拉取原则，先查真实数据再行动，绝不编造工作区状态）：",
   ];
 
+  if (hasTeamCaptain) {
+    lines.push(
+      "- Agent Team 队长调度（team-captain）：`kova_team_plan_and_dispatch`（提交任务拆解 DAG 并立即并行派发首波子任务）、`kova_team_add_tasks`（中途追加子任务）、`kova_team_retry_task`（打回返工或改派失败任务）、`kova_team_cancel_task`（取消子任务）、`kova_team_get_board`（拉取全量任务板状态与完整交付内容）"
+    );
+  }
   if (hasWorkspaceOps) {
     lines.push(
       "- 工作区协作（workspace-ops）：`kova_get_workspace_overview`、`kova_list_rooms`、`kova_get_room_messages`、`kova_post_room_message`、`kova_list_tasks`、`kova_get_task`、`kova_create_task`、`kova_update_task`、`kova_add_task_comment`"

@@ -51,7 +51,7 @@ export interface BridgedAgentExecutionResult {
   agentName: string;
   agentHandle: string;
   modelLabel?: string;
-  externalSessionId: string;
+  externalSessionId?: string;
 }
 
 export type AgentExecutionResult = BridgedAgentExecutionResult;
