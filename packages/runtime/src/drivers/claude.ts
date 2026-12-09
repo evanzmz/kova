@@ -1,5 +1,7 @@
 import { spawn } from "node:child_process";
+import { resolveCliInvocation } from "./cli-invocation.js";
 import readline from "node:readline";
+import { isRuntimeReasoningEffort } from "@kova/protocol";
 import { createClaudeMcpConfigFile } from "../context/index.js";
 import type {
   ClaimedRun,
@@ -34,6 +36,9 @@ export async function runClaudeDriver(
   if (run.modelId) {
     args.push("--model", run.modelId);
   }
+  if (isRuntimeReasoningEffort(run.reasoningEffort)) {
+    args.push("--effort", run.reasoningEffort);
+  }
   if (run.systemPrompt?.trim()) {
     args.push("--append-system-prompt", run.systemPrompt.trim());
   }
@@ -42,7 +47,8 @@ export async function runClaudeDriver(
   }
   args.push(run.prompt);
 
-  const child = spawn(binary, args, {
+  const launch = resolveCliInvocation(binary, args);
+  const child = spawn(launch.command, launch.args, {
     cwd,
     env: { ...process.env },
     stdio: ["pipe", "pipe", "pipe"],

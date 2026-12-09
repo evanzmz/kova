@@ -230,7 +230,8 @@ export function resolvePiContextInjection(
   const extraArgs: string[] = [];
   const sessionDir = process.env.PI_CODING_AGENT_SESSION_DIR?.trim();
   const explicitAgentDir = process.env.PI_CODING_AGENT_DIR?.trim();
-  const effectiveAgentDir = explicitAgentDir || path.join(os.homedir(), ".pi", "agent");
+  const effectiveAgentDir =
+    explicitAgentDir || path.join(os.homedir(), run.provider === "omp" ? ".omp" : ".pi", "agent");
 
   if (sessionDir) {
     mkdirSync(sessionDir, { recursive: true });
@@ -244,7 +245,7 @@ export function resolvePiContextInjection(
   if (piExtensionPath) {
     extraArgs.push("--extension", piExtensionPath);
     const hasThirdPartyMcpServers = stripLegacyKovaMcpEntry(effectiveAgentDir);
-    if (!hasThirdPartyMcpServers) {
+    if (!hasThirdPartyMcpServers && run.provider !== "omp") {
       extraArgs.push("--no-mcp");
     }
   } else {
@@ -270,8 +271,10 @@ export function resolvePiContextInjection(
     extraArgs.push("--model", run.modelId);
   }
 
-  if (run.thinkingLevel) {
-    extraArgs.push("--thinking", run.thinkingLevel);
+  const thinking =
+    bridge.kind === "local" ? (run.reasoningEffort ?? run.thinkingLevel) : run.thinkingLevel;
+  if (thinking) {
+    extraArgs.push("--thinking", thinking);
   }
 
   if (run.systemPrompt?.trim()) {

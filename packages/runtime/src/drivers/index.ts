@@ -160,7 +160,8 @@ export async function runCliDriver(
   cwd: string,
   bridge: RuntimeBridgeContext,
   signal: AbortSignal,
-  callbacks: DriverCallbacks
+  callbacks: DriverCallbacks,
+  discoveredAcpArgs?: readonly string[]
 ): Promise<DriverResult> {
   if (!existsSync(cwd)) {
     return {
@@ -191,7 +192,15 @@ export async function runCliDriver(
   };
 
   const spec = getLocalCliSpec(run.provider);
-  const protocol = spec?.protocol;
+  const primaryProtocol = spec?.protocol;
+  const fallbackAcp = primaryProtocol === "external" || primaryProtocol === "zcode";
+  const useDiscoveredAcp = discoveredAcpArgs && (fallbackAcp || run.modelId || run.reasoningEffort);
+  const useSessionEffort =
+    primaryProtocol === "stream-json" && spec?.acpArgs && run.reasoningEffort;
+  const protocol =
+    useDiscoveredAcp || useSessionEffort || (fallbackAcp && spec?.acpArgs)
+      ? "acp"
+      : primaryProtocol;
 
   let rawResult: DriverResult;
   switch (protocol) {
@@ -208,7 +217,14 @@ export async function runCliDriver(
       rawResult = await runClaudeDriver(run, cwd, bridge, signal, safeCallbacks);
       break;
     case "acp":
-      rawResult = await runAcpDriver(run, cwd, bridge, signal, safeCallbacks);
+      rawResult = await runAcpDriver(
+        run,
+        cwd,
+        bridge,
+        signal,
+        safeCallbacks,
+        useDiscoveredAcp ? discoveredAcpArgs : undefined
+      );
       break;
     case "stream-json":
       rawResult = await runStreamJsonDriver(run, cwd, bridge, signal, safeCallbacks);

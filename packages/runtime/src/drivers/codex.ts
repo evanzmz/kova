@@ -1,5 +1,7 @@
 import { spawn } from "node:child_process";
+import { resolveCliInvocation } from "./cli-invocation.js";
 import readline from "node:readline";
+import { isRuntimeReasoningEffort } from "@kova/protocol";
 import { buildCodexMcpInjection } from "../context/index.js";
 import type {
   ClaimedRun,
@@ -28,7 +30,12 @@ export async function runCodexDriver(
 ): Promise<DriverResult> {
   const binary = run.binaryPath || "codex";
   const mcpInjection = buildCodexMcpInjection(run, bridge);
-  const modelArgs = run.modelId ? ["-m", run.modelId] : [];
+  const modelArgs = [
+    ...(run.modelId ? ["-m", run.modelId] : []),
+    ...(isRuntimeReasoningEffort(run.reasoningEffort)
+      ? ["-c", `model_reasoning_effort=${JSON.stringify(run.reasoningEffort)}`]
+      : []),
+  ];
   const effectivePrompt =
     !run.externalSessionId && run.systemPrompt?.trim()
       ? `${run.systemPrompt.trim()}\n\n${run.prompt}`
@@ -56,7 +63,8 @@ export async function runCodexDriver(
         effectivePrompt,
       ];
 
-  const child = spawn(binary, args, {
+  const launch = resolveCliInvocation(binary, args);
+  const child = spawn(launch.command, launch.args, {
     cwd,
     env: mcpInjection.env,
     stdio: ["pipe", "pipe", "pipe"],
@@ -249,7 +257,7 @@ export async function runCodexDriver(
     ...(finalThinking ? { thinking: finalThinking } : {}),
     toolCalls: Array.from(toolMap.values()),
     externalSessionId: threadId,
-    modelLabel: "codex (本地)",
+    modelLabel: run.modelId || "codex (本地)",
     error,
   };
 }

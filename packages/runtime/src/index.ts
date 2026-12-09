@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 
 import { existsSync } from "node:fs";
+import { probeLocalCliCapabilities } from "./probe/capabilities.js";
 import { clearShellResolveCache, probeLocalClisDetailed } from "./probe/index.js";
 import { CLI_VERSION, loadSavedConfig, runDaemon } from "./transport/daemon.js";
 
@@ -12,6 +13,7 @@ kova-runtime v${CLI_VERSION} — Kova 本地 / 云端沙箱 AI CLI 运行时桥�
 用法:
   kova-runtime connect --server <url> --token <mrt_...> [--cwd <dir>] [--name <label>]
   kova-runtime probe
+  kova-runtime probe --capabilities [--cwd <dir>]
   kova-runtime status
 
 命令:
@@ -70,6 +72,14 @@ async function main(): Promise<void> {
   }
 
   if (first === "probe") {
+    const flags = parseFlags(argv.slice(1));
+    if (flags.capabilities) {
+      const cwd = flags.cwd || flags.C || process.cwd();
+      if (!existsSync(cwd)) throw new Error(`工作目录不存在：${cwd}`);
+      const capabilities = await probeLocalCliCapabilities(cwd, CLI_VERSION);
+      console.log(JSON.stringify(capabilities, null, 2));
+      return;
+    }
     clearShellResolveCache();
     const { clis, skipped } = await probeLocalClisDetailed({ forceRefreshShellCache: true });
     if (clis.length === 0 && skipped.length === 0) {

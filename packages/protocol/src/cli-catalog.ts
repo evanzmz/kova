@@ -4,6 +4,7 @@ export type LocalCliProtocol =
 export interface LocalCliSpec {
   readonly provider: LocalCliProvider;
   readonly command: string;
+  readonly commandAliases?: readonly string[];
   readonly displayName: string;
   readonly envOverride: string;
   readonly altEnvOverride?: string;
@@ -12,6 +13,10 @@ export interface LocalCliSpec {
   readonly versionArgs?: readonly string[];
   readonly protocol: LocalCliProtocol;
   readonly acpArgs?: readonly string[];
+  readonly acpProbeTimeoutMs?: number;
+  readonly acpSessionFlags?: { readonly model: string; readonly reasoningEffort?: string };
+  /** The native model setter changes only the temporary ACP session used for discovery. */
+  readonly acpProbeSessionModelOptions?: boolean;
   readonly brandHint: string;
 }
 
@@ -80,10 +85,13 @@ export const LOCAL_CLI_CATALOG: readonly LocalCliSpec[] = [
   {
     provider: "codebuddy",
     command: "codebuddy",
+    commandAliases: ["codebuddy-code", "cbc"],
     displayName: "CodeBuddy Code",
     envOverride: "KOVA_CODEBUDDY_PATH",
     modelEnv: "KOVA_CODEBUDDY_MODEL",
     protocol: "stream-json",
+    acpArgs: ["--acp"],
+    acpSessionFlags: { model: "--model" },
     brandHint: "codebuddy",
   },
   {
@@ -113,6 +121,7 @@ export const LOCAL_CLI_CATALOG: readonly LocalCliSpec[] = [
     modelEnv: "KOVA_COPILOT_MODEL",
     minVersion: "1.0.0",
     protocol: "external",
+    acpArgs: ["--acp"],
     brandHint: "copilot",
   },
   {
@@ -131,6 +140,9 @@ export const LOCAL_CLI_CATALOG: readonly LocalCliSpec[] = [
     envOverride: "KOVA_DSH_PATH",
     modelEnv: "KOVA_DSH_MODEL",
     protocol: "external",
+    acpArgs: ["--profile", "acp"],
+    acpProbeTimeoutMs: 25_000,
+    acpProbeSessionModelOptions: true,
     brandHint: "deepseek",
   },
   {
@@ -172,6 +184,7 @@ export const LOCAL_CLI_CATALOG: readonly LocalCliSpec[] = [
     modelEnv: "KOVA_KIMI_MODEL",
     protocol: "acp",
     acpArgs: ["acp"],
+    acpProbeSessionModelOptions: true,
     brandHint: "kimi",
   },
   {
@@ -221,6 +234,8 @@ export const LOCAL_CLI_CATALOG: readonly LocalCliSpec[] = [
     envOverride: "KOVA_OPENCLAW_PATH",
     modelEnv: "KOVA_OPENCLAW_MODEL",
     protocol: "external",
+    acpArgs: ["acp"],
+    acpProbeTimeoutMs: 30_000,
     brandHint: "openclaw",
   },
   {
@@ -232,6 +247,7 @@ export const LOCAL_CLI_CATALOG: readonly LocalCliSpec[] = [
     minVersion: "1.1.54",
     protocol: "acp",
     acpArgs: ["acp"],
+    acpProbeSessionModelOptions: true,
     brandHint: "opencode",
   },
   {
@@ -255,21 +271,25 @@ export const LOCAL_CLI_CATALOG: readonly LocalCliSpec[] = [
   {
     provider: "qoder",
     command: "qodercli",
+    commandAliases: ["qoder"],
     displayName: "Qoder CLI",
     envOverride: "KOVA_QODER_PATH",
     modelEnv: "KOVA_QODER_MODEL",
     protocol: "acp",
     acpArgs: ["--acp"],
+    acpSessionFlags: { model: "--model", reasoningEffort: "--reasoning-effort" },
     brandHint: "qoder",
   },
   {
     provider: "qoderclicn",
     command: "qoderclicn",
+    commandAliases: ["qodercn", "qoder-cn"],
     displayName: "Qoder CN CLI",
     envOverride: "KOVA_QODERCLICN_PATH",
     modelEnv: "KOVA_QODERCLICN_MODEL",
     protocol: "acp",
     acpArgs: ["--acp"],
+    acpSessionFlags: { model: "--model", reasoningEffort: "--reasoning-effort" },
     brandHint: "qoder",
   },
   {
@@ -280,6 +300,7 @@ export const LOCAL_CLI_CATALOG: readonly LocalCliSpec[] = [
     modelEnv: "KOVA_QWEN_MODEL",
     minVersion: "0.20.0",
     protocol: "stream-json",
+    acpProbeSessionModelOptions: true,
     brandHint: "qwen",
   },
   {
