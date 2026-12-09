@@ -78,6 +78,7 @@ import { formatDatePillLabel, formatMessageTime, getDayKey } from "@/lib/time-ut
 import { RoomSidePanel, type RoomSidePanelTab } from "./room-side-panel";
 import { RoomThreadPanel } from "./room-thread-panel";
 import { RoomThreadRail } from "./room-thread-rail";
+import { type RoomSidePanelBucket, useRoomSidePanelResize } from "./use-room-side-panel-resize";
 
 interface GroupChatPanelProps {
   room: Room;
@@ -294,6 +295,17 @@ export function GroupChatPanel({
 
   const candidateThread = activeThreadId ? (threadsById[activeThreadId] ?? null) : null;
   const activeThread = isOwnThread(candidateThread) ? candidateThread : null;
+
+  const splitContainerRef = useRef<HTMLDivElement>(null);
+  const sidePanelRef = useRef<HTMLElement>(null);
+  const sidePanelBucket: RoomSidePanelBucket =
+    activeThread?.kind === "team" ? "team" : activeThread ? "thread" : "tab";
+  const sidePanelResize = useRoomSidePanelResize({
+    bucket: sidePanelBucket,
+    splitContainerRef,
+    sidePanelRef,
+    enabled: isDesktop,
+  });
 
   useEffect(() => {
     if (!activeThread) return;
@@ -686,7 +698,7 @@ export function GroupChatPanel({
       </header>
 
       {/* Split Workspace: Conversation Feed (Left) + Docked Side Panel (Right) */}
-      <div className="flex min-h-0 flex-1 overflow-hidden">
+      <div ref={splitContainerRef} className="flex min-h-0 flex-1 overflow-hidden">
         <div className="flex min-w-0 flex-1 flex-col">
           {/* Spacious Centered Conversation Feed (@coss/chat) */}
           <ChatConversation
@@ -1388,17 +1400,53 @@ export function GroupChatPanel({
         {/* Desktop Docked Right Side Panel (Management Tabs OR Secondary Thread Chat) */}
         {isDesktop && sidePanelElement && (
           <aside
+            ref={sidePanelRef}
             aria-label={activeThread ? "二级会话工作区" : "群聊右侧协作面板"}
+            style={
+              sidePanelResize.width !== null ? { width: `${sidePanelResize.width}px` } : undefined
+            }
             className={cn(
-              "hidden shrink-0 border-l bg-background/60 lg:flex lg:flex-col",
-              activeThread?.kind === "team"
-                ? "w-[440px] xl:w-[520px]"
-                : activeThread
-                  ? "w-[388px] xl:w-[440px]"
-                  : "w-[356px] xl:w-[392px]"
+              "relative hidden shrink-0 border-l bg-background/60 lg:flex lg:flex-col",
+              sidePanelResize.width === null &&
+                (activeThread?.kind === "team"
+                  ? "w-[440px] xl:w-[520px]"
+                  : activeThread
+                    ? "w-[388px] xl:w-[440px]"
+                    : "w-[356px] xl:w-[392px]")
             )}
           >
-            {sidePanelElement}
+            {/* Draggable Left-Edge Resize Handle */}
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="拖拽调整右侧面板宽度（双击恢复默认）"
+              aria-valuemin={sidePanelResize.minWidth}
+              aria-valuemax={sidePanelResize.maxWidth}
+              aria-valuenow={sidePanelResize.width ?? undefined}
+              tabIndex={0}
+              title="拖拽调整宽度（双击恢复默认）"
+              onPointerDown={sidePanelResize.onResizePointerDown}
+              onDoubleClick={sidePanelResize.onResizeDoubleClick}
+              onKeyDown={sidePanelResize.onResizeKeyDown}
+              className={cn(
+                "group/resize absolute inset-y-0 -left-1.5 z-20 w-3 cursor-col-resize touch-none select-none focus-visible:outline-none",
+                sidePanelResize.isResizing && "z-30"
+              )}
+            >
+              <span
+                aria-hidden="true"
+                className={cn(
+                  "pointer-events-none absolute inset-y-0 left-1/2 w-[2px] -translate-x-1/2 rounded-full transition-colors",
+                  sidePanelResize.isResizing
+                    ? "bg-primary"
+                    : "bg-transparent group-hover/resize:bg-foreground/25 group-focus-visible/resize:bg-ring"
+                )}
+              />
+            </div>
+
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+              {sidePanelElement}
+            </div>
           </aside>
         )}
       </div>
