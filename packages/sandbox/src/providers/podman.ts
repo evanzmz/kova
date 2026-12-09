@@ -73,18 +73,20 @@ export async function syncHostPiConfigToUserVolume(
     return [];
   }
 
-  if (!existsSync(/* turbopackIgnore: true */ hostPiAgentDir)) {
+  // Host config paths are resolved from the runtime environment (KOVA_HOST_PI_AGENT_DIR or the
+  // current user's home directory), so they are never part of the build output.
+  if (!existsSync(hostPiAgentDir)) {
     return [];
   }
 
   const synced: string[] = [];
   for (const filename of DEFAULT_HOST_PI_CONFIG_FILES) {
-    const src = path.join(/* turbopackIgnore: true */ hostPiAgentDir, filename);
+    const src = path.join(hostPiAgentDir, filename);
     const dst = path.join(targetDir, filename);
-    if (!existsSync(/* turbopackIgnore: true */ src)) continue;
+    if (!existsSync(src)) continue;
 
     try {
-      const srcStat = await stat(/* turbopackIgnore: true */ src);
+      const srcStat = await stat(src);
       if (!srcStat.isFile()) continue;
 
       let shouldCopy = true;

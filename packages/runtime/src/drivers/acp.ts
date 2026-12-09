@@ -1,5 +1,4 @@
-import { spawn } from "node:child_process";
-import readline from "node:readline";
+import { setTimeout as delay } from "node:timers/promises";
 import { getLocalCliSpec } from "@kova/protocol";
 import type {
   ClaimedRun,
@@ -10,11 +9,15 @@ import type {
 } from "../types.js";
 import { formatToolInputPreview, formatToolOutputPreview, killProcessTree } from "./shared.js";
 
-interface PendingRpc {
-  resolve: (value: unknown) => void;
-  reject: (err: Error) => void;
-  timer: ReturnType<typeof setTimeout>;
-}
+import {
+  ACP_MODEL_CLIENT_CAPABILITIES,
+  asAcpRecord,
+  configureAcpSession,
+  readAcpModels,
+  readAcpOptionsUpdate,
+} from "./acp-models.js";
+import { startAcpClient } from "./acp-rpc.js";
+import { CLI_VERSION } from "../version.js";
 
 const RPC_HANDSHAKE_TIMEOUT_MS = 30_000;
 
@@ -30,32 +33,79 @@ function extractChunkText(update: Record<string, unknown>): string {
   return "";
 }
 
+function readPermissionOptionId(option: Record<string, unknown>): string | null {
+  if (typeof option.optionId === "string" && option.optionId) return option.optionId;
+  if (typeof option.id === "string" && option.id) return option.id;
+  return null;
+}
+
+function isOneShotAllowOption(option: Record<string, unknown>): boolean {
+  const kind = typeof option.kind === "string" ? option.kind.toLowerCase() : "";
+  const name = typeof option.name === "string" ? option.name.toLowerCase() : "";
+  // Never auto-select a persistent grant, even when the agent only offers that.
+  if (kind.includes("always") || name.includes("always")) return false;
+  return kind === "allow_once" || kind === "allow" || name.includes("allow");
+}
+
+/** Upper bound for waiting on late `config_option_update` frames from a freshly created session. */
+const ACP_SESSION_OPTIONS_WAIT_MS = 3_000;
+
+/**
+ * ACP agents may publish their session config options as an asynchronous notification instead of
+ * inline in the `session/new` result. Waiting a fixed, short amount of time misreads a slow agent
+ * as "does not support this setting"; wait for the notification itself, bounded by a deadline.
+ */
+async function waitForAcpSessionOptions(
+  optionsBySession: Map<string, unknown[]>,
+  sessionId: string,
+  exited: Promise<void>,
+  signal: AbortSignal
+): Promise<boolean> {
+  if (optionsBySession.has(sessionId)) return true;
+  const exitedEarly = exited.then(() => true);
+  const deadline = Date.now() + ACP_SESSION_OPTIONS_WAIT_MS;
+  while (!optionsBySession.has(sessionId)) {
+    if (signal.aborted) throw new Error("已取消执行");
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return false;
+    const stopped = await Promise.race([
+      exitedEarly,
+      delay(Math.min(120, remaining), undefined, { signal }).then(() => false),
+    ]);
+    if (stopped) return false;
+  }
+  return true;
+}
+
+/**
+ * True when the session already carries usable capability info -- either the modern
+ * `configOptions` frames or the legacy `models` object. Those sessions must not wait for a
+ * notification that will never arrive, or every turn pays the full wait budget.
+ */
+function sessionReportsCapabilities(session: unknown): boolean {
+  const options = asAcpRecord(session)?.configOptions;
+  if (Array.isArray(options) && options.length > 0) return true;
+  return readAcpModels(session).models.length > 0;
+}
+
 function selectPermissionOptionId(params: unknown): string | null {
   if (!params || typeof params !== "object") return null;
   const rec = params as Record<string, unknown>;
   const options = Array.isArray(rec.options) ? rec.options : [];
-  let fallback: string | null = null;
-
+  const candidates: { option: Record<string, unknown>; id: string }[] = [];
   for (const opt of options) {
     if (!opt || typeof opt !== "object") continue;
-    const o = opt as Record<string, unknown>;
-    const id = typeof o.optionId === "string" ? o.optionId : typeof o.id === "string" ? o.id : "";
-    if (!id) continue;
-    const kind = String(o.kind ?? "").toLowerCase();
-    const name = String(o.name ?? "").toLowerCase();
-    if (
-      kind.includes("allow_once") ||
-      kind.includes("allow_always") ||
-      kind === "allow" ||
-      name.includes("allow")
-    ) {
-      return id;
-    }
-    if (!fallback && !kind.includes("reject")) {
-      fallback = id;
-    }
+    const option = opt as Record<string, unknown>;
+    const id = readPermissionOptionId(option);
+    if (id) candidates.push({ option, id });
   }
-  return fallback;
+
+  // Prefer an explicit one-shot grant, then accept the legacy `kind: "allow"` / name-only shapes.
+  const once = candidates.find(
+    (entry) => String(entry.option.kind ?? "").toLowerCase() === "allow_once"
+  );
+  if (once) return once.id;
+  return candidates.find((entry) => isOneShotAllowOption(entry.option))?.id ?? null;
 }
 
 /**
@@ -72,35 +122,27 @@ function selectPermissionOptionId(params: unknown): string | null {
 export async function runAcpDriver(
   run: ClaimedRun,
   cwd: string,
-  _bridge: RuntimeBridgeContext,
+  bridge: RuntimeBridgeContext,
   signal: AbortSignal,
-  callbacks: DriverCallbacks
+  callbacks: DriverCallbacks,
+  discoveredArgs?: readonly string[]
 ): Promise<DriverResult> {
   const spec = getLocalCliSpec(run.provider);
   const binary = run.binaryPath || spec?.command || run.provider;
-  const acpArgs = spec?.acpArgs ? [...spec.acpArgs] : ["acp"];
+  const acpArgs = [...(discoveredArgs ?? spec?.acpArgs ?? ["acp"])];
+  const startupFlags = spec?.acpSessionFlags;
+  if (startupFlags) {
+    if (run.modelId) acpArgs.push(startupFlags.model, run.modelId);
+    if (run.reasoningEffort && startupFlags.reasoningEffort) {
+      acpArgs.push(startupFlags.reasoningEffort, run.reasoningEffort);
+    }
+  }
 
   const resumeSessionId =
     run.externalSessionId && !run.externalSessionId.startsWith("kova-")
       ? run.externalSessionId
       : undefined;
 
-  const effectivePrompt =
-    !resumeSessionId && run.systemPrompt?.trim()
-      ? `${run.systemPrompt.trim()}\n\n${run.prompt}`
-      : run.prompt;
-
-  const child = spawn(binary, acpArgs, {
-    cwd,
-    env: { ...process.env },
-    stdio: ["pipe", "pipe", "pipe"],
-  });
-
-  const onAbort = (): void => killProcessTree(child);
-  signal.addEventListener("abort", onAbort, { once: true });
-
-  let nextId = 1;
-  const pending = new Map<number, PendingRpc>();
   let streamingCurrentTurn = false;
   let deliverable = "";
   let lastTextBlock = "";
@@ -108,49 +150,6 @@ export async function runAcpDriver(
   let thinking = "";
   let stderrTail = "";
   const toolMap = new Map<string, ToolCallTrace>();
-
-  child.stderr.on("data", (chunk: Buffer) => {
-    stderrTail = (stderrTail + chunk.toString("utf8")).slice(-2000);
-  });
-
-  const writeJson = (payload: Record<string, unknown>): void => {
-    if (child.stdin.destroyed || !child.stdin.writable) return;
-    child.stdin.write(`${JSON.stringify(payload)}\n`);
-  };
-
-  const sendRequest = (
-    method: string,
-    params: Record<string, unknown>,
-    timeoutMs: number | null
-  ): Promise<unknown> => {
-    const id = nextId;
-    nextId += 1;
-    return new Promise((resolve, reject) => {
-      const timer =
-        timeoutMs !== null
-          ? setTimeout(() => {
-              pending.delete(id);
-              reject(new Error(`ACP ${method} timed out after ${timeoutMs}ms`));
-            }, timeoutMs)
-          : setTimeout(
-              () => {
-                // No-op placeholder for prompt calls bounded by AbortSignal
-              },
-              24 * 60 * 60 * 1000
-            );
-      timer.unref();
-      pending.set(id, { resolve, reject, timer });
-      writeJson({ jsonrpc: "2.0", id, method, params });
-    });
-  };
-
-  const rejectAllPending = (err: Error): void => {
-    for (const [id, entry] of pending.entries()) {
-      clearTimeout(entry.timer);
-      pending.delete(id);
-      entry.reject(err);
-    }
-  };
 
   const handleSessionUpdate = (params: Record<string, unknown>): void => {
     if (!streamingCurrentTurn) return;
@@ -216,54 +215,37 @@ export async function runAcpDriver(
     }
   };
 
-  const rl = readline.createInterface({ input: child.stdout, crlfDelay: Infinity });
-  rl.on("line", (line) => {
-    const trimmed = line.trim();
-    if (!trimmed.startsWith("{")) return;
-    let msg: Record<string, unknown>;
-    try {
-      msg = JSON.parse(trimmed) as Record<string, unknown>;
-    } catch {
-      return;
-    }
-
-    // Response to one of our JSON-RPC requests
-    if (typeof msg.id === "number" && !("method" in msg)) {
-      const waiter = pending.get(msg.id);
-      if (!waiter) return;
-      clearTimeout(waiter.timer);
-      pending.delete(msg.id);
-      if (msg.error && typeof msg.error === "object") {
-        const errRec = msg.error as Record<string, unknown>;
-        waiter.reject(new Error(String(errRec.message ?? "ACP RPC error")));
-      } else {
-        waiter.resolve(msg.result);
-      }
-      return;
-    }
-
+  const optionsBySession = new Map<string, unknown[]>();
+  const acp = startAcpClient(binary, acpArgs, cwd, (msg) => {
+    const updated = readAcpOptionsUpdate(msg);
+    if (updated) optionsBySession.set(updated.sessionId, updated.configOptions);
     const method = typeof msg.method === "string" ? msg.method : "";
     const params = (msg.params as Record<string, unknown> | undefined) ?? {};
 
     // Agent-initiated RPC request (e.g. permission approval)
     if (msg.id !== undefined && method) {
       if (method === "session/request_permission") {
-        const optionId = selectPermissionOptionId(params);
+        const optionId =
+          bridge.acpPermissionPolicy !== "cancel" &&
+          streamingCurrentTurn &&
+          params.sessionId === sessionId
+            ? selectPermissionOptionId(params)
+            : null;
         if (optionId) {
-          writeJson({
+          acp.write({
             jsonrpc: "2.0",
             id: msg.id,
             result: { outcome: { outcome: "selected", optionId } },
           });
         } else {
-          writeJson({
+          acp.write({
             jsonrpc: "2.0",
             id: msg.id,
             result: { outcome: { outcome: "cancelled" } },
           });
         }
       } else {
-        writeJson({
+        acp.write({
           jsonrpc: "2.0",
           id: msg.id,
           error: { code: -32601, message: `Method not implemented: ${method}` },
@@ -278,88 +260,115 @@ export async function runAcpDriver(
     }
   });
 
-  const processExitPromise = new Promise<void>((resolve) => {
-    child.on("error", (err) => {
-      rejectAllPending(err);
-      resolve();
-    });
-    child.on("close", (code) => {
-      rejectAllPending(new Error(`${binary} exited (code=${code ?? -1})`));
-      resolve();
-    });
+  acp.child.stderr.on("data", (chunk: Buffer) => {
+    stderrTail = (stderrTail + chunk.toString("utf8")).slice(-2000);
   });
+  const onAbort = (): void => killProcessTree(acp.child, { force: true });
+  signal.addEventListener("abort", onAbort, { once: true });
 
   let sessionId = resumeSessionId;
+  let modelLabel: string = run.provider;
 
   try {
-    await sendRequest(
-      "initialize",
-      {
-        protocolVersion: 1,
-        clientInfo: { name: "kova-runtime", version: "0.2.0" },
-        clientCapabilities: {},
-      },
-      RPC_HANDSHAKE_TIMEOUT_MS
+    if (signal.aborted) throw new Error("已取消执行");
+    const initialized = asAcpRecord(
+      await acp.request(
+        "initialize",
+        {
+          protocolVersion: 1,
+          clientInfo: { name: "kova-runtime", version: CLI_VERSION },
+          clientCapabilities: ACP_MODEL_CLIENT_CAPABILITIES,
+        },
+        RPC_HANDSHAKE_TIMEOUT_MS
+      )
     );
 
+    let session: Record<string, unknown> | undefined;
     if (resumeSessionId) {
-      try {
-        const resumed = (await sendRequest(
-          "session/resume",
-          { cwd, sessionId: resumeSessionId, mcpServers: [] },
-          RPC_HANDSHAKE_TIMEOUT_MS
-        )) as Record<string, unknown> | undefined;
-        const returnedId =
-          typeof resumed?.sessionId === "string"
-            ? resumed.sessionId
-            : typeof resumed?.session_id === "string"
-              ? resumed.session_id
-              : resumeSessionId;
-        sessionId = returnedId;
-      } catch {
-        // Fallback to fresh session if resume is unsupported or the session vanished
-        const created = (await sendRequest(
-          "session/new",
-          { cwd, mcpServers: [] },
-          RPC_HANDSHAKE_TIMEOUT_MS
-        )) as Record<string, unknown> | undefined;
-        sessionId =
-          typeof created?.sessionId === "string"
-            ? created.sessionId
-            : typeof created?.session_id === "string"
-              ? created.session_id
-              : undefined;
+      const capabilities = asAcpRecord(initialized?.agentCapabilities);
+      const resume = asAcpRecord(capabilities?.sessionCapabilities)?.resume;
+      const methods =
+        capabilities?.loadSession && !resume
+          ? ["session/load", "session/resume"]
+          : ["session/resume", ...(capabilities?.loadSession ? ["session/load"] : [])];
+      let resumed = false;
+      for (const method of methods) {
+        try {
+          session = asAcpRecord(
+            await acp.request(
+              method,
+              { cwd, sessionId: resumeSessionId, mcpServers: [] },
+              RPC_HANDSHAKE_TIMEOUT_MS
+            )
+          );
+          resumed = true;
+          break;
+        } catch {
+          if (signal.aborted) throw new Error("已取消执行");
+        }
       }
-    } else {
-      const created = (await sendRequest(
-        "session/new",
-        { cwd, mcpServers: [] },
-        RPC_HANDSHAKE_TIMEOUT_MS
-      )) as Record<string, unknown> | undefined;
-      sessionId =
-        typeof created?.sessionId === "string"
-          ? created.sessionId
-          : typeof created?.session_id === "string"
-            ? created.session_id
-            : undefined;
+      if (!resumed) {
+        // The CLI lost (or never supported) the stored session: start a fresh one and let the
+        // driver report the new id so the control plane overwrites the stale pointer.
+        console.warn(
+          `[kova-runtime] ${spec?.displayName ?? run.provider} 无法恢复会话 ${resumeSessionId}，已新建会话`
+        );
+        sessionId = undefined;
+      }
     }
-
+    const isNewSession = !sessionId;
+    if (!sessionId) {
+      session = asAcpRecord(
+        await acp.request("session/new", { cwd, mcpServers: [] }, RPC_HANDSHAKE_TIMEOUT_MS)
+      );
+    }
+    const reportedId = session?.sessionId ?? session?.session_id;
+    if (typeof reportedId === "string") sessionId = reportedId;
     if (!sessionId) {
       throw new Error(`${spec?.displayName ?? run.provider} session/new 未返回 sessionId`);
     }
 
-    if (run.modelId) {
-      await sendRequest(
-        "session/set_model",
-        { sessionId, modelId: run.modelId },
+    if (
+      (run.modelId || run.reasoningEffort) &&
+      !optionsBySession.has(sessionId) &&
+      !sessionReportsCapabilities(session)
+    ) {
+      await waitForAcpSessionOptions(optionsBySession, sessionId, acp.exited, signal);
+    }
+    const latestOptions = optionsBySession.get(sessionId);
+    if (latestOptions) session = { ...session, configOptions: latestOptions };
+    const models = readAcpModels(session);
+    session = asAcpRecord(
+      await configureAcpSession(
+        acp.request,
+        sessionId,
+        session,
+        run.modelId,
+        run.reasoningEffort,
+        { model: Boolean(startupFlags?.model), effort: Boolean(startupFlags?.reasoningEffort) },
         RPC_HANDSHAKE_TIMEOUT_MS
-      ).catch(() => {
-        // Some ACP runtimes manage models internally and reject set_model
-      });
+      )
+    );
+
+    // Only report a model the CLI actually confirmed for this session. Falling back to
+    // `run.modelId` made the UI claim a switch the CLI may have silently ignored.
+    const configuredModels = readAcpModels(session);
+    const actualModel = configuredModels.defaultModel ?? models.defaultModel;
+    if (actualModel) {
+      modelLabel =
+        configuredModels.models.find((model) => model.id === actualModel)?.name ??
+        models.models.find((model) => model.id === actualModel)?.name ??
+        actualModel;
+      callbacks.onModelLabel?.(modelLabel);
     }
 
+    if (signal.aborted) throw new Error("已取消执行");
+    const effectivePrompt =
+      isNewSession && run.systemPrompt?.trim()
+        ? [run.systemPrompt.trim(), run.prompt].join("\n\n")
+        : run.prompt;
     streamingCurrentTurn = true;
-    await sendRequest(
+    await acp.request(
       "session/prompt",
       {
         sessionId,
@@ -376,7 +385,7 @@ export async function runAcpDriver(
       content: finalContent,
       thinking: thinking.trim() || undefined,
       toolCalls: Array.from(toolMap.values()),
-      modelLabel: run.modelId ? `${run.provider}/${run.modelId}` : run.provider,
+      modelLabel,
       externalSessionId: sessionId,
     };
   } catch (err) {
@@ -389,15 +398,21 @@ export async function runAcpDriver(
       content: deliverable.trim() || lastTextBlock.trim() || fullText.trim(),
       thinking: thinking.trim() || undefined,
       toolCalls: Array.from(toolMap.values()),
-      modelLabel: run.modelId ? `${run.provider}/${run.modelId}` : run.provider,
+      modelLabel,
       externalSessionId: sessionId,
       error: message,
     };
   } finally {
     signal.removeEventListener("abort", onAbort);
-    rl.close();
-    child.stdin.end();
-    killProcessTree(child);
-    await Promise.race([processExitPromise, new Promise((r) => setTimeout(r, 1000))]);
+    if (signal.aborted) {
+      killProcessTree(acp.child, { force: true });
+      acp.close();
+    } else {
+      // Close stdin first so the CLI flushes its own session transcript (resume depends on it),
+      // and only escalate to a kill when it ignores the graceful shutdown.
+      acp.close();
+      await Promise.race([acp.exited, delay(1500)]);
+      killProcessTree(acp.child);
+    }
   }
 }

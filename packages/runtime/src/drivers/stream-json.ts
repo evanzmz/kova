@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import readline from "node:readline";
+import { resolveCliInvocation } from "./cli-invocation.js";
 import { getLocalCliSpec } from "@kova/protocol";
 import type {
   ClaimedRun,
@@ -107,7 +108,8 @@ export async function runStreamJsonDriver(
     effectivePrompt
   );
 
-  const child = spawn(binary, args, {
+  const launch = resolveCliInvocation(binary, args);
+  const child = spawn(launch.command, launch.args, {
     cwd,
     env: { ...process.env },
     stdio: ["pipe", "pipe", "pipe"],
@@ -117,7 +119,7 @@ export async function runStreamJsonDriver(
   }
   child.stdin.end();
 
-  const onAbort = (): void => killProcessTree(child);
+  const onAbort = (): void => killProcessTree(child, { force: true });
   signal.addEventListener("abort", onAbort, { once: true });
 
   let sessionId = resumeSessionId;

@@ -1,8 +1,10 @@
 #!/usr/bin/env node
 
 import { existsSync } from "node:fs";
+import { probeLocalCliCapabilities } from "./probe/capabilities.js";
 import { clearShellResolveCache, probeLocalClisDetailed } from "./probe/index.js";
-import { CLI_VERSION, loadSavedConfig, runDaemon } from "./transport/daemon.js";
+import { loadSavedConfig, runDaemon } from "./transport/daemon.js";
+import { CLI_VERSION } from "./version.js";
 
 function printHelp(): void {
   console.log(
@@ -12,6 +14,7 @@ kova-runtime v${CLI_VERSION} — Kova 本地 / 云端沙箱 AI CLI 运行时桥�
 用法:
   kova-runtime connect --server <url> --token <mrt_...> [--cwd <dir>] [--name <label>]
   kova-runtime probe
+  kova-runtime probe --capabilities [--cwd <dir>]
   kova-runtime status
 
 命令:
@@ -27,6 +30,10 @@ kova-runtime v${CLI_VERSION} — Kova 本地 / 云端沙箱 AI CLI 运行时桥�
   --kind         节点类型：local（默认）或 cloud-sandbox
   --version, -v  查看版本
   --help,   -h   显示帮助
+
+环境变量:
+  KOVA_ACP_PERMISSION_POLICY  ACP 工具授权策略。allow-once（默认）自动批准当前回合的单次授权；
+                              cancel 一律拒绝。任何情况下都不会自动选择永久授权。
 `.trim()
   );
 }
@@ -70,6 +77,14 @@ async function main(): Promise<void> {
   }
 
   if (first === "probe") {
+    const flags = parseFlags(argv.slice(1));
+    if (flags.capabilities) {
+      const cwd = flags.cwd || flags.C || process.cwd();
+      if (!existsSync(cwd)) throw new Error(`工作目录不存在：${cwd}`);
+      const capabilities = await probeLocalCliCapabilities(cwd, CLI_VERSION);
+      console.log(JSON.stringify(capabilities, null, 2));
+      return;
+    }
     clearShellResolveCache();
     const { clis, skipped } = await probeLocalClisDetailed({ forceRefreshShellCache: true });
     if (clis.length === 0 && skipped.length === 0) {

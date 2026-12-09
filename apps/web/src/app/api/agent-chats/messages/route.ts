@@ -1,8 +1,7 @@
 import { createAgentChatMessageStreamResponse } from "@/server/domains/agents/service";
 import { requireAuthContext, requireWorkspaceAccess } from "@/server/domains/auth/guard";
 import { authErrorResponse } from "@/server/domains/auth/session";
-import type { ThinkingLevel } from "@kova/protocol";
-import type { SecretaryModelOverride } from "@/types/workbench";
+import type { ExecutionModelOverride, ThinkingLevel } from "@kova/protocol";
 
 export async function POST(request: Request): Promise<Response> {
   try {
@@ -13,7 +12,7 @@ export async function POST(request: Request): Promise<Response> {
       sessionId?: string;
       content?: string;
       attachmentFileIds?: string[];
-      modelOverride?: SecretaryModelOverride | null;
+      modelOverride?: ExecutionModelOverride | null;
       thinkingLevel?: ThinkingLevel;
       enabledConnectorIds?: string[] | null;
     };

@@ -155,12 +155,15 @@ function sanitizeDriverResult(
   };
 }
 
+const ACP_SESSION_PREFIX = "kova:acp:";
+
 export async function runCliDriver(
   run: ClaimedRun,
   cwd: string,
   bridge: RuntimeBridgeContext,
   signal: AbortSignal,
-  callbacks: DriverCallbacks
+  callbacks: DriverCallbacks,
+  discoveredAcpArgs?: readonly string[]
 ): Promise<DriverResult> {
   if (!existsSync(cwd)) {
     return {
@@ -191,7 +194,34 @@ export async function runCliDriver(
   };
 
   const spec = getLocalCliSpec(run.provider);
-  const protocol = spec?.protocol;
+  const primaryProtocol = spec?.protocol;
+  const fallbackAcp = primaryProtocol === "external" || primaryProtocol === "zcode";
+  const hasStreamSession = primaryProtocol === "stream-json";
+  const previousId = run.externalSessionId?.startsWith("kova-") ? undefined : run.externalSessionId;
+  const pinnedAcp = hasStreamSession && previousId?.startsWith(ACP_SESSION_PREFIX);
+  const acpArgs = discoveredAcpArgs ?? spec?.acpArgs;
+  const useAcp =
+    primaryProtocol === "acp" ||
+    (fallbackAcp && Boolean(acpArgs)) ||
+    (hasStreamSession && (pinnedAcp || (!previousId && discoveredAcpArgs)));
+  const protocol = useAcp ? "acp" : primaryProtocol;
+
+  if (pinnedAcp && !acpArgs) {
+    return {
+      content: "",
+      toolCalls: [],
+      error: "暂时无法连接此会话的 ACP 入口，请检查本地 CLI 后重试",
+    };
+  }
+  if (protocol === "stream-json" && run.reasoningEffort) {
+    return {
+      content: "",
+      toolCalls: [],
+      error: previousId
+        ? "此会话使用的连接方式不支持调整思考强度。可改回自动继续聊天，或新建会话选择档位"
+        : "本地 CLI 尚未报告可用的 ACP 入口，请重新连接后再调整思考强度",
+    };
+  }
 
   let rawResult: DriverResult;
   switch (protocol) {
@@ -208,7 +238,19 @@ export async function runCliDriver(
       rawResult = await runClaudeDriver(run, cwd, bridge, signal, safeCallbacks);
       break;
     case "acp":
-      rawResult = await runAcpDriver(run, cwd, bridge, signal, safeCallbacks);
+      rawResult = await runAcpDriver(
+        pinnedAcp
+          ? { ...run, externalSessionId: previousId?.slice(ACP_SESSION_PREFIX.length) }
+          : run,
+        cwd,
+        bridge,
+        signal,
+        safeCallbacks,
+        acpArgs
+      );
+      if (hasStreamSession && rawResult.externalSessionId) {
+        rawResult.externalSessionId = ACP_SESSION_PREFIX + rawResult.externalSessionId;
+      }
       break;
     case "stream-json":
       rawResult = await runStreamJsonDriver(run, cwd, bridge, signal, safeCallbacks);

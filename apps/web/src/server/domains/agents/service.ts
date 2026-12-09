@@ -34,16 +34,12 @@ import {
   getDefaultConnectorIdsForSurface,
   type AgentShareStatus,
   type AuthUser,
+  type ExecutionModelOverride,
   type ThinkingLevel,
   type WorkspaceRole,
 } from "@kova/protocol";
 import { DEFAULT_LOCAL_USER_ID } from "@kova/storage";
-import type {
-  AgentChatSession,
-  CustomAgentItem,
-  Room,
-  SecretaryModelOverride,
-} from "@/types/workbench";
+import type { AgentChatSession, CustomAgentItem, Room } from "@/types/workbench";
 import {
   appendAgentChatMessage,
   createCustomAgentRecord,
@@ -506,7 +502,7 @@ export async function createAgentChatMessageStreamResponse(params: {
   sessionId?: string;
   content: string;
   attachmentFileIds?: string[];
-  modelOverride?: SecretaryModelOverride | null;
+  modelOverride?: ExecutionModelOverride | null;
   thinkingLevel?: ThinkingLevel;
   enabledConnectorIds?: string[] | null;
   signal: AbortSignal;
@@ -740,7 +736,8 @@ export async function createAgentChatMessageStreamResponse(params: {
             systemPrompt: compiledContext.systemPrompt,
             prompt: compiledContext.prompt,
           },
-          modelOverride: isLocalRuntime ? null : (params.modelOverride ?? null),
+          modelOverride:
+            isLocalRuntime && !params.modelOverride?.runtimeId ? null : params.modelOverride,
           thinkingLevel: isLocalRuntime ? undefined : params.thinkingLevel,
           enabledConnectorIds: effectiveConnectors,
           signal: params.signal,

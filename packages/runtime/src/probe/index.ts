@@ -1,12 +1,12 @@
-import { execFile, spawn } from "node:child_process";
-import { readdirSync, realpathSync, statSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
 import { LOCAL_CLI_CATALOG, type LocalCliSpec } from "@kova/protocol";
+import { isNodeCliScript } from "../drivers/cli-invocation.js";
 import type { LocalCliProvider, ProbedCli } from "../types.js";
-
-const execFileAsync = promisify(execFile);
+import { readCliOutput } from "./cli-output.js";
 
 /**
  * Login-shell PATH resolution cache TTL (mirrors Multica's `shellResolveTTL = 30m`).
@@ -120,7 +120,19 @@ function candidateNamesForPlatform(cmd: string): string[] {
 function resolveExecutableOnPath(cmd: string): string | null {
   if (cmd.includes("/") || cmd.includes("\\")) {
     const resolved = path.resolve(cmd);
-    return isExecutableFile(resolved) ? canonicalizeDiscoveredPath(resolved) : null;
+    if (isExecutableFile(resolved)) return canonicalizeDiscoveredPath(resolved);
+    try {
+      if (
+        process.platform === "win32" &&
+        statSync(resolved).isFile() &&
+        isNodeCliScript(resolved)
+      ) {
+        return canonicalizeDiscoveredPath(resolved);
+      }
+    } catch {
+      // The explicit override was not found.
+    }
+    return null;
   }
 
   const pathEnv = process.env.PATH ?? "";
@@ -277,7 +289,7 @@ async function cachedShellResolvedAgents(forceRefresh = false): Promise<Map<stri
     return shellResolveCache.entries;
   }
 
-  const allCommands = LOCAL_CLI_CATALOG.map((spec) => spec.command);
+  const allCommands = LOCAL_CLI_CATALOG.flatMap((spec) => listCommandNames(spec));
   const entries = await resolveAgentsViaLoginShell(allCommands);
   shellResolveCache = {
     key,
@@ -287,9 +299,109 @@ async function cachedShellResolvedAgents(forceRefresh = false): Promise<Map<stri
   return entries;
 }
 
+function listCommandNames(spec: LocalCliSpec): string[] {
+  return [spec.command, ...(spec.commandAliases ?? [])];
+}
+
 // ---------------------------------------------------------------------------
 // Platform Desktop App Bundle & Native Installer Fallbacks (exact Multica paths)
 // ---------------------------------------------------------------------------
+
+function resolveWindowsNpmShim(shimPath: string, provider: "claude" | "codex" | "pi"): string {
+  if (process.platform !== "win32" || path.basename(shimPath).toLowerCase() !== `${provider}.cmd`) {
+    return shimPath;
+  }
+
+  // Version checks and drivers launch executables directly without a command shell.
+  const shimDir = path.dirname(shimPath);
+  const modulesDir =
+    path.basename(shimDir) === ".bin" ? path.dirname(shimDir) : path.join(shimDir, "node_modules");
+  if (provider === "claude") {
+    const executable = path.join(modulesDir, "@anthropic-ai", "claude-code", "bin", "claude.exe");
+    return isExecutableFile(executable) ? canonicalizeDiscoveredPath(executable) : shimPath;
+  }
+
+  if (provider === "pi") {
+    for (const scope of ["@earendil-works", "@mariozechner"]) {
+      const root = path.join(modulesDir, scope, "pi-coding-agent");
+      try {
+        const manifest = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")) as {
+          bin?: { pi?: string };
+        };
+        if (manifest.bin?.pi) return realpathSync(path.join(root, manifest.bin.pi));
+      } catch {
+        // Try the other official package name.
+      }
+    }
+    return shimPath;
+  }
+
+  const targets: Partial<Record<NodeJS.Architecture, string>> = {
+    x64: "x86_64-pc-windows-msvc",
+    arm64: "aarch64-pc-windows-msvc",
+  };
+  const target = targets[process.arch];
+  if (!target) return shimPath;
+
+  let entryPoint: string;
+  try {
+    entryPoint = realpathSync(path.join(modulesDir, "@openai", "codex", "bin", "codex.js"));
+  } catch {
+    return shimPath;
+  }
+
+  let vendorRoot = path.join(path.dirname(entryPoint), "..", "vendor");
+  try {
+    const platformPackage = createRequire(entryPoint).resolve(
+      `@openai/codex-win32-${process.arch}/package.json`
+    );
+    vendorRoot = path.join(path.dirname(platformPackage), "vendor");
+  } catch {
+    // Older npm packages bundle the executable in the main package.
+  }
+
+  for (const binDir of ["bin", "codex"]) {
+    const executable = path.join(vendorRoot, target, binDir, "codex.exe");
+    if (isExecutableFile(executable)) return canonicalizeDiscoveredPath(executable);
+  }
+  return shimPath;
+}
+
+function resolveWindowsNodeShim(shimPath: string): string {
+  if (process.platform !== "win32" || path.extname(shimPath).toLowerCase() !== ".cmd") {
+    return shimPath;
+  }
+  try {
+    if (statSync(shimPath).size > 8192) return shimPath;
+    const shim = readFileSync(shimPath, "utf8");
+    // npm passes the script path to Node followed by the original argument list.
+    const target = shim.match(
+      /"%dp0%[\\/](node_modules[\\/][^"%\r\n]+|\.\.[\\/][^"%\r\n]+)"\s+%\*/i
+    )?.[1];
+    if (!target) return shimPath;
+    const shimDir = path.dirname(shimPath);
+    const modulesDir =
+      path.basename(shimDir).toLowerCase() === ".bin"
+        ? path.dirname(shimDir)
+        : path.join(shimDir, "node_modules");
+    const script = path.resolve(shimDir, target);
+    const relative = path.relative(modulesDir, script);
+    if (
+      !relative ||
+      relative === ".." ||
+      relative.startsWith("..\\") ||
+      path.isAbsolute(relative)
+    ) {
+      return shimPath;
+    }
+    return statSync(script).isFile() &&
+      (isNodeCliScript(script) || path.extname(script).toLowerCase() === ".exe")
+      ? canonicalizeDiscoveredPath(script)
+      : shimPath;
+  } catch {
+    return shimPath;
+  }
+}
 
 function codexDesktopAppBundlePaths(): string[] {
   if (process.platform !== "darwin") return [];
@@ -451,6 +563,16 @@ function findDesktopBundleFallback(spec: LocalCliSpec): string | null {
     candidates = zcodeDesktopAppBundlePaths();
   } else if (spec.provider === "codearts") {
     candidates = codeartsNativeInstallerPaths();
+  } else if (
+    process.platform === "win32" &&
+    (spec.provider === "qoder" || spec.provider === "qoderclicn")
+  ) {
+    const home = os.homedir();
+    if (home) {
+      const settingsDir = spec.provider === "qoder" ? ".qoder" : ".qoder-cn";
+      // The desktop launchers dispatch to this CLI, which is not always on PATH.
+      candidates = [path.join(home, settingsDir, "bin", spec.command, `${spec.command}.exe`)];
+    }
   }
 
   for (const candidate of candidates) {
@@ -497,16 +619,9 @@ function extractVersionString(raw: string): string | undefined {
 }
 
 async function execVersionCommand(binaryPath: string, args: readonly string[]): Promise<string> {
-  const isNodeScript = binaryPath.endsWith(".cjs") || binaryPath.endsWith(".mjs");
-  const cmd = isNodeScript ? process.execPath : binaryPath;
-  const argv = isNodeScript ? [binaryPath, ...args] : [...args];
-
-  const { stdout, stderr } = await execFileAsync(cmd, argv, {
-    cwd: os.tmpdir(),
-    timeout: VERSION_PROBE_TIMEOUT_MS,
-    maxBuffer: 256 * 1024,
-  });
-  return `${stdout}\n${stderr}`.trim();
+  const output = await readCliOutput(binaryPath, args, os.tmpdir(), VERSION_PROBE_TIMEOUT_MS);
+  if (output === undefined) throw new Error("CLI version command failed");
+  return output.trim();
 }
 
 async function detectCliVersion(
@@ -537,7 +652,7 @@ async function detectCliVersion(
   return undefined;
 }
 
-async function runWithConcurrency<T, R>(
+export async function runWithConcurrency<T, R>(
   items: readonly T[],
   limit: number,
   worker: (item: T) => Promise<R>
@@ -590,27 +705,38 @@ export async function probeLocalClisDetailed(options?: {
 
   for (const spec of LOCAL_CLI_CATALOG) {
     const override = readEnvOverride(spec);
-    const targetCmd = override || spec.command;
+    const commands = override ? [override] : listCommandNames(spec);
     const defaultModel = spec.modelEnv
       ? process.env[spec.modelEnv]?.trim() || undefined
       : undefined;
 
     // Tier 1 & 2: Direct path or PATH lookup
-    let binaryPath = resolveExecutableOnPath(targetCmd);
+    let binaryPath = commands.map(resolveExecutableOnPath).find(Boolean) ?? null;
 
     // Explicit path overrides hard-miss rather than silently falling back
-    if (!binaryPath && !targetCmd.includes("/") && !targetCmd.includes("\\")) {
+    const shellCommands = commands.filter(
+      (command) => !command.includes("/") && !command.includes("\\")
+    );
+    if (!binaryPath && shellCommands.length > 0) {
       // Tier 3: Lazy single-fork interactive login shell lookup
       const shellMap = await getShellResolved();
-      binaryPath = shellMap.get(targetCmd) ?? null;
+      binaryPath = shellCommands.map((command) => shellMap.get(command)).find(Boolean) ?? null;
     }
 
     // Tier 4: Desktop App Bundle / native installer fallback (only when not overridden)
-    if (!binaryPath && !override) {
-      binaryPath = findDesktopBundleFallback(spec);
+    const isQoderWindowsLauncher =
+      process.platform === "win32" &&
+      (spec.provider === "qoder" || spec.provider === "qoderclicn") &&
+      Boolean(binaryPath && /\.(?:cmd|bat)$/i.test(binaryPath));
+    if ((!binaryPath || isQoderWindowsLauncher) && !override) {
+      binaryPath = findDesktopBundleFallback(spec) ?? binaryPath;
     }
 
     if (!binaryPath) continue;
+    if (spec.provider === "claude" || spec.provider === "codex" || spec.provider === "pi") {
+      binaryPath = resolveWindowsNpmShim(binaryPath, spec.provider);
+    }
+    binaryPath = resolveWindowsNodeShim(binaryPath);
 
     discovered.push({ spec, binaryPath, defaultModel });
   }

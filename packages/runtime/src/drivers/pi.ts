@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import readline from "node:readline";
 import { resolvePiContextInjection } from "../context/index.js";
 import type {
@@ -8,6 +9,7 @@ import type {
   RuntimeBridgeContext,
   ToolCallTrace,
 } from "../types.js";
+import { resolveCliInvocation } from "./cli-invocation.js";
 import {
   extractFilePath,
   extractTextFromContent,
@@ -16,6 +18,19 @@ import {
   formatToolOutputPreview,
   killProcessTree,
 } from "./shared.js";
+
+function toOmpSessionId(id: string): string {
+  if (/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)) return id;
+  // OMP requires a lowercase UUID. Keep synthetic Kova IDs stable across retries.
+  const hex = createHash("sha256").update(`kova:omp:${id}`).digest("hex");
+  return [
+    hex.slice(0, 8),
+    hex.slice(8, 12),
+    `8${hex.slice(13, 16)}`,
+    `a${hex.slice(17, 20)}`,
+    hex.slice(20, 32),
+  ].join("-");
+}
 
 /**
  * Pi CLI Driver (`pi --mode json --session-id <id> [--session-dir ...] [--provider ... --model ...] [--thinking ...] -p -- <prompt>`)
@@ -28,7 +43,10 @@ export async function runPiDriver(
   callbacks: DriverCallbacks
 ): Promise<DriverResult> {
   const binary = run.binaryPath || "pi";
-  const sessionId = run.externalSessionId || `kova-${run.scopeId.replace(/[^a-zA-Z0-9._-]/g, "-")}`;
+  const requestedSessionId =
+    run.externalSessionId || `kova-${run.scopeId.replace(/[^a-zA-Z0-9._-]/g, "-")}`;
+  const sessionId =
+    run.provider === "omp" ? toOmpSessionId(requestedSessionId) : requestedSessionId;
 
   const injection = resolvePiContextInjection(run, bridge);
   const args = [
@@ -41,14 +59,15 @@ export async function runPiDriver(
     "--",
     run.prompt,
   ];
-  const child = spawn(binary, args, {
+  const launch = resolveCliInvocation(binary, args);
+  const child = spawn(launch.command, launch.args, {
     cwd,
     env: injection.env,
     stdio: ["pipe", "pipe", "pipe"],
   });
   child.stdin.end();
 
-  const onAbort = (): void => killProcessTree(child);
+  const onAbort = (): void => killProcessTree(child, { force: true });
   signal.addEventListener("abort", onAbort, { once: true });
 
   let streamedText = "";

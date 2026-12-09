@@ -29,12 +29,30 @@ export interface ToolCallTrace {
   text?: string;
 }
 
+export interface RuntimeReasoningOptions {
+  reasoningEfforts?: string[];
+  /** Reported by the bridge when the run leaves effort to the CLI. */
+  automaticReasoningEffort?: string;
+}
+
+export interface RuntimeModelOption extends RuntimeReasoningOptions {
+  id: string;
+  name: string;
+  resolvedModel?: string;
+}
+
+export function isRuntimeReasoningEffort(value: unknown): value is string {
+  return typeof value === "string" && /^[a-z][a-z0-9_-]{0,31}$/i.test(value);
+}
+
 export interface ProbedCli {
   provider: LocalCliProvider;
   displayName: string;
   binaryPath: string;
   version?: string;
   defaultModel?: string;
+  models?: RuntimeModelOption[];
+  sessionReasoning?: RuntimeReasoningOptions | null;
 }
 
 export interface DaemonDirectoryEntry {
@@ -73,6 +91,7 @@ export interface AgentRunExecutionConfig {
   modelProvider?: string;
   modelId?: string;
   thinkingLevel?: ThinkingLevel;
+  reasoningEffort?: string;
   enabledConnectorIds?: string[];
   agentId?: string;
   agentName?: string;
@@ -96,6 +115,7 @@ export interface ClaimedRun {
   modelProvider?: string;
   modelId?: string;
   thinkingLevel?: ThinkingLevel;
+  reasoningEffort?: string;
   enabledConnectorIds?: string[];
   externalSessionId?: string;
   /** Short-lived Run-Scoped JWT used by `kova-mcp` / internal tool APIs. */

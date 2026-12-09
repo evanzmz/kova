@@ -13,6 +13,8 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "typecheck": "pnpm -r --if-present typecheck",
+    "test": "pnpm run cli:build && pnpm run test:runtime",
+    "test:runtime": "node --test packages/runtime/test/local-cli-capabilities.test.mjs packages/runtime/test/local-cli-review.test.mjs",
     "db:generate": "pnpm --filter @kova/web db:generate",
     "db:migrate": "pnpm --filter @kova/web db:migrate",
     "db:push": "pnpm --filter @kova/web db:push",

@@ -1,24 +1,91 @@
-import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import path from "node:path";
+import { resolveCliInvocation } from "./cli-invocation.js";
 
 export const TOOL_INPUT_PREVIEW_MAX_BYTES = 4096;
 export const TOOL_OUTPUT_PREVIEW_MAX_BYTES = 8192;
 
-export function killProcessTree(child: ChildProcessWithoutNullStreams): void {
-  if (child.killed || child.exitCode !== null) return;
-  try {
-    child.kill("SIGTERM");
-  } catch {
-    // Ignore
+const isolatedProcesses = new WeakMap<ChildProcessWithoutNullStreams, boolean>();
+
+export function spawnIsolatedCli(binary: string, args: readonly string[], cwd: string) {
+  const launch = resolveCliInvocation(binary, args);
+  const child = spawn(launch.command, launch.args, {
+    cwd,
+    detached: process.platform !== "win32",
+    windowsHide: true,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  isolatedProcesses.set(child, false);
+  return child;
+}
+
+export interface KillProcessTreeOptions {
+  /** Skip the graceful window and terminate immediately (user abort / probe cleanup). */
+  force?: boolean;
+  /** How long a graceful SIGTERM may take before escalating to SIGKILL. Defaults to 3000ms. */
+  graceMs?: number;
+}
+
+/**
+ * Terminates a CLI process tree.
+ *
+ * By default this asks politely first (SIGTERM on POSIX, then SIGKILL after `graceMs`) so the
+ * CLI can flush its own session transcript -- ACP drivers resume by session id on the next turn,
+ * and a SIGKILL straight after `session/prompt` loses that state. User aborts and throwaway
+ * probe processes pass `{ force: true }` to stop immediately.
+ */
+export function killProcessTree(
+  child: ChildProcessWithoutNullStreams,
+  options: KillProcessTreeOptions = {}
+): void {
+  if (isolatedProcesses.get(child)) return;
+  const pid = child.pid;
+  if (!pid) return;
+  if (child.exitCode !== null || child.signalCode !== null) return;
+  isolatedProcesses.set(child, true);
+
+  const force = options.force ?? false;
+  const graceMs = options.graceMs ?? 3000;
+
+  if (process.platform === "win32") {
+    // Windows has no catchable SIGTERM; taskkill /T /F is the only tree-wide stop.
+    const taskkill = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe");
+    execFile(
+      taskkill,
+      ["/PID", String(pid), "/T", "/F"],
+      { windowsHide: true, timeout: 3000 },
+      (error) => {
+        if (error && child.exitCode === null && child.signalCode === null) child.kill();
+      }
+    );
+    return;
   }
+
+  try {
+    process.kill(-pid, force ? "SIGKILL" : "SIGTERM");
+  } catch {
+    // The process group may already be gone; fall back to signalling the child itself.
+    try {
+      child.kill(force ? "SIGKILL" : "SIGTERM");
+    } catch {
+      return;
+    }
+  }
+  if (force) return;
+
   const timer = setTimeout(() => {
-    if (child.exitCode === null) {
+    if (child.exitCode === null && child.signalCode === null) {
       try {
-        child.kill("SIGKILL");
+        process.kill(-pid, "SIGKILL");
       } catch {
-        // Ignore
+        try {
+          child.kill("SIGKILL");
+        } catch {
+          // Ignore
+        }
       }
     }
-  }, 3000);
+  }, graceMs);
   timer.unref();
 }
 

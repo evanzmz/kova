@@ -167,8 +167,17 @@ export function getDefaultWorkspaceConnectorIds(): string[] {
 export interface SessionExecutionPreferences {
   providerId?: string | null;
   modelId?: string | null;
+  localModelIds?: Record<string, string | null>;
+  localReasoningEfforts?: Record<string, string | null>;
   thinkingLevel?: ThinkingLevel;
   enabledConnectorIds?: string[];
+}
+
+export interface ExecutionModelOverride {
+  providerId?: string;
+  modelId?: string;
+  runtimeId?: string;
+  reasoningEffort?: string;
 }
 
 export type KovaSlashCommandId =

@@ -108,6 +108,19 @@ pnpm run dev
 
 打开浏览器访问 [http://localhost:3000](http://localhost:3000)，注册账号后即可创建工作区、配置模型服务商并开始协作。
 
+### 升级已有部署
+
+本仓库使用 `db:push`（无迁移目录）。拉取新代码后，**必须先同步数据库、再升级 Web 与本地桥接**，否则新列缺失会让运行时注册与执行全部失败：
+
+```bash
+pnpm install
+pnpm run db:push          # 先加列，例如 agent_runtimes.models / session_reasoning
+pnpm run cli:build
+pnpm run dev
+```
+
+若顺序反了，接口会直接提示「数据库结构过旧：缺少 agent_runtimes.models / session_reasoning 列」，重新按上面顺序执行即可。
+
 ---
 
 ## 接入本地 Coding CLI（支持 31 款 AI CLI 自动探测）

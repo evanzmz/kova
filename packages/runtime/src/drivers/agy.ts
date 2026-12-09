@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { resolveCliInvocation } from "./cli-invocation.js";
 import readline from "node:readline";
 import type {
   ClaimedRun,
@@ -78,14 +79,15 @@ export async function runAgyDriver(
   // Attach prompt via `-p=<prompt>` so leading dashes/flags in prompt are never misparsed
   args.push(`-p=${effectivePrompt}`);
 
-  const child = spawn(binary, args, {
+  const launch = resolveCliInvocation(binary, args);
+  const child = spawn(launch.command, launch.args, {
     cwd,
     env: { ...process.env },
     stdio: ["pipe", "pipe", "pipe"],
   });
   child.stdin.end();
 
-  const onAbort = (): void => killProcessTree(child);
+  const onAbort = (): void => killProcessTree(child, { force: true });
   signal.addEventListener("abort", onAbort, { once: true });
 
   let conversationId: string | undefined = resumeConversationId;

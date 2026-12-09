@@ -1,7 +1,7 @@
 import { requireAuthContext, requireRoomAccess } from "@/server/domains/auth/guard";
 import { authErrorResponse } from "@/server/domains/auth/session";
 import { createRoomMessageStreamResponse } from "@/server/domains/rooms/service";
-import type { ThinkingLevel } from "@kova/protocol";
+import type { ExecutionModelOverride, ThinkingLevel } from "@kova/protocol";
 
 interface SendMessageBody {
   content?: string;
@@ -10,7 +10,7 @@ interface SendMessageBody {
   replyToMessageId?: string | null;
   triggerAi?: boolean;
   runtimeId?: string | null;
-  modelOverride?: { providerId?: string; modelId?: string } | null;
+  modelOverride?: ExecutionModelOverride | null;
   thinkingLevel?: ThinkingLevel;
   enabledConnectorIds?: string[] | null;
 }

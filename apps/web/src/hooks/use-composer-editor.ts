@@ -121,7 +121,7 @@ export function useComposerEditor({
   const queryAction = useRef<() => void>(() => {});
   const [query, setQuery] = useState<ActiveQuery | null>(null);
   const [tokenHosts, setTokenHosts] = useState<HTMLSpanElement[]>([]);
-  const [, forceReconcile] = useState(0);
+  const [reconcileRevision, forceReconcile] = useState(0);
   const trigger = triggers.find((item) => item.character === query?.character);
   const { contains } = useComposerFilter();
   const options = getFilteredItems(trigger, query, contains);
@@ -222,9 +222,9 @@ export function useComposerEditor({
     return () => document.removeEventListener("selectionchange", onSelectionChange);
   }, []);
 
-  // Check each commit, including edits the controlled owner rejects without changing value.
+  // The revision also checks edits that the controlled owner rejects without changing value.
   useLayoutEffect(() => {
-    const input = inputRef.current;
+    const input = inputElement;
     if (!input || composing.current) return;
     const expected: ComposerValue =
       input instanceof HTMLTextAreaElement
@@ -254,7 +254,7 @@ export function useComposerEditor({
       input.disabled = disabled;
       input.readOnly = readOnly;
     }
-  });
+  }, [inputElement, value, reconcileRevision, syncTokenHosts, disabled, readOnly]);
 
   const updateQuery = (): void => {
     const input = inputRef.current;

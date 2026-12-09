@@ -35,7 +35,6 @@ import type {
   MessageAttachment,
   ModelProviderItem,
   SessionExecutionPreferences,
-  ThinkingLevel,
 } from "@kova/protocol";
 import type { StreamingDraftState, UpdateTaskPatch } from "@/stores/workbench-store";
 import {
@@ -85,11 +84,7 @@ interface TaskSessionTabProps {
     agentId: string | null;
     agentName: string;
   }) => Promise<void>;
-  onSelectModelAndThinking: (patch: {
-    providerId: string | null;
-    modelId: string | null;
-    thinkingLevel?: ThinkingLevel;
-  }) => void;
+  onSelectModelAndThinking: (patch: Partial<SessionExecutionPreferences>) => void;
   onToggleConnector: (connectorId: string, enabled: boolean) => void;
   onRunPiCommand: (
     command: "compact" | "session",
@@ -174,6 +169,11 @@ export function TaskSessionTab({
 
   const activeRuntimeOption =
     runtimeOptions.find((o) => o.value === selectedRuntimeValue) ?? runtimeOptions[0];
+  const localRuntime = activeRuntimeOption?.runtimeId
+    ? runtimeMachines
+        .flatMap((machine) => machine.runtimes)
+        .find((runtime) => runtime.id === activeRuntimeOption.runtimeId)
+    : undefined;
   const brandHint =
     activeRuntimeOption?.brandHint ?? session.modelLabel ?? piInfo?.provider ?? piInfo?.model;
 
@@ -604,6 +604,7 @@ export function TaskSessionTab({
               activeRuntimeOption?.kind === "local" ? activeRuntimeOption.label : null
             }
             localRuntimeBrandHint={brandHint}
+            localRuntime={localRuntime}
             onSelectModelAndThinking={onSelectModelAndThinking}
             onToggleConnector={onToggleConnector}
             onRunPiCommand={onRunPiCommand}
