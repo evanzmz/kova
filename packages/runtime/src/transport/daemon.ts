@@ -5,16 +5,16 @@ import path from "node:path";
 import { getLocalCliDisplayName, type DaemonStreamEvent } from "@kova/protocol";
 import { runCliDriver } from "../drivers/index.js";
 import { probeLocalClisDetailed, runWithConcurrency } from "../probe/index.js";
-import { probeRuntimeModelCatalog } from "../probe/model-catalog.js";
+import { createRuntimeCatalogCache } from "../probe/model-catalog.js";
 import type {
   ClaimedRun,
   DaemonRunEvent,
   RuntimeDaemonKind,
   SavedRuntimeConfig,
 } from "../types.js";
+import { CLI_VERSION } from "../version.js";
 import { browseLocalDirectories, resolveExecutionCwd } from "./directories.js";
 
-export const CLI_VERSION = "0.2.2";
 const CONFIG_DIR = path.join(os.homedir(), ".kova");
 const CONFIG_FILE = path.join(CONFIG_DIR, "runtime.json");
 const COMPLETE_RETRY_DELAYS_MS = [500, 1000, 2000, 4000, 6000] as const;
@@ -100,6 +100,8 @@ export async function runDaemon(options: ConnectOptions): Promise<void> {
   const token = options.token.trim();
   const cwd = path.resolve(options.cwd);
   const kind: RuntimeDaemonKind = options.kind === "cloud-sandbox" ? "cloud-sandbox" : "local";
+  const acpPermissionPolicy =
+    process.env.KOVA_ACP_PERMISSION_POLICY === "allow-once" ? "allow-once" : "cancel";
   const sandboxId = options.sandboxId?.trim() || undefined;
   const hostname = os.hostname();
   const headers = {
@@ -114,7 +116,7 @@ export async function runDaemon(options: ConnectOptions): Promise<void> {
   let claiming = false;
   let streamAbort: AbortController | null = null;
   let lastCliFingerprint = "";
-  const discoveredAcpLaunches = new Map<string, readonly string[]>();
+  const catalogCache = createRuntimeCatalogCache(cwd, CLI_VERSION, scheduleCatalogRefresh);
   let discoveryReady = false;
   let checkingDiscovery = false;
   let refreshCatalog = false;
@@ -131,21 +133,10 @@ export async function runDaemon(options: ConnectOptions): Promise<void> {
   const probeRuntimes = async () => {
     const discovered = await probeLocalClisDetailed();
     if (kind !== "local") return discovered;
-    const detectedPaths = new Set(discovered.clis.map(({ binaryPath }) => binaryPath));
-    for (const binaryPath of discoveredAcpLaunches.keys()) {
-      if (!detectedPaths.has(binaryPath)) discoveredAcpLaunches.delete(binaryPath);
-    }
+    catalogCache.retain(discovered.clis);
     await runWithConcurrency(discovered.clis, 4, async (cli) => {
-      const catalog = await probeRuntimeModelCatalog(
-        cli,
-        cwd,
-        CLI_VERSION,
-        scheduleCatalogRefresh
-      ).catch(() => undefined);
+      const catalog = await catalogCache.read(cli);
       if (catalog) {
-        if (catalog.discoveredAcpArgs) {
-          discoveredAcpLaunches.set(cli.binaryPath, catalog.discoveredAcpArgs);
-        }
         cli.models = catalog.models;
         cli.defaultModel = catalog.defaultModel ?? cli.defaultModel;
         cli.sessionReasoning = catalog.sessionReasoning ?? null;
@@ -350,7 +341,13 @@ export async function runDaemon(options: ConnectOptions): Promise<void> {
       const result = await runCliDriver(
         run,
         resolvedCwd.cwd,
-        { serverUrl: server, runtimeToken: token, runToken: run.runToken, kind },
+        {
+          serverUrl: server,
+          runtimeToken: token,
+          runToken: run.runToken,
+          kind,
+          acpPermissionPolicy,
+        },
         controller.signal,
         {
           onDelta: (text) => enqueueEvent({ type: "delta", text }),
@@ -362,7 +359,7 @@ export async function runDaemon(options: ConnectOptions): Promise<void> {
             modelLabel = label;
           },
         },
-        run.binaryPath ? discoveredAcpLaunches.get(run.binaryPath) : undefined
+        catalogCache.launchArgs(run.provider, run.binaryPath)
       );
 
       await flushEvents();

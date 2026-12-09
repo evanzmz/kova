@@ -1,11 +1,6 @@
-import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-import { resolveCliInvocation } from "../drivers/cli-invocation.js";
-import {
-  isGlmModelWithThreeEffortLevels,
-  isRuntimeReasoningEffort,
-  type RuntimeModelOption,
-} from "@kova/protocol";
+import { isRuntimeReasoningEffort, type RuntimeModelOption } from "@kova/protocol";
+import { killProcessTree, spawnIsolatedCli } from "../drivers/shared.js";
 
 interface ClaudeModel {
   value?: unknown;
@@ -35,6 +30,11 @@ function modelKey(id: string): string {
 
 function modelTarget(model: RuntimeModelOption): string {
   return model.resolvedModel ?? model.id;
+}
+
+function isGlmModelWithThreeEffortLevels(model: RuntimeModelOption): boolean {
+  // https://docs.bigmodel.cn/api-reference/模型-api/对话补全
+  return /^glm-(?:5\.4|5\.3(?:-flash(?:x(?:-legal)?)?)?)$/.test(modelKey(modelTarget(model)));
 }
 
 function isGlmCodingPlanEndpoint(value: unknown): boolean {
@@ -120,27 +120,27 @@ export async function probeClaudeCatalog(
   cwd: string
 ): Promise<{ models: RuntimeModelOption[]; defaultModel?: string } | undefined> {
   return new Promise((resolve) => {
-    const launch = resolveCliInvocation(binaryPath, [
-      "-p",
-      "--input-format",
-      "stream-json",
-      "--output-format",
-      "stream-json",
-      "--verbose",
-      "--no-session-persistence",
-      "--tools",
-      "",
-      "--strict-mcp-config",
-      "--mcp-config",
-      '{"mcpServers":{}}',
-      "--settings",
-      '{"disableAllHooks":true}',
-    ]);
-    const child = spawn(launch.command, launch.args, {
-      cwd,
-      windowsHide: true,
-      stdio: ["pipe", "pipe", "ignore"],
-    });
+    const child = spawnIsolatedCli(
+      binaryPath,
+      [
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--no-session-persistence",
+        "--tools",
+        "",
+        "--strict-mcp-config",
+        "--mcp-config",
+        '{"mcpServers":{}}',
+        "--settings",
+        '{"disableAllHooks":true}',
+      ],
+      cwd
+    );
+    child.stderr.resume();
     const lines = createInterface({ input: child.stdout });
     const initId = "kova-model-catalog";
     const settingsId = "kova-model-settings";
@@ -155,8 +155,8 @@ export async function probeClaudeCatalog(
       finished = true;
       clearTimeout(timer);
       lines.close();
+      killProcessTree(child);
       child.stdin.destroy();
-      child.kill();
       resolve(
         models
           ? { models: [...models.values()], defaultModel: models.get("default")?.id }

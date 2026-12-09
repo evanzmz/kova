@@ -17,6 +17,7 @@ import {
   readAcpOptionsUpdate,
 } from "./acp-models.js";
 import { startAcpClient } from "./acp-rpc.js";
+import { CLI_VERSION } from "../version.js";
 
 const RPC_HANDSHAKE_TIMEOUT_MS = 30_000;
 
@@ -36,28 +37,13 @@ function selectPermissionOptionId(params: unknown): string | null {
   if (!params || typeof params !== "object") return null;
   const rec = params as Record<string, unknown>;
   const options = Array.isArray(rec.options) ? rec.options : [];
-  let fallback: string | null = null;
 
   for (const opt of options) {
     if (!opt || typeof opt !== "object") continue;
     const o = opt as Record<string, unknown>;
-    const id = typeof o.optionId === "string" ? o.optionId : typeof o.id === "string" ? o.id : "";
-    if (!id) continue;
-    const kind = String(o.kind ?? "").toLowerCase();
-    const name = String(o.name ?? "").toLowerCase();
-    if (
-      kind.includes("allow_once") ||
-      kind.includes("allow_always") ||
-      kind === "allow" ||
-      name.includes("allow")
-    ) {
-      return id;
-    }
-    if (!fallback && !kind.includes("reject")) {
-      fallback = id;
-    }
+    if (o.kind === "allow_once" && typeof o.optionId === "string" && o.optionId) return o.optionId;
   }
-  return fallback;
+  return null;
 }
 
 /**
@@ -74,7 +60,7 @@ function selectPermissionOptionId(params: unknown): string | null {
 export async function runAcpDriver(
   run: ClaimedRun,
   cwd: string,
-  _bridge: RuntimeBridgeContext,
+  bridge: RuntimeBridgeContext,
   signal: AbortSignal,
   callbacks: DriverCallbacks,
   discoveredArgs?: readonly string[]
@@ -177,8 +163,12 @@ export async function runAcpDriver(
     // Agent-initiated RPC request (e.g. permission approval)
     if (msg.id !== undefined && method) {
       if (method === "session/request_permission") {
-        // A JSON-stream CLI that also supports ACP keeps its non-interactive permission policy.
-        const optionId = spec?.protocol === "acp" ? selectPermissionOptionId(params) : null;
+        const optionId =
+          bridge.acpPermissionPolicy === "allow-once" &&
+          streamingCurrentTurn &&
+          params.sessionId === sessionId
+            ? selectPermissionOptionId(params)
+            : null;
         if (optionId) {
           acp.write({
             jsonrpc: "2.0",
@@ -224,7 +214,7 @@ export async function runAcpDriver(
         "initialize",
         {
           protocolVersion: 1,
-          clientInfo: { name: "kova-runtime", version: "0.1.0" },
+          clientInfo: { name: "kova-runtime", version: CLI_VERSION },
           clientCapabilities: ACP_MODEL_CLIENT_CAPABILITIES,
         },
         RPC_HANDSHAKE_TIMEOUT_MS
@@ -255,7 +245,9 @@ export async function runAcpDriver(
           if (signal.aborted) throw new Error("已取消执行");
         }
       }
-      if (!resumed) sessionId = undefined;
+      if (!resumed) {
+        throw new Error("本地 CLI 无法恢复原有会话。可以重试，或手动新建会话");
+      }
     }
     const isNewSession = !sessionId;
     if (!sessionId) {
@@ -342,8 +334,8 @@ export async function runAcpDriver(
     };
   } finally {
     signal.removeEventListener("abort", onAbort);
-    acp.close();
     killProcessTree(acp.child);
+    acp.close();
     await Promise.race([acp.exited, new Promise((r) => setTimeout(r, 1000))]);
   }
 }

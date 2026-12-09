@@ -1,9 +1,53 @@
-import type { ChildProcessWithoutNullStreams } from "node:child_process";
+import { execFile, spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import path from "node:path";
+import { resolveCliInvocation } from "./cli-invocation.js";
 
 export const TOOL_INPUT_PREVIEW_MAX_BYTES = 4096;
 export const TOOL_OUTPUT_PREVIEW_MAX_BYTES = 8192;
 
+const isolatedProcesses = new WeakMap<ChildProcessWithoutNullStreams, boolean>();
+
+export function spawnIsolatedCli(binary: string, args: readonly string[], cwd: string) {
+  const launch = resolveCliInvocation(binary, args);
+  const child = spawn(launch.command, launch.args, {
+    cwd,
+    detached: process.platform !== "win32",
+    windowsHide: true,
+    stdio: ["pipe", "pipe", "pipe"],
+  });
+  isolatedProcesses.set(child, false);
+  return child;
+}
+
 export function killProcessTree(child: ChildProcessWithoutNullStreams): void {
+  const terminating = isolatedProcesses.get(child);
+  if (terminating) return;
+  if (terminating === false && child.pid) {
+    isolatedProcesses.set(child, true);
+    if (process.platform !== "win32") {
+      try {
+        process.kill(-child.pid, "SIGKILL");
+        return;
+      } catch {
+        // The group may have exited before cleanup.
+      }
+    } else if (child.exitCode === null && child.signalCode === null && !child.killed) {
+      const taskkill = path.join(
+        process.env.SystemRoot || "C:\\Windows",
+        "System32",
+        "taskkill.exe"
+      );
+      execFile(
+        taskkill,
+        ["/PID", String(child.pid), "/T", "/F"],
+        { windowsHide: true, timeout: 3000 },
+        (error) => {
+          if (error && child.exitCode === null && child.signalCode === null) child.kill();
+        }
+      );
+      return;
+    }
+  }
   if (child.killed || child.exitCode !== null) return;
   try {
     child.kill("SIGTERM");

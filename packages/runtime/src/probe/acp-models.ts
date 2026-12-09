@@ -1,5 +1,5 @@
 import { setTimeout as delay } from "node:timers/promises";
-import type { LocalCliSpec } from "@kova/protocol";
+import type { LocalCliSpec, RuntimeReasoningOptions } from "@kova/protocol";
 import {
   ACP_MODEL_CLIENT_CAPABILITIES,
   asAcpRecord,
@@ -9,17 +9,19 @@ import {
   readAcpOptionsUpdate,
 } from "../drivers/acp-models.js";
 import { startAcpClient } from "../drivers/acp-rpc.js";
+import { killProcessTree } from "../drivers/shared.js";
 import { runWithConcurrency } from "./index.js";
 
 const PROBE_TIMEOUT_MS = 6_000;
 const EFFORT_CACHE_MS = 10 * 60_000;
+type AcpCatalog = ReturnType<typeof readAcpModels> & { sessionReasoning?: RuntimeReasoningOptions };
 const cachedEfforts = new Map<
   LocalCliSpec["provider"],
   {
     key: string;
     expires: number;
     models: Map<string, Partial<ReturnType<typeof readAcpEfforts>>>;
-    pending?: Promise<void>;
+    pending?: Promise<unknown>;
   }
 >();
 
@@ -85,8 +87,8 @@ async function withAcpSession<T>(
     if (sessionId && sessionCapabilities?.delete) {
       await acp.request("session/delete", { sessionId }, 500).catch(() => undefined);
     }
+    killProcessTree(acp.child);
     acp.close();
-    acp.child.kill();
   }
 }
 
@@ -106,8 +108,8 @@ export async function probeAcpCatalog(
   cwd: string,
   clientVersion: string,
   cliVersion?: string,
-  onEffortsReady?: () => void
-) {
+  onEffortsReady?: (catalog: AcpCatalog) => void
+): Promise<AcpCatalog | undefined> {
   const args = spec.acpArgs ?? ["acp"];
   const timeout = spec.acpProbeTimeoutMs ?? PROBE_TIMEOUT_MS;
   const session = await readSession(binaryPath, args, cwd, clientVersion, timeout);
@@ -183,16 +185,22 @@ export async function probeAcpCatalog(
             }
           });
       const currentCache = cache;
-      cache.pending = pending
-        .then(() => onEffortsReady?.())
-        .finally(() => {
-          currentCache.pending = undefined;
-        });
+      cache.pending = pending.finally(() => {
+        currentCache.pending = undefined;
+      });
     }
-    if (!onEffortsReady) await cache.pending;
-    for (const model of alternatives) {
-      if (model.reasoningEfforts === undefined) Object.assign(model, recorded.get(model.id));
-    }
+    const snapshot = (): AcpCatalog => ({
+      ...catalog,
+      models: catalog.models.map((model) =>
+        model === configured || model.reasoningEfforts !== undefined
+          ? model
+          : { ...model, ...recorded.get(model.id) }
+      ),
+      sessionReasoning,
+    });
+    if (onEffortsReady) void cache.pending?.then(() => onEffortsReady(snapshot()));
+    else await cache.pending;
+    return snapshot();
   }
   return { ...catalog, sessionReasoning };
 }

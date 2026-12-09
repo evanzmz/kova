@@ -12,7 +12,7 @@ import { runWithConcurrency } from "../dist/probe/index.js";
 const client = { onDelta() {}, onTool() {}, onFileAsset() {} };
 const bridge = { serverUrl: "http://127.0.0.1:1", runtimeToken: "fixture", kind: "local" };
 const nativeCatalog = new Set(["codex", "claude", "pi", "omp"]);
-const fallbackACP = new Set(["cursor", "qwen"]);
+const fallbackACP = new Set(["cursor", "qwen", "codebuddy"]);
 const modelOnly = new Set(["copilot", "grok"]);
 const expectedUnsupported = new Set(["codearts", "deveco", "muse", "zcode"]);
 

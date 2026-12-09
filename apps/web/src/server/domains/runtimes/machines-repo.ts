@@ -48,13 +48,16 @@ export interface ProbedCliPayload {
   sessionReasoning?: RuntimeReasoningOptions | null;
 }
 
-function normalizeRuntimeReasoning(option: RuntimeReasoningOptions): RuntimeReasoningOptions {
+function normalizeRuntimeReasoning(input: unknown): RuntimeReasoningOptions | null {
+  if (!input || typeof input !== "object" || Array.isArray(input)) return null;
+  const option = input as RuntimeReasoningOptions;
   const reasoningEfforts = Array.isArray(option.reasoningEfforts)
     ? [...new Set<string>(option.reasoningEfforts.slice(0, 20).filter(isRuntimeReasoningEffort))]
     : undefined;
+  if (!reasoningEfforts?.length) return null;
   const automaticReasoningEffort =
     isRuntimeReasoningEffort(option.automaticReasoningEffort) &&
-    reasoningEfforts?.includes(option.automaticReasoningEffort)
+    reasoningEfforts.includes(option.automaticReasoningEffort)
       ? option.automaticReasoningEffort
       : undefined;
   return { reasoningEfforts, automaticReasoningEffort };
@@ -73,7 +76,8 @@ function normalizeRuntimeModels(models: unknown): RuntimeModelOption[] | undefin
       id,
       name: name || id,
       resolvedModel: resolvedModel || undefined,
-      ...normalizeRuntimeReasoning(model),
+      ...(normalizeRuntimeReasoning(model) ??
+        (Array.isArray(model.reasoningEfforts) ? { reasoningEfforts: [] } : {})),
     });
   }
   return [...unique.values()];
@@ -581,9 +585,10 @@ export async function registerDaemonMachine(input: {
     const runtimeId = `rt-${machineId}-${cli.provider}`;
     const label = cli.displayName?.trim() || getLocalCliDisplayName(cli.provider);
     const models = normalizeRuntimeModels(cli.models);
-    const sessionReasoning = cli.sessionReasoning
-      ? normalizeRuntimeReasoning(cli.sessionReasoning)
-      : cli.sessionReasoning;
+    const sessionReasoning =
+      cli.sessionReasoning === undefined
+        ? undefined
+        : normalizeRuntimeReasoning(cli.sessionReasoning);
 
     const [storedRuntime] = await db
       .insert(agentRuntimes)

@@ -1,7 +1,6 @@
-import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
 import { isRuntimeReasoningEffort, type RuntimeModelOption } from "@kova/protocol";
-import { resolveCliInvocation } from "../drivers/cli-invocation.js";
+import { killProcessTree, spawnIsolatedCli } from "../drivers/shared.js";
 import { runWithConcurrency } from "./index.js";
 
 const CATALOG_LIMIT = 100;
@@ -33,9 +32,14 @@ interface PiCatalogEntry {
 }
 
 type Efforts = Pick<RuntimeModelOption, "reasoningEfforts" | "automaticReasoningEffort">;
-let cachedEfforts:
-  | { key: string; expires: number; models: Map<string, Efforts>; pending?: Promise<void> }
-  | undefined;
+const cachedEfforts = new Map<
+  string,
+  { key: string; expires: number; models: Map<string, Efforts>; pending?: Promise<unknown> }
+>();
+interface PiCatalog {
+  models: RuntimeModelOption[];
+  defaultModel?: string;
+}
 
 function readModel(model?: PiModel): PiCatalogEntry | undefined {
   const provider = typeof model?.provider === "string" ? model.provider : "";
@@ -50,12 +54,8 @@ function readPiState(binaryPath: string, cwd: string, model?: PiCatalogEntry) {
   return new Promise<Map<Command, PiResponse["data"]>>((resolve) => {
     const args = ["--mode", "rpc", "--no-session"];
     if (model) args.push("--provider", model.provider, "--model", model.nativeId);
-    const launch = resolveCliInvocation(binaryPath, args);
-    const child = spawn(launch.command, launch.args, {
-      cwd,
-      windowsHide: true,
-      stdio: ["pipe", "pipe", "ignore"],
-    });
+    const child = spawnIsolatedCli(binaryPath, args, cwd);
+    child.stderr.resume();
     const lines = createInterface({ input: child.stdout });
     const requested: readonly Command[] = model
       ? commands.filter((id) => id !== "get_available_models")
@@ -67,8 +67,8 @@ function readPiState(binaryPath: string, cwd: string, model?: PiCatalogEntry) {
       finished = true;
       clearTimeout(timer);
       lines.close();
+      killProcessTree(child);
       child.stdin.destroy();
-      child.kill();
       resolve(received);
     }
     const timer = setTimeout(finish, PROBE_TIMEOUT_MS);
@@ -111,8 +111,8 @@ export async function probePiCatalog(
   binaryPath: string,
   cwd: string,
   cliVersion?: string,
-  onEffortsReady?: () => void
-): Promise<{ models: RuntimeModelOption[]; defaultModel?: string } | undefined> {
+  onEffortsReady?: (catalog: PiCatalog) => void
+): Promise<PiCatalog | undefined> {
   const state = await readPiState(binaryPath, cwd);
   const available = state.get("get_available_models")?.models;
   const current = readModel(state.get("get_state")?.model);
@@ -132,10 +132,12 @@ export async function probePiCatalog(
     state.get("get_state")?.thinkingLevel,
     [...entries.values()],
   ]);
-  if (!cachedEfforts || cachedEfforts.key !== key || cachedEfforts.expires <= Date.now()) {
-    cachedEfforts = { key, expires: Date.now() + EFFORT_CACHE_MS, models: new Map() };
+  let entry = cachedEfforts.get(binaryPath);
+  if (!entry || entry.key !== key || entry.expires <= Date.now()) {
+    entry = { key, expires: Date.now() + EFFORT_CACHE_MS, models: new Map() };
+    cachedEfforts.set(binaryPath, entry);
   }
-  const cache = cachedEfforts;
+  const cache = entry;
   const missing = [...entries.values()].filter(
     (model) =>
       model.key !== current?.key && model.reasoning !== false && !cache.models.has(model.key)
@@ -149,19 +151,21 @@ export async function probePiCatalog(
     cache.pending = runWithConcurrency(missing, 4, async (model) => {
       const details = await readPiState(binaryPath, cwd, model).catch(() => undefined);
       cache.models.set(model.key, details ? readEfforts(details, model) : {});
-    })
-      .then(() => onEffortsReady?.())
-      .finally(() => {
-        cache.pending = undefined;
-      });
+    }).finally(() => {
+      cache.pending = undefined;
+    });
   }
-  if (!onEffortsReady) await cache.pending;
   const names = new Map<string, number>();
   for (const { name } of entries.values()) names.set(name, (names.get(name) ?? 0) + 1);
-  const models = [...entries.values()].map((model): RuntimeModelOption => ({
-    id: model.key,
-    name: names.get(model.name) === 1 ? model.name : `${model.name} · ${model.provider}`,
-    ...(model.key === current?.key ? readEfforts(state, model) : cache.models.get(model.key)),
-  }));
-  return { models, defaultModel: current?.key };
+  const snapshot = (): PiCatalog => ({
+    models: [...entries.values()].map((model) => ({
+      id: model.key,
+      name: names.get(model.name) === 1 ? model.name : `${model.name} · ${model.provider}`,
+      ...(model.key === current?.key ? readEfforts(state, model) : cache.models.get(model.key)),
+    })),
+    defaultModel: current?.key,
+  });
+  if (onEffortsReady) void cache.pending?.then(() => onEffortsReady(snapshot()));
+  else await cache.pending;
+  return snapshot();
 }

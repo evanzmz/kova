@@ -1,3 +1,4 @@
+import { appendFileSync } from "node:fs";
 import { basename } from "node:path";
 import { createInterface } from "node:readline";
 
@@ -63,6 +64,7 @@ if (args[0] === "app-server") {
     send({ type: "control_response", response: { subtype: "success", request_id, response } });
   });
 } else if (readArg("--mode") === "rpc") {
+  if (readArg("--model")) appendFileSync(process.argv[1] + ".probes", "alternate\n");
   const model = (id) => ({ id, name: id, provider: "fixture", reasoning: true });
   const lines = createInterface({ input: process.stdin });
   lines.on("line", (line) => {
@@ -80,6 +82,8 @@ if (args[0] === "app-server") {
   let model = readArg("--model") ?? "first";
   let effort = readArg("--reasoning-effort") ?? "low";
   const delayed = provider === "cursor";
+  let resumed = false;
+  let waitingForPermission;
   const options = () => [
     ...(provider === "openclaw"
       ? []
@@ -111,13 +115,34 @@ if (args[0] === "app-server") {
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update } });
   const lines = createInterface({ input: process.stdin });
   lines.on("line", (line) => {
-    const { id, method, params } = JSON.parse(line);
+    const { id, method, params, result } = JSON.parse(line);
     const respond = (result) => send({ jsonrpc: "2.0", id, result });
-    if (method === "initialize") return respond({ protocolVersion: 1, agentCapabilities: {} });
+    if (id === "permission" && waitingForPermission !== undefined) {
+      const outcome = result?.outcome;
+      notify({
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: outcome?.optionId ?? outcome?.outcome ?? "missing outcome" },
+      });
+      send({ jsonrpc: "2.0", id: waitingForPermission, result: { stopReason: "end_turn" } });
+      return;
+    }
+    if (method === "initialize") {
+      appendFileSync(process.argv[1] + ".acp", "initialize\n");
+      return respond({
+        protocolVersion: 1,
+        agentCapabilities: { sessionCapabilities: { resume: {} } },
+      });
+    }
     if (method === "session/new") {
+      appendFileSync(process.argv[1] + ".acp", "new\n");
       respond(delayed ? { sessionId } : { sessionId, configOptions: options() });
       if (delayed) notify({ sessionUpdate: "config_option_update", configOptions: options() });
       return;
+    }
+    if (method === "session/resume" && params.sessionId === sessionId) {
+      resumed = true;
+      appendFileSync(process.argv[1] + ".acp", "resume\n");
+      return respond({ sessionId, configOptions: options() });
     }
     if (method === "session/set_config_option") {
       if (params.configId === "model") model = params.value;
@@ -125,9 +150,31 @@ if (args[0] === "app-server") {
       return respond({ configOptions: options() });
     }
     if (method === "session/prompt") {
+      const prompt = params.prompt[0]?.text;
+      if (prompt === "permission" || prompt === "persistent permission") {
+        waitingForPermission = id;
+        send({
+          jsonrpc: "2.0",
+          id: "permission",
+          method: "session/request_permission",
+          params: {
+            sessionId,
+            options: [
+              { optionId: "persist", kind: "allow_always", name: "Allow always" },
+              ...(prompt === "permission"
+                ? [{ optionId: "once", kind: "allow_once", name: "Allow once" }]
+                : []),
+            ],
+          },
+        });
+        return;
+      }
       notify({
         sessionUpdate: "agent_message_chunk",
-        content: { type: "text", text: reply + "/" + model + "/" + effort },
+        content: {
+          type: "text",
+          text: reply + "/" + model + "/" + effort + (resumed ? "/resumed" : ""),
+        },
       });
       return respond({ stopReason: "end_turn" });
     }
@@ -167,10 +214,14 @@ if (args[0] === "app-server") {
     },
   });
 } else {
+  const resumeSession = readArg("--resume");
   send({
     type: "result",
     subtype: "success",
+    session_id: resumeSession ?? "fixture-stream-session",
     result:
-      provider === "claude" ? reply + "/" + readArg("--model") + "/" + readArg("--effort") : reply,
+      provider === "claude"
+        ? reply + "/" + readArg("--model") + "/" + readArg("--effort")
+        : reply + "/stream/" + (readArg("--model") ?? "default"),
   });
 }

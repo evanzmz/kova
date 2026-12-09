@@ -44,6 +44,9 @@
 - 对没有声明 ACP 启动参数的 CLI，检测帮助里明确公布的 stdio 入口，并验证是否能建立 ACP 会话。仅有版本输出的 CLI 可以显示已识别。只有成功读到模型选项时才显示模型列表。
 - 思考档位按所选模型显示。只上报会话档位的 CLI 仅显示思考控件。切换模型时校验已选档位，当前模型不支持时回到自动。自动把档位留给本机 CLI，已确认的分级默认值才显示为「自动 · 高」等。开／关保持为开关选项。
 - 配置选择仅针对当前会话或本次启动。目录探测无需发送推理请求。
+- 同时支持 ACP 和 stream-json 的 CLI 会在新会话开始时确定协议。已经使用 stream-json 的会话仍可使用原有的模型参数，调整 ACP 思考档位需要新建会话。
+- 桥接默认取消 ACP 工具授权请求。在本机启动桥接时显式设置 `KOVA_ACP_PERMISSION_POLICY=allow-once`，可允许当前回合中的单次授权。永久授权选项始终不会被自动选中。
+- 桥接分开探测 CLI 版本与模型目录。模型目录缓存十分钟，二进制路径或版本变化会立即重新探测，已完成的后台档位更新会直接上报。
 
 ## 模拟回归与并发验证
 
@@ -56,6 +59,7 @@
 ```powershell
 pnpm run cli:build
 node --test packages/runtime/test/local-cli-capabilities.test.mjs
+node --test packages/runtime/test/local-cli-review.test.mjs
 pnpm run cli probe --capabilities --cwd "."
 ```
 

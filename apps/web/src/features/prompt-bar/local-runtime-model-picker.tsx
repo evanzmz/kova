@@ -82,9 +82,6 @@ export function LocalRuntimeModelPicker({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger
-        openOnHover
-        delay={120}
-        closeDelay={180}
         render={
           <Button
             type="button"

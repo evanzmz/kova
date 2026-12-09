@@ -163,7 +163,9 @@ export async function dispatchLocalBridgeAgent(
     cwd: effectiveWorkingDirectory,
     ...(request.roomId ? { roomId: request.roomId } : {}),
     ...(request.context.systemPrompt ? { systemPrompt: request.context.systemPrompt } : {}),
-    ...(!catalog && !target.runtime.sessionReasoning && request.thinkingLevel
+    ...(!catalog?.length &&
+    !target.runtime.sessionReasoning?.reasoningEfforts?.length &&
+    request.thinkingLevel
       ? { thinkingLevel: request.thinkingLevel }
       : {}),
     enabledConnectorIds: effectiveConnectorIds,

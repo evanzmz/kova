@@ -1,6 +1,5 @@
-import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-import { resolveCliInvocation } from "../drivers/cli-invocation.js";
+import { killProcessTree, spawnIsolatedCli } from "../drivers/shared.js";
 import { isRuntimeReasoningEffort, type RuntimeModelOption } from "@kova/protocol";
 
 const MAX_MODELS = 100;
@@ -38,12 +37,8 @@ export async function probeCodexCatalog(
   clientVersion: string
 ): Promise<CodexCatalog | undefined> {
   return new Promise((resolve) => {
-    const launch = resolveCliInvocation(binaryPath, ["app-server", "--listen", "stdio://"]);
-    const child = spawn(launch.command, launch.args, {
-      cwd,
-      windowsHide: true,
-      stdio: ["pipe", "pipe", "ignore"],
-    });
+    const child = spawnIsolatedCli(binaryPath, ["app-server", "--listen", "stdio://"], cwd);
+    child.stderr.resume();
     const lines = createInterface({ input: child.stdout });
     const models = new Map<string, CodexModel>();
     let listRequestId = 2;
@@ -60,8 +55,8 @@ export async function probeCodexCatalog(
       finished = true;
       clearTimeout(timer);
       lines.close();
+      killProcessTree(child);
       child.stdin.end();
-      child.kill();
       resolve(
         catalogRead
           ? {

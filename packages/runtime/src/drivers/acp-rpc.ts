@@ -1,6 +1,5 @@
-import { spawn } from "node:child_process";
 import { createInterface } from "node:readline";
-import { resolveCliInvocation } from "./cli-invocation.js";
+import { spawnIsolatedCli } from "./shared.js";
 
 export function startAcpClient(
   binary: string,
@@ -8,26 +7,23 @@ export function startAcpClient(
   cwd: string,
   onMessage?: (message: Record<string, unknown>) => void
 ) {
-  const launch = resolveCliInvocation(binary, args);
-  const child = spawn(launch.command, launch.args, {
-    cwd,
-    windowsHide: true,
-    stdio: ["pipe", "pipe", "pipe"],
-  });
+  const child = spawnIsolatedCli(binary, args, cwd);
   const lines = createInterface({ input: child.stdout, crlfDelay: Infinity });
   let nextId = 1;
+  let connectionError: Error | undefined;
   const pending = new Map<
     number,
     { resolve: (value: unknown) => void; reject: (error: Error) => void; timer?: NodeJS.Timeout }
   >();
 
   function write(payload: Record<string, unknown>) {
-    if (child.stdin.writable && !child.stdin.destroyed) {
+    if (!connectionError && child.stdin.writable && !child.stdin.destroyed) {
       child.stdin.write(`${JSON.stringify(payload)}\n`);
     }
   }
 
   function rejectPending(error: Error) {
+    connectionError ??= error;
     for (const entry of pending.values()) {
       clearTimeout(entry.timer);
       entry.reject(error);
@@ -36,14 +32,16 @@ export function startAcpClient(
   }
 
   const exited = new Promise<void>((resolve) => {
+    const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+      rejectPending(new Error(`${binary} exited (${signal ?? code ?? -1})`));
+      resolve();
+    };
     child.once("error", (error) => {
       rejectPending(error);
       resolve();
     });
-    child.once("close", (code) => {
-      rejectPending(new Error(`${binary} exited (code=${code ?? -1})`));
-      resolve();
-    });
+    child.once("exit", onExit);
+    child.once("close", onExit);
   });
   child.stdin.on("error", rejectPending);
 
@@ -79,8 +77,14 @@ export function startAcpClient(
   function request(method: string, params: Record<string, unknown>, timeoutMs: number | null) {
     const id = nextId++;
     return new Promise<unknown>((resolve, reject) => {
-      if (!child.stdin.writable || child.stdin.destroyed) {
-        reject(new Error("ACP process is no longer accepting requests"));
+      if (
+        connectionError ||
+        child.exitCode !== null ||
+        child.signalCode !== null ||
+        !child.stdin.writable ||
+        child.stdin.destroyed
+      ) {
+        reject(connectionError ?? new Error("ACP process is no longer accepting requests"));
         return;
       }
       const timer =

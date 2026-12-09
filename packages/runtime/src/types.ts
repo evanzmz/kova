@@ -23,6 +23,7 @@ export interface RuntimeBridgeContext {
   runtimeToken: string;
   runToken?: string;
   kind: RuntimeDaemonKind;
+  acpPermissionPolicy?: "cancel" | "allow-once";
 }
 
 export interface DriverCallbacks {

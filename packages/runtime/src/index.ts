@@ -3,7 +3,8 @@
 import { existsSync } from "node:fs";
 import { probeLocalCliCapabilities } from "./probe/capabilities.js";
 import { clearShellResolveCache, probeLocalClisDetailed } from "./probe/index.js";
-import { CLI_VERSION, loadSavedConfig, runDaemon } from "./transport/daemon.js";
+import { loadSavedConfig, runDaemon } from "./transport/daemon.js";
+import { CLI_VERSION } from "./version.js";
 
 function printHelp(): void {
   console.log(

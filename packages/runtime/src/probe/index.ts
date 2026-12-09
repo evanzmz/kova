@@ -1,14 +1,12 @@
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { readFileSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
 import { LOCAL_CLI_CATALOG, type LocalCliSpec } from "@kova/protocol";
-import { isNodeCliScript, resolveCliInvocation } from "../drivers/cli-invocation.js";
+import { isNodeCliScript } from "../drivers/cli-invocation.js";
 import type { LocalCliProvider, ProbedCli } from "../types.js";
-
-const execFileAsync = promisify(execFile);
+import { readCliOutput } from "./cli-output.js";
 
 /**
  * Login-shell PATH resolution cache TTL (mirrors Multica's `shellResolveTTL = 30m`).
@@ -621,14 +619,9 @@ function extractVersionString(raw: string): string | undefined {
 }
 
 async function execVersionCommand(binaryPath: string, args: readonly string[]): Promise<string> {
-  const { command, args: argv } = resolveCliInvocation(binaryPath, args);
-
-  const { stdout, stderr } = await execFileAsync(command, argv, {
-    cwd: os.tmpdir(),
-    timeout: VERSION_PROBE_TIMEOUT_MS,
-    maxBuffer: 256 * 1024,
-  });
-  return `${stdout}\n${stderr}`.trim();
+  const output = await readCliOutput(binaryPath, args, os.tmpdir(), VERSION_PROBE_TIMEOUT_MS);
+  if (output === undefined) throw new Error("CLI version command failed");
+  return output.trim();
 }
 
 async function detectCliVersion(
@@ -743,9 +736,7 @@ export async function probeLocalClisDetailed(options?: {
     if (spec.provider === "claude" || spec.provider === "codex" || spec.provider === "pi") {
       binaryPath = resolveWindowsNpmShim(binaryPath, spec.provider);
     }
-    if (!["agy", "claude", "codex"].includes(spec.protocol)) {
-      binaryPath = resolveWindowsNodeShim(binaryPath);
-    }
+    binaryPath = resolveWindowsNodeShim(binaryPath);
 
     discovered.push({ spec, binaryPath, defaultModel });
   }
