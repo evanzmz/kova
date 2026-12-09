@@ -4,6 +4,7 @@ import {
   AlertCircleIcon,
   ArrowRightIcon,
   ArrowUpRightIcon,
+  BellRingIcon,
   BotIcon,
   CheckCircle2Icon,
   CheckIcon,
@@ -31,6 +32,7 @@ import { ChatMessageText } from "@/components/chat/chat-message-text";
 import { ChatExecutionTrace } from "@/components/chat/chat-execution-trace";
 import { ChatResponseActions } from "@/components/chat/chat-response-actions";
 import { ChatTypingIndicator } from "@/components/chat/chat-typing-indicator";
+import { ChatUnreadDivider } from "@/components/chat/chat-unread-divider";
 import { useChatScroll } from "@/components/chat/hooks/use-chat-scroll";
 import { ProductBrandIcon } from "@/components/shared/brand-icons";
 import { isKovaAgentIdentity, KovaAvatar } from "@/components/shared/kova-mascot";
@@ -43,6 +45,15 @@ import { MessageAttachments } from "@/features/files/message-attachments";
 import { AgentPromptBar } from "@/features/prompt-bar/agent-prompt-bar";
 import { PromptStatusBanners } from "@/features/prompt-bar/prompt-status-banners";
 import { useMediaQuery } from "@/hooks/use-media-query";
+import {
+  playNotificationChime,
+  requestBrowserNotificationPermission,
+  showBrowserRoomNotification,
+  updateNotificationPreferences,
+  useBrowserNotificationStatus,
+  useNotificationPreferences,
+} from "@/lib/browser-notifications";
+import { doesMessageMentionUser } from "@/lib/room-mentions";
 import { cn } from "@/lib/utils";
 import {
   hasWorkspacePermission,
@@ -83,6 +94,9 @@ import { type RoomSidePanelBucket, useRoomSidePanelResize } from "./use-room-sid
 interface GroupChatPanelProps {
   room: Room;
   currentUserId?: string;
+  currentUserHandle?: string;
+  currentUserName?: string;
+  unreadDivider?: { firstMessageId: string; count: number };
   currentRole?: WorkspaceRole;
   canDeleteRoom: boolean;
   rightPanelMode?: RoomRightPanelMode;
@@ -202,6 +216,9 @@ function getAvatarToneClass(kind: "human" | "agent"): string {
 export function GroupChatPanel({
   room,
   currentUserId,
+  currentUserHandle,
+  currentUserName,
+  unreadDivider,
   currentRole = "owner",
   canDeleteRoom,
   rightPanelMode,
@@ -371,6 +388,15 @@ export function GroupChatPanel({
   const autoReplyAi = aiReplyMode === "auto";
   const isBusy = Boolean(streaming);
   const memberHandles = useMemo(() => room.members.map((m) => m.handle), [room.members]);
+  const selfHighlightHandles = useMemo(() => {
+    const list = ["all", "everyone", "所有人", "全体成员"];
+    if (currentUserHandle) list.push(currentUserHandle);
+    if (currentUserName) list.push(currentUserName);
+    return list;
+  }, [currentUserHandle, currentUserName]);
+  const notificationStatus = useBrowserNotificationStatus();
+  const notificationPrefs = useNotificationPreferences();
+  const [requestingNotify, setRequestingNotify] = useState(false);
   const workspaceMembersByUserId = useMemo(() => {
     const map = new Map<string, WorkspaceMemberItem>();
     for (const member of workspaceMembers) {
@@ -416,11 +442,27 @@ export function GroupChatPanel({
     ];
   }, [room.members, workspaceMembersByUserId]);
 
+  const [scrolledAwayBase, setScrolledAwayBase] = useState<{
+    roomId: string;
+    baseCount: number;
+  } | null>(null);
   const layoutKey = `${room.id}:${messages.length}:${streaming?.content.length ?? 0}:${streaming?.toolCalls.length ?? 0}`;
   const scroll = useChatScroll({
     itemCount: messages.length + (streaming ? 1 : 0),
     layoutKey,
+    onReachEnd: () => setScrolledAwayBase(null),
+    onLeaveEnd: () =>
+      setScrolledAwayBase((prev) =>
+        prev && prev.roomId === room.id ? prev : { roomId: room.id, baseCount: messages.length }
+      ),
   });
+
+  const scrolledUpNewCount =
+    scroll.showJump && scrolledAwayBase?.roomId === room.id
+      ? messages
+          .slice(scrolledAwayBase.baseCount)
+          .filter((m) => !currentUserId || m.senderId !== currentUserId).length
+      : 0;
 
   useEffect(() => {
     scroll.resetScroll(true);
@@ -438,11 +480,28 @@ export function GroupChatPanel({
         extractedMentions.add(part.label);
       }
     }
-    for (const handle of memberHandles) {
-      const escaped = handle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-      if (new RegExp(`(^|\\s)@${escaped}(?=$|[\\s,，.。!！?？:：;；、)）\\]】])`, "i").test(text)) {
-        extractedMentions.add(handle);
+    for (const member of room.members) {
+      const candidates =
+        member.kind === "human"
+          ? [
+              member.handle,
+              member.name,
+              workspaceMembersByUserId.get(member.id)?.name ?? "",
+            ].filter(Boolean)
+          : [member.handle];
+      for (const candidate of candidates) {
+        const escaped = candidate.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+        if (
+          new RegExp(`(^|\\s)@${escaped}(?=$|[\\s,，.。!！?？:：;；、)）\\]】])`, "i").test(text)
+        ) {
+          extractedMentions.add(member.handle);
+        }
       }
+    }
+    if (
+      /(^|\s)@(?:all|everyone|所有人|全体成员)(?=$|[\s,，.。!！?？:：;；、)）\]】])/i.test(text)
+    ) {
+      extractedMentions.add("all");
     }
 
     const replyId = replyTarget?.id;
@@ -702,6 +761,59 @@ export function GroupChatPanel({
         </nav>
       </header>
 
+      {/* Browser Desktop Notification Opt-in Banner */}
+      {notificationStatus === "default" && !notificationPrefs.promptDismissed && (
+        <div className="flex shrink-0 items-center justify-between gap-3 border-b border-amber-500/25 bg-amber-500/[0.08] px-5 py-2 text-xs">
+          <div className="flex min-w-0 items-center gap-2 text-amber-900 dark:text-amber-200">
+            <BellRingIcon
+              aria-hidden="true"
+              className="size-3.5 shrink-0 text-amber-600 dark:text-amber-400"
+            />
+            <span className="truncate">
+              建议开启浏览器桌面通知，切换窗口或标签页时也能第一时间收到群聊消息提醒
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <button
+              type="button"
+              disabled={requestingNotify}
+              onClick={async () => {
+                if (requestingNotify) return;
+                setRequestingNotify(true);
+                try {
+                  const next = await requestBrowserNotificationPermission();
+                  if (next === "granted") {
+                    playNotificationChime(false);
+                    showBrowserRoomNotification({
+                      roomId: "kova-banner-test",
+                      roomName: room.name,
+                      senderName: "kova",
+                      body: "桌面通知已开启！有新消息时会第一时间提醒你。",
+                      isMentioned: false,
+                      force: true,
+                    });
+                  }
+                } finally {
+                  setRequestingNotify(false);
+                }
+              }}
+              className="rounded-md bg-amber-500 px-2.5 py-1 text-[11px] font-semibold text-white transition-colors hover:bg-amber-600 disabled:opacity-60"
+            >
+              {requestingNotify ? "开启中…" : "立即开启"}
+            </button>
+            <button
+              type="button"
+              aria-label="暂不提示开启桌面通知"
+              title="暂不提示"
+              onClick={() => updateNotificationPreferences({ promptDismissed: true })}
+              className="flex size-6 items-center justify-center rounded-md text-amber-800/75 transition-colors hover:bg-amber-500/15 hover:text-amber-900 dark:text-amber-200/75 dark:hover:text-amber-100"
+            >
+              <XIcon aria-hidden="true" className="size-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Split Workspace: Conversation Feed (Left) + Docked Side Panel (Right) */}
       <div ref={splitContainerRef} className="flex min-h-0 flex-1 overflow-hidden">
         <div className="flex min-w-0 flex-1 flex-col">
@@ -709,7 +821,14 @@ export function GroupChatPanel({
           <ChatConversation
             scroll={scroll}
             label={`${room.name} 对话记录`}
-            jumpLabel="跳到最新消息"
+            jumpLabel={
+              scrolledUpNewCount > 0 ? `${scrolledUpNewCount} 条新消息 · 跳到最新` : "跳到最新消息"
+            }
+            jumpButtonClassName={
+              scrolledUpNewCount > 0
+                ? "border-rose-500/50 bg-rose-500 text-white shadow-md hover:bg-rose-600 hover:text-white"
+                : undefined
+            }
             contentClassName="px-5 pb-6"
           >
             <div className="mx-auto flex w-full max-w-3xl flex-col pt-4">
@@ -735,8 +854,18 @@ export function GroupChatPanel({
                 const isOutgoing = currentUserId
                   ? message.senderKind === "human" && message.senderId === currentUserId
                   : message.senderKind === "human";
+                const showUnreadDivider = unreadDivider?.firstMessageId === message.id;
+                const mentionsCurrentUser =
+                  !isOutgoing &&
+                  doesMessageMentionUser(message, {
+                    handle: currentUserHandle,
+                    name: currentUserName,
+                  });
                 const groupedWithPrev =
-                  !showDatePill && prev !== null && prev.senderId === message.senderId;
+                  !showDatePill &&
+                  !showUnreadDivider &&
+                  prev !== null &&
+                  prev.senderId === message.senderId;
                 const isLastInGroup =
                   next === null ||
                   next.senderId !== message.senderId ||
@@ -1004,6 +1133,11 @@ export function GroupChatPanel({
                           <ChatDatePill>{formatDatePillLabel(message.createdAt)}</ChatDatePill>
                         </div>
                       )}
+                      {showUnreadDivider && (
+                        <ChatUnreadDivider className="text-rose-600 dark:text-rose-400">
+                          <span>以下为 {unreadDivider.count} 条未读消息</span>
+                        </ChatUnreadDivider>
+                      )}
                       <div
                         ref={(el) => {
                           if (el) messageNodeMapRef.current.set(message.id, el);
@@ -1089,6 +1223,11 @@ export function GroupChatPanel({
                         <ChatDatePill>{formatDatePillLabel(message.createdAt)}</ChatDatePill>
                       </div>
                     )}
+                    {showUnreadDivider && (
+                      <ChatUnreadDivider className="text-rose-600 dark:text-rose-400">
+                        <span>以下为 {unreadDivider.count} 条未读消息</span>
+                      </ChatUnreadDivider>
+                    )}
 
                     <div
                       ref={(el) => {
@@ -1097,7 +1236,13 @@ export function GroupChatPanel({
                       }}
                       className={cn(
                         "group/msg relative rounded-xl transition-colors",
-                        showDatePill ? "" : groupedWithPrev ? "pt-1" : "pt-3.5",
+                        showDatePill || showUnreadDivider
+                          ? ""
+                          : groupedWithPrev
+                            ? "pt-1"
+                            : "pt-3.5",
+                        mentionsCurrentUser &&
+                          "-mx-2 border-l-2 border-l-amber-500 bg-amber-500/[0.06] px-2 pb-1",
                         effectiveHighlightedMsgId === message.id && "-mx-2 bg-amber-500/10 px-2"
                       )}
                     >
@@ -1169,6 +1314,11 @@ export function GroupChatPanel({
                           !isOutgoing ? (
                             <span className="inline-flex items-center gap-1.5">
                               <span>{message.senderName}</span>
+                              {mentionsCurrentUser && (
+                                <span className="rounded bg-amber-500/20 px-1 py-px text-[10px] font-semibold text-amber-800 dark:text-amber-300">
+                                  @提及你
+                                </span>
+                              )}
                               {message.modelLabel && (
                                 <span className="font-mono text-[10px] font-normal text-muted-foreground/80">
                                   {message.modelLabel}
@@ -1259,7 +1409,11 @@ export function GroupChatPanel({
                                 <ChatResponseActions content={message.content} />
                               </>
                             ) : (
-                              <ChatMessageText text={message.content} mentions={memberHandles} />
+                              <ChatMessageText
+                                text={message.content}
+                                mentions={memberHandles}
+                                highlightHandles={selfHighlightHandles}
+                              />
                             ))}
                           {message.attachments && message.attachments.length > 0 && (
                             <MessageAttachments

@@ -2,6 +2,7 @@
 
 import { type ReactElement, useEffect, useMemo } from "react";
 import { Skeleton } from "@/components/ui/skeleton";
+import { ToastProvider } from "@/components/ui/toast";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { AgentChatPanel } from "@/features/agents/agent-chat-panel";
 import { AuthScreen } from "@/features/auth/auth-screen";
@@ -14,6 +15,8 @@ import {
   hasWorkspacePermission,
   type ThinkingLevel,
 } from "@kova/protocol";
+import { isRoomActivelyViewed, updateTabFaviconBadge } from "@/lib/browser-notifications";
+import { doesMessageMentionUser } from "@/lib/room-mentions";
 import { useWorkbenchStore } from "@/stores/workbench-store";
 import type {
   AgentRuntimeItem,
@@ -50,6 +53,7 @@ export function KovaWorkbench(): ReactElement {
   const piInfo = useWorkbenchStore((s) => s.piInfo);
   const loading = useWorkbenchStore((s) => s.loading);
   const loadError = useWorkbenchStore((s) => s.loadError);
+  const realtimeConnected = useWorkbenchStore((s) => s.realtimeConnected);
 
   const activeWorkspaceId = useWorkbenchStore((s) => s.activeWorkspaceId);
   const lastActiveRoomId = useWorkbenchStore((s) => s.lastActiveRoomId);
@@ -61,6 +65,7 @@ export function KovaWorkbench(): ReactElement {
   const settingsSection = useWorkbenchStore((s) => s.settingsSection);
   const roomRightPanelByRoom = useWorkbenchStore((s) => s.roomRightPanelByRoom);
   const highlightedRoomMessageByRoom = useWorkbenchStore((s) => s.highlightedRoomMessageByRoom);
+  const unreadDividerByRoom = useWorkbenchStore((s) => s.unreadDividerByRoom);
 
   const executionPrefsByScope = useWorkbenchStore((s) => s.executionPrefsByScope);
   const enabledConnectorsByWorkspace = useWorkbenchStore((s) => s.enabledConnectorsByWorkspace);
@@ -124,6 +129,7 @@ export function KovaWorkbench(): ReactElement {
   const deleteRoomMessage = useWorkbenchStore((s) => s.deleteRoomMessage);
   const abortStreaming = useWorkbenchStore((s) => s.abortStreaming);
   const resetRoom = useWorkbenchStore((s) => s.resetRoom);
+  const markRoomRead = useWorkbenchStore((s) => s.markRoomRead);
   const loadRoomThreadMessages = useWorkbenchStore((s) => s.loadRoomThreadMessages);
   const sendRoomThreadMessage = useWorkbenchStore((s) => s.sendRoomThreadMessage);
   const abortRoomThreadStreaming = useWorkbenchStore((s) => s.abortRoomThreadStreaming);
@@ -177,14 +183,16 @@ export function KovaWorkbench(): ReactElement {
   const updateDecisionConfig = useWorkbenchStore((s) => s.updateDecisionConfig);
   const testDecisionConfig = useWorkbenchStore((s) => s.testDecisionConfig);
 
+  const currentUserId = currentUser?.id;
+
   useEffect(() => {
     void fetchState(false);
   }, [fetchState]);
 
   useEffect(() => {
-    if (!currentUser || authRequired) return;
+    if (!currentUserId || authRequired) return;
     return connectRealtime();
-  }, [currentUser, authRequired, connectRealtime]);
+  }, [currentUserId, authRequired, connectRealtime]);
 
   const activeWorkspace = useMemo(
     () => store?.workspaces.find((w) => w.id === activeWorkspaceId) ?? store?.workspaces[0],
@@ -235,24 +243,30 @@ export function KovaWorkbench(): ReactElement {
     const result: Record<string, { count: number; hasMention: boolean }> = {};
     if (!store) return result;
     const readAtMap = store.roomReadAtByRoom ?? {};
-    const myHandle = currentUser?.handle?.toLowerCase();
+    const allRoomsById = new Map(store.rooms.map((r) => [r.id, r]));
     for (const [roomId, list] of Object.entries(store.messagesByRoom)) {
+      const room = allRoomsById.get(roomId);
       const lastReadIso = readAtMap[roomId];
       const lastReadMs = lastReadIso ? new Date(lastReadIso).getTime() : 0;
+      const isLoneInitialWelcome =
+        lastReadMs === 0 &&
+        list.length === 1 &&
+        list[0].senderKind === "agent" &&
+        Boolean(room) &&
+        Math.abs(new Date(list[0].createdAt).getTime() - new Date(room!.createdAt).getTime()) <
+          5_000;
+      if (isLoneInitialWelcome) {
+        result[roomId] = { count: 0, hasMention: false };
+        continue;
+      }
       let count = 0;
       let hasMention = false;
       for (const msg of list) {
         if (currentUser && msg.senderId === currentUser.id) continue;
         const msgMs = new Date(msg.createdAt).getTime();
         if (lastReadMs > 0 && msgMs <= lastReadMs) continue;
-        // If user has never opened this room before, only count messages from the last 24h or non-empty unread
-        if (lastReadMs === 0) continue;
         count += 1;
-        if (
-          myHandle &&
-          Array.isArray(msg.mentions) &&
-          msg.mentions.some((m) => m.toLowerCase() === myHandle)
-        ) {
+        if (doesMessageMentionUser(msg, currentUser)) {
           hasMention = true;
         }
       }
@@ -260,6 +274,55 @@ export function KovaWorkbench(): ReactElement {
     }
     return result;
   }, [store, currentUser]);
+
+  const { unreadByWorkspace, totalRoomUnread, hasAnyRoomMention } = useMemo(() => {
+    const byWs: Record<string, { count: number; hasMention: boolean }> = {};
+    let total = 0;
+    let mentioned = false;
+    for (const room of store?.rooms ?? []) {
+      const info = unreadByRoom[room.id];
+      if (!info || info.count <= 0) continue;
+      total += info.count;
+      if (info.hasMention) mentioned = true;
+      const prevWs = byWs[room.workspaceId] ?? { count: 0, hasMention: false };
+      byWs[room.workspaceId] = {
+        count: prevWs.count + info.count,
+        hasMention: prevWs.hasMention || info.hasMention,
+      };
+    }
+    return { unreadByWorkspace: byWs, totalRoomUnread: total, hasAnyRoomMention: mentioned };
+  }, [store?.rooms, unreadByRoom]);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    if (totalRoomUnread > 0) {
+      const countText = totalRoomUnread > 99 ? "99+" : String(totalRoomUnread);
+      document.title = hasAnyRoomMention
+        ? `[@] (${countText}) 新消息 — kova`
+        : `(${countText}) 新群消息 — kova`;
+    } else {
+      document.title = "kova — 多人多 Agent 协作工作台";
+    }
+    updateTabFaviconBadge(totalRoomUnread, hasAnyRoomMention);
+  }, [totalRoomUnread, hasAnyRoomMention]);
+
+  useEffect(() => {
+    if (typeof document === "undefined" || typeof window === "undefined") return;
+    const syncActiveRoomRead = () => {
+      if (!activeTabId.startsWith("room:")) return;
+      const roomId = activeTabId.slice("room:".length);
+      if (!isRoomActivelyViewed(activeTabId, roomId)) return;
+      if ((unreadByRoom[roomId]?.count ?? 0) > 0) {
+        void markRoomRead(roomId);
+      }
+    };
+    document.addEventListener("visibilitychange", syncActiveRoomRead);
+    window.addEventListener("focus", syncActiveRoomRead);
+    return () => {
+      document.removeEventListener("visibilitychange", syncActiveRoomRead);
+      window.removeEventListener("focus", syncActiveRoomRead);
+    };
+  }, [activeTabId, unreadByRoom, markRoomRead]);
 
   const workspaceRuntimeMachines = useMemo(
     () =>
@@ -598,458 +661,498 @@ export function KovaWorkbench(): ReactElement {
   });
 
   return (
-    <TooltipProvider delay={200}>
-      <main className="flex h-dvh w-full overflow-hidden bg-background text-foreground">
-        {/* Left Full-Height Sidebar: Workspace + kova + 功能区 + 群聊列表区 + 智能体 + 设置 */}
-        {sidebarOpen && (
-          <LeftNavSidebar
-            currentUser={currentUser}
-            workspaces={store.workspaces}
-            activeWorkspace={activeWorkspace}
-            workspaceMembers={activeWorkspaceMembers}
-            rooms={workspaceRooms}
-            threadsByRoom={store.threadsByRoom ?? {}}
-            customAgents={workspaceCustomAgents}
-            agentChatSessions={workspaceAgentChatSessions}
-            activeAgentSessionByTarget={activeAgentSessionByTarget}
-            taskSessions={workspaceTaskSessions}
-            tasksById={tasksById}
-            runtimeMachines={workspaceRuntimeMachines}
-            activeTabId={activeTab?.id ?? ""}
-            activeRoomThreadId={activeRoomThreadId}
-            taskCount={workspaceTasks.length}
-            fileCount={workspaceFiles.length}
-            unreadByRoom={unreadByRoom}
-            streamingRoomIds={streamingRoomIds}
-            streamingRoomThreadIds={streamingRoomThreadIds}
-            streamingTaskSessionIds={streamingTaskSessionIds}
-            streamingAgentSessionIds={streamingAgentSessionIds}
-            streamingAgentChatKeys={streamingAgentChatKeys}
-            secretaryStreaming={Boolean(streamingBySecretary[activeWorkspace.id])}
-            piInfo={workspacePiInfo}
-            onSelectWorkspace={selectWorkspace}
-            onCreateWorkspace={createWorkspace}
-            onOpenSecretaryTab={openSecretaryTab}
-            onOpenSettingsTab={openSettingsTab}
-            onOpenBoardTab={openBoardTab}
-            onOpenFilesTab={openFilesTab}
-            onOpenRoomTab={openRoomTab}
-            onOpenRoomThread={openRoomThreadTab}
-            onOpenAgentTab={openAgentTab}
-            onOpenTaskSessionTab={openTaskSessionTab}
-            onDeleteTaskSession={deleteTaskSession}
-            onDeleteRoomThread={deleteRoomThread}
-            onDeleteAgentChatSession={deleteAgentChatSession}
-            onCreateRoom={createRoom}
-            onCreateCustomAgent={createCustomAgent}
-            onLogout={logout}
-          />
-        )}
+    <ToastProvider
+      position="top-right"
+      limit={5}
+      viewportClassName="[--toast-y:--spacing(14)] sm:[--toast-x:--spacing(5)]"
+    >
+      <TooltipProvider delay={200}>
+        <main className="flex h-dvh w-full overflow-hidden bg-background text-foreground">
+          {/* Left Full-Height Sidebar: Workspace + kova + 功能区 + 群聊列表区 + 智能体 + 设置 */}
+          {sidebarOpen && (
+            <LeftNavSidebar
+              currentUser={currentUser}
+              workspaces={store.workspaces}
+              activeWorkspace={activeWorkspace}
+              workspaceMembers={activeWorkspaceMembers}
+              rooms={workspaceRooms}
+              threadsByRoom={store.threadsByRoom ?? {}}
+              customAgents={workspaceCustomAgents}
+              agentChatSessions={workspaceAgentChatSessions}
+              activeAgentSessionByTarget={activeAgentSessionByTarget}
+              taskSessions={workspaceTaskSessions}
+              tasksById={tasksById}
+              runtimeMachines={workspaceRuntimeMachines}
+              activeTabId={activeTab?.id ?? ""}
+              activeRoomThreadId={activeRoomThreadId}
+              taskCount={workspaceTasks.length}
+              fileCount={workspaceFiles.length}
+              unreadByRoom={unreadByRoom}
+              unreadByWorkspace={unreadByWorkspace}
+              streamingRoomIds={streamingRoomIds}
+              streamingRoomThreadIds={streamingRoomThreadIds}
+              streamingTaskSessionIds={streamingTaskSessionIds}
+              streamingAgentSessionIds={streamingAgentSessionIds}
+              streamingAgentChatKeys={streamingAgentChatKeys}
+              secretaryStreaming={Boolean(streamingBySecretary[activeWorkspace.id])}
+              piInfo={workspacePiInfo}
+              onSelectWorkspace={selectWorkspace}
+              onCreateWorkspace={createWorkspace}
+              onOpenSecretaryTab={openSecretaryTab}
+              onOpenSettingsTab={openSettingsTab}
+              onOpenBoardTab={openBoardTab}
+              onOpenFilesTab={openFilesTab}
+              onOpenRoomTab={openRoomTab}
+              onOpenRoomThread={openRoomThreadTab}
+              onOpenAgentTab={openAgentTab}
+              onOpenTaskSessionTab={openTaskSessionTab}
+              onDeleteTaskSession={deleteTaskSession}
+              onDeleteRoomThread={deleteRoomThread}
+              onDeleteAgentChatSession={deleteAgentChatSession}
+              onCreateRoom={createRoom}
+              onCreateCustomAgent={createCustomAgent}
+              onLogout={logout}
+            />
+          )}
 
-        {/* Right Main Area: Browser-Style Tab Bar strictly above Right Canvas */}
-        <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-background">
-          <BrowserTabBar
-            tabs={tabs}
-            activeTabId={activeTab?.id ?? ""}
-            rooms={workspaceRooms}
-            roomsById={roomsById}
-            threadsByRoom={store.threadsByRoom ?? {}}
-            customAgentsById={customAgentsById}
-            runtimesById={runtimesById}
-            tasksById={tasksById}
-            taskSessionsById={taskSessionsById}
-            canGoBack={historyIndex > 0}
-            canGoForward={historyIndex < tabHistory.length - 1}
-            sidebarOpen={sidebarOpen}
-            onSelectTab={selectTab}
-            onCloseTab={closeTab}
-            onReorderTabs={reorderTabs}
-            onOpenSecretaryTab={openSecretaryTab}
-            onOpenSettingsTab={() => openSettingsTab("providers")}
-            onOpenBoardTab={openBoardTab}
-            onOpenFilesTab={openFilesTab}
-            onOpenRoomTab={openRoomTab}
-            onGoBack={goBack}
-            onGoForward={goForward}
-            onToggleSidebar={toggleSidebar}
-          />
+          {/* Right Main Area: Browser-Style Tab Bar strictly above Right Canvas */}
+          <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-background">
+            <BrowserTabBar
+              tabs={tabs}
+              activeTabId={activeTab?.id ?? ""}
+              rooms={workspaceRooms}
+              allRooms={store.rooms}
+              workspaces={store.workspaces}
+              activeWorkspaceId={activeWorkspace.id}
+              messagesByRoom={store.messagesByRoom}
+              roomsById={roomsById}
+              unreadByRoom={unreadByRoom}
+              realtimeConnected={realtimeConnected}
+              threadsByRoom={store.threadsByRoom ?? {}}
+              customAgentsById={customAgentsById}
+              runtimesById={runtimesById}
+              tasksById={tasksById}
+              taskSessionsById={taskSessionsById}
+              canGoBack={historyIndex > 0}
+              canGoForward={historyIndex < tabHistory.length - 1}
+              sidebarOpen={sidebarOpen}
+              onSelectTab={selectTab}
+              onCloseTab={closeTab}
+              onReorderTabs={reorderTabs}
+              onOpenSecretaryTab={openSecretaryTab}
+              onOpenSettingsTab={() => openSettingsTab("providers")}
+              onOpenNotificationSettings={() => openSettingsTab("notifications")}
+              onOpenBoardTab={openBoardTab}
+              onOpenFilesTab={openFilesTab}
+              onOpenRoomTab={openRoomTab}
+              onMarkAllRoomsRead={(roomIds) => {
+                for (const rid of roomIds) {
+                  void markRoomRead(rid);
+                }
+              }}
+              onGoBack={goBack}
+              onGoForward={goForward}
+              onToggleSidebar={toggleSidebar}
+            />
 
-          <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
-            {!activeTab || activeTab.kind === "secretary" ? (
-              <SecretaryChatPanel
-                workspace={activeWorkspace}
-                messages={workspaceSecretaryMessages}
-                streaming={streamingBySecretary[activeWorkspace.id] ?? null}
-                errorBanner={errorBySecretary[activeWorkspace.id] ?? null}
-                {...getSurfaceExecutionProps(
-                  `secretary:${activeWorkspace.id}`,
-                  "secretary",
-                  activeWorkspace.id
-                )}
-                draft={draftsBySecretary[activeWorkspace.id] ?? []}
-                onDraftChange={(val) => setSecretaryDraft(activeWorkspace.id, val)}
-                onSendMessage={(content, attachmentFileIds) =>
-                  sendSecretaryMessage(activeWorkspace.id, content, attachmentFileIds)
-                }
-                onAbortStreaming={() => abortSecretaryStreaming(activeWorkspace.id)}
-                onResetConversation={() => resetSecretary(activeWorkspace.id)}
-              />
-            ) : activeTab.kind === "files" ? (
-              <WorkspaceFilesPanel
-                workspace={activeWorkspace}
-                currentUserId={currentUser?.id}
-                currentRole={store.rolesByWorkspace?.[activeWorkspace.id] ?? "member"}
-                files={workspaceFiles}
-                roomsById={roomsById}
-                tasksById={tasksById}
-                onRefresh={() => refreshFiles(activeWorkspace.id)}
-                onDeleteFile={deleteWorkspaceFile}
-                onOpenRoomTab={openRoomTab}
-                onOpenTaskTab={openTaskTab}
-              />
-            ) : activeTab.kind === "settings" ? (
-              <SettingsTab
-                workspace={activeWorkspace}
-                currentRole={store.rolesByWorkspace?.[activeWorkspace.id] ?? "member"}
-                currentUser={currentUser}
-                members={activeWorkspaceMembers}
-                customAgents={workspaceCustomAgents}
-                workspaceCount={store.workspaces.length}
-                memberCount={activeWorkspaceMemberCount}
-                activeSection={settingsSection}
-                providers={workspaceProviders}
-                decisionConfig={store.decisionConfigByWorkspace?.[activeWorkspace.id] ?? null}
-                machines={workspaceRuntimeMachines}
-                tokens={workspaceRuntimeTokens}
-                enabledConnectorIds={workspaceEnabledConnectors}
-                piInfo={workspacePiInfo}
-                onSelectSection={setSettingsSection}
-                onUpdateWorkspace={updateWorkspace}
-                onDeleteWorkspace={deleteWorkspace}
-                onTransferOwnership={transferWorkspaceOwnership}
-                onLeaveWorkspace={removeWorkspaceMember}
-                onReviewAgentShare={reviewAgentShare}
-                onUnshareAgent={unshareAgent}
-                onCreateProvider={createModelProvider}
-                onUpdateProvider={updateModelProvider}
-                onDeleteProvider={deleteModelProvider}
-                onTestProvider={testModelProvider}
-                onTestDraftProvider={testDraftModelProvider}
-                onDiscoverProviderModels={discoverProviderModels}
-                onUpdateDecisionConfig={updateDecisionConfig}
-                onTestDecisionConfig={testDecisionConfig}
-                onToggleWorkspaceConnector={toggleWorkspaceConnector}
-                onUpdateProfile={updateProfile}
-              />
-            ) : activeTab.kind === "agent" ? (
-              (() => {
-                const targetKey = `${activeTab.targetKind}:${activeTab.targetId}`;
-                const customAgent =
-                  activeTab.targetKind === "custom"
-                    ? customAgentsById[activeTab.targetId]
-                    : undefined;
-                const runtime =
-                  activeTab.targetKind === "runtime" ? runtimesById[activeTab.targetId] : undefined;
-                const machine =
-                  activeTab.targetKind === "runtime"
-                    ? machineByRuntimeId[activeTab.targetId]
-                    : undefined;
-                const targetSessions = workspaceAgentChatSessions
-                  .filter((s) => s.targetKey === targetKey)
-                  .sort(
-                    (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
-                  );
-                const selectedSessionId = activeAgentSessionByTarget[targetKey];
-                const activeAgentSession =
-                  (selectedSessionId
-                    ? targetSessions.find((s) => s.id === selectedSessionId)
-                    : undefined) ??
-                  targetSessions[0] ??
-                  null;
-                const activeMessages = activeAgentSession
-                  ? activeAgentSession.messages
-                  : (store.agentChatMessagesByTarget?.[targetKey] ?? []);
-                const activeStreaming =
-                  (activeAgentSession ? streamingByAgentChat[activeAgentSession.id] : undefined) ??
-                  streamingByAgentChat[`pending:${targetKey}`] ??
-                  null;
-                return (
-                  <AgentChatPanel
-                    key={targetKey}
-                    workspace={activeWorkspace}
-                    currentUserId={currentUser?.id}
-                    currentRole={store.rolesByWorkspace?.[activeWorkspace.id] ?? "member"}
-                    targetKey={targetKey}
-                    targetKind={activeTab.targetKind}
-                    customAgent={customAgent}
-                    runtime={runtime}
-                    machine={machine}
-                    ownedLocalMachines={ownedLocalMachines}
-                    messages={activeMessages}
-                    sessions={targetSessions}
-                    activeSession={activeAgentSession}
-                    streaming={activeStreaming}
-                    errorBanner={errorByAgentChat[targetKey] ?? null}
-                    {...getSurfaceExecutionProps(
-                      `agent-chat:${targetKey}`,
-                      "agent_chat",
-                      activeAgentSession?.id ?? targetKey
-                    )}
-                    draft={draftsByAgentChat[targetKey] ?? []}
-                    onDraftChange={(val) => setAgentChatDraft(targetKey, val)}
-                    onSendMessage={(content, attachmentFileIds) =>
-                      sendAgentChatMessage(
-                        activeWorkspace.id,
-                        targetKey,
-                        content,
-                        attachmentFileIds,
-                        activeAgentSession?.id
-                      )
-                    }
-                    onAbortStreaming={() =>
-                      abortAgentChatStreaming(activeWorkspace.id, targetKey, activeAgentSession?.id)
-                    }
-                    onCreateNewSession={async () => {
-                      await createAgentChatSession(activeWorkspace.id, targetKey);
-                    }}
-                    onSelectSession={(sessionId) => setActiveAgentSession(targetKey, sessionId)}
-                    onUpdateSessionWorkingDirectory={(sessionId, workingDirectory) =>
-                      updateAgentChatSessionWorkingDirectory(sessionId, targetKey, workingDirectory)
-                    }
-                    onSwitchWorkingDirectoryNewSession={async (workingDirectory) => {
-                      const created = await createAgentChatSession(activeWorkspace.id, targetKey, {
-                        workingDirectory,
-                        forceNew: true,
-                      });
-                      return created
-                        ? { ok: true }
-                        : { ok: false, error: "创建新工作目录会话失败" };
-                    }}
-                    onResetConversation={() =>
-                      resetAgentChat(activeWorkspace.id, targetKey, activeAgentSession?.id)
-                    }
-                    onDeleteCustomAgent={
-                      customAgent ? () => deleteCustomAgent(customAgent.id) : undefined
-                    }
-                    onRequestAgentShare={requestAgentShare}
-                    onUnshareAgent={unshareAgent}
-                  />
-                );
-              })()
-            ) : activeTab.kind === "board" ? (
-              <TaskBoardPanel
-                tasks={workspaceTasks}
-                roomsById={roomsById}
-                activeRoomId={fallbackRoom?.id ?? ""}
-                activeRoomName={fallbackRoom?.name ?? ""}
-                defaultAssigneeName={defaultHumanName}
-              />
-            ) : activeTab.kind === "task" && activeTask ? (
-              <TaskDetailTab
-                key={activeTask.id}
-                task={activeTask}
-                roomName={roomsById[activeTask.roomId]?.name ?? ""}
-                canSendToChat={workspaceRooms.length > 0}
-              />
-            ) : activeTab.kind === "task-session" && activeSession && activeSessionTask ? (
-              <TaskSessionTab
-                key={activeSession.id}
-                task={activeSessionTask}
-                session={activeSession}
-                currentUserId={currentUser?.id}
-                customAgents={workspaceCustomAgents}
-                streaming={streamingByTaskSession[activeSession.id] ?? null}
-                errorBanner={errorByTaskSession[activeSession.id] ?? null}
-                piInfo={workspacePiInfo}
-                runtimeMachines={workspaceRuntimeMachines}
-                {...getSurfaceExecutionProps(
-                  `task-session:${activeSession.id}`,
-                  "task_session",
-                  activeSession.id
-                )}
-                draft={draftsByTaskSession[activeSession.id] ?? []}
-                onDraftChange={(val) => setTaskSessionDraft(activeSession.id, val)}
-                onBackToTask={() => openTaskTab(activeSessionTask)}
-                onUpdateTask={(patch) => updateTask(activeSessionTask.id, patch)}
-                onChangeExecutor={(executor) =>
-                  updateTaskSessionRuntime(activeSession.id, executor.runtimeId, {
-                    agentId: executor.agentId,
-                    agentName: executor.agentName,
-                  })
-                }
-                onCreateNewSession={async () => {
-                  await createAndOpenTaskSession(activeSessionTask, {
-                    autoTransitionStatus: false,
-                  });
-                }}
-                onSendMessage={(content, attachmentFileIds) =>
-                  sendTaskSessionMessage(activeSession.id, content, attachmentFileIds)
-                }
-                onAbortStreaming={() => abortTaskSessionStreaming(activeSession.id)}
-                onSaveSnippetAsset={(msg) =>
-                  handleSaveSnippetAsset(activeSessionTask, activeSession, msg)
-                }
-              />
-            ) : activeTab.kind === "room-thread" && activeRoomThread && activeRoomThreadRoom ? (
-              <RoomThreadTab
-                key={activeRoomThread.id}
-                room={activeRoomThreadRoom}
-                thread={activeRoomThread}
-                triggerMessage={activeRoomThreadTriggerMsg}
-                contextMessages={activeRoomThreadContextMsgs}
-                teamTasks={store.teamTasksByThread?.[activeRoomThread.id] ?? []}
-                messages={store.threadMessagesByThread?.[activeRoomThread.id] ?? []}
-                isLoadingMessages={Boolean(loadingByRoomThread[activeRoomThread.id])}
-                streaming={streamingByRoomThread[activeRoomThread.id] ?? null}
-                streamingByTeamTask={streamingByRoomTeamTask}
-                errorBanner={errorByRoomThread[activeRoomThread.id] ?? null}
-                errorByTeamTask={errorByRoomTeamTask}
-                currentUserId={currentUser?.id}
-                {...getSurfaceExecutionProps(
-                  `room-thread:${activeRoomThread.id}`,
-                  "room_thread",
-                  activeRoomThread.id
-                )}
-                draft={draftsByRoomThread[activeRoomThread.id] ?? []}
-                onDraftChange={(val) => setRoomThreadDraft(activeRoomThread.id, val)}
-                onLoadMessages={() =>
-                  loadRoomThreadMessages(activeRoomThreadRoom.id, activeRoomThread.id)
-                }
-                onSendMessage={(content, attachmentFileIds) =>
-                  sendRoomThreadMessage(
-                    activeRoomThreadRoom.id,
-                    activeRoomThread.id,
-                    content,
-                    attachmentFileIds
-                  )
-                }
-                onAbortStreaming={() => abortRoomThreadStreaming(activeRoomThread.id)}
-                onPreviewShare={() =>
-                  previewRoomThreadShare(activeRoomThreadRoom.id, activeRoomThread.id)
-                }
-                onPublishShare={(content) =>
-                  publishRoomThreadShare(activeRoomThreadRoom.id, activeRoomThread.id, content)
-                }
-                onBackToRoom={() => openRoomTab(activeRoomThreadRoom.id)}
-                onJumpToTriggerMessage={(messageId) =>
-                  jumpToRoomMessage(activeRoomThreadRoom.id, messageId)
-                }
-              />
-            ) : activeTab.kind === "room-thread" ? (
-              <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
-                <p className="text-sm font-medium text-foreground">该会话已不存在或无权访问</p>
-                <button
-                  type="button"
-                  onClick={() =>
-                    activeRoomThreadRoom ? openRoomTab(activeRoomThreadRoom.id) : openSecretaryTab()
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden bg-background">
+              {!activeTab || activeTab.kind === "secretary" ? (
+                <SecretaryChatPanel
+                  workspace={activeWorkspace}
+                  messages={workspaceSecretaryMessages}
+                  streaming={streamingBySecretary[activeWorkspace.id] ?? null}
+                  errorBanner={errorBySecretary[activeWorkspace.id] ?? null}
+                  {...getSurfaceExecutionProps(
+                    `secretary:${activeWorkspace.id}`,
+                    "secretary",
+                    activeWorkspace.id
+                  )}
+                  draft={draftsBySecretary[activeWorkspace.id] ?? []}
+                  onDraftChange={(val) => setSecretaryDraft(activeWorkspace.id, val)}
+                  onSendMessage={(content, attachmentFileIds) =>
+                    sendSecretaryMessage(activeWorkspace.id, content, attachmentFileIds)
                   }
-                  className="rounded-lg border bg-background px-3 py-1.5 text-xs font-medium text-foreground hover:bg-accent"
-                >
-                  {activeRoomThreadRoom ? `返回 #${activeRoomThreadRoom.name}` : "返回 kova"}
-                </button>
-              </div>
-            ) : activeChatRoom ? (
-              <GroupChatPanel
-                key={activeChatRoom.id}
-                room={activeChatRoom}
-                currentUserId={currentUser?.id}
-                currentRole={store.rolesByWorkspace?.[activeChatRoom.workspaceId] ?? "member"}
-                canDeleteRoom={
-                  !activeChatRoom.isDefault &&
-                  (hasWorkspacePermission(
-                    store.rolesByWorkspace?.[activeChatRoom.workspaceId] ?? "member",
-                    "room:manage_any"
-                  ) ||
-                    Boolean(currentUser?.id && activeChatRoom.createdByUserId === currentUser.id))
-                }
-                rightPanelMode={roomRightPanelByRoom[activeChatRoom.id]}
-                onRightPanelModeChange={(mode) => setRoomRightPanel(activeChatRoom.id, mode)}
-                highlightedExternalMessageId={highlightedRoomMessageByRoom[activeChatRoom.id]}
-                onOpenThreadInTab={(threadId) => openRoomThreadTab(activeChatRoom.id, threadId)}
-                workspaceAgents={workspaceCustomAgents}
-                workspaceMachines={workspaceRuntimeMachines}
-                workspaceMembers={activeWorkspaceMembers}
-                tasks={workspaceTasks}
-                taskSessions={workspaceTaskSessions}
-                defaultAssigneeName={defaultHumanName}
-                messages={store.messagesByRoom[activeChatRoom.id] ?? []}
-                threads={store.threadsByRoom?.[activeChatRoom.id] ?? []}
-                teamTasksByThread={store.teamTasksByThread ?? {}}
-                threadMessagesByThread={store.threadMessagesByThread ?? {}}
-                loadingByThread={loadingByRoomThread}
-                streaming={streamingByRoom[activeChatRoom.id] ?? null}
-                streamingByThread={streamingByRoomThread}
-                streamingByTeamTask={streamingByRoomTeamTask}
-                errorBanner={errorByRoom[activeChatRoom.id] ?? null}
-                errorByThread={errorByRoomThread}
-                errorByTeamTask={errorByRoomTeamTask}
-                {...getSurfaceExecutionProps(
-                  `room:${activeChatRoom.id}`,
-                  "room",
-                  activeChatRoom.id
-                )}
-                draft={draftsByRoom[activeChatRoom.id] ?? []}
-                draftsByThread={draftsByRoomThread}
-                onDraftChange={(val) => setRoomDraft(activeChatRoom.id, val)}
-                onThreadDraftChange={setRoomThreadDraft}
-                getThreadExecutionProps={(threadId) =>
-                  getSurfaceExecutionProps(`room-thread:${threadId}`, "room_thread", threadId)
-                }
-                onLoadThreadMessages={(threadId) =>
-                  loadRoomThreadMessages(activeChatRoom.id, threadId)
-                }
-                onSendThreadMessage={(threadId, content, attachmentFileIds) =>
-                  sendRoomThreadMessage(activeChatRoom.id, threadId, content, attachmentFileIds)
-                }
-                onAbortThreadStreaming={abortRoomThreadStreaming}
-                onPromoteMessageToThread={(messageId) =>
-                  promoteRoomMessageToThread(activeChatRoom.id, messageId)
-                }
-                onPreviewThreadShare={(threadId) =>
-                  previewRoomThreadShare(activeChatRoom.id, threadId)
-                }
-                onPublishThreadShare={(threadId, content) =>
-                  publishRoomThreadShare(activeChatRoom.id, threadId, content)
-                }
-                onUpdateRoom={(patch) => updateRoom(activeChatRoom.id, patch)}
-                onUpdateMyRoomPreferences={(patch) =>
-                  updateMyRoomPreferences(activeChatRoom.id, patch)
-                }
-                onDeleteRoom={() => deleteRoom(activeChatRoom.id)}
-                onAddRoomMember={(input) => addRoomMember(activeChatRoom.id, input)}
-                onRemoveRoomMember={(memberId) => removeRoomMember(activeChatRoom.id, memberId)}
-                onSendMessage={(payload) => sendMessage(activeChatRoom.id, payload)}
-                onDeleteMessage={(messageId) => deleteRoomMessage(activeChatRoom.id, messageId)}
-                onConvertMessageToTask={handleConvertMessageToTask}
-                onOpenTask={openTaskTab}
-                onCreateTask={createTask}
-                onUpdateTask={updateTask}
-                onAbortStreaming={() => abortStreaming(activeChatRoom.id)}
-                onResetRoom={() => resetRoom(activeChatRoom.id)}
-              />
-            ) : (
-              <SecretaryChatPanel
-                workspace={activeWorkspace}
-                messages={workspaceSecretaryMessages}
-                streaming={streamingBySecretary[activeWorkspace.id] ?? null}
-                errorBanner={errorBySecretary[activeWorkspace.id] ?? null}
-                {...getSurfaceExecutionProps(
-                  `secretary:${activeWorkspace.id}`,
-                  "secretary",
-                  activeWorkspace.id
-                )}
-                draft={draftsBySecretary[activeWorkspace.id] ?? []}
-                onDraftChange={(val) => setSecretaryDraft(activeWorkspace.id, val)}
-                onSendMessage={(content, attachmentFileIds) =>
-                  sendSecretaryMessage(activeWorkspace.id, content, attachmentFileIds)
-                }
-                onAbortStreaming={() => abortSecretaryStreaming(activeWorkspace.id)}
-                onResetConversation={() => resetSecretary(activeWorkspace.id)}
-              />
-            )}
+                  onAbortStreaming={() => abortSecretaryStreaming(activeWorkspace.id)}
+                  onResetConversation={() => resetSecretary(activeWorkspace.id)}
+                />
+              ) : activeTab.kind === "files" ? (
+                <WorkspaceFilesPanel
+                  workspace={activeWorkspace}
+                  currentUserId={currentUser?.id}
+                  currentRole={store.rolesByWorkspace?.[activeWorkspace.id] ?? "member"}
+                  files={workspaceFiles}
+                  roomsById={roomsById}
+                  tasksById={tasksById}
+                  onRefresh={() => refreshFiles(activeWorkspace.id)}
+                  onDeleteFile={deleteWorkspaceFile}
+                  onOpenRoomTab={openRoomTab}
+                  onOpenTaskTab={openTaskTab}
+                />
+              ) : activeTab.kind === "settings" ? (
+                <SettingsTab
+                  workspace={activeWorkspace}
+                  currentRole={store.rolesByWorkspace?.[activeWorkspace.id] ?? "member"}
+                  currentUser={currentUser}
+                  members={activeWorkspaceMembers}
+                  customAgents={workspaceCustomAgents}
+                  workspaceCount={store.workspaces.length}
+                  memberCount={activeWorkspaceMemberCount}
+                  activeSection={settingsSection}
+                  providers={workspaceProviders}
+                  decisionConfig={store.decisionConfigByWorkspace?.[activeWorkspace.id] ?? null}
+                  machines={workspaceRuntimeMachines}
+                  tokens={workspaceRuntimeTokens}
+                  enabledConnectorIds={workspaceEnabledConnectors}
+                  piInfo={workspacePiInfo}
+                  onSelectSection={setSettingsSection}
+                  onUpdateWorkspace={updateWorkspace}
+                  onDeleteWorkspace={deleteWorkspace}
+                  onTransferOwnership={transferWorkspaceOwnership}
+                  onLeaveWorkspace={removeWorkspaceMember}
+                  onReviewAgentShare={reviewAgentShare}
+                  onUnshareAgent={unshareAgent}
+                  onCreateProvider={createModelProvider}
+                  onUpdateProvider={updateModelProvider}
+                  onDeleteProvider={deleteModelProvider}
+                  onTestProvider={testModelProvider}
+                  onTestDraftProvider={testDraftModelProvider}
+                  onDiscoverProviderModels={discoverProviderModels}
+                  onUpdateDecisionConfig={updateDecisionConfig}
+                  onTestDecisionConfig={testDecisionConfig}
+                  onToggleWorkspaceConnector={toggleWorkspaceConnector}
+                  onUpdateProfile={updateProfile}
+                />
+              ) : activeTab.kind === "agent" ? (
+                (() => {
+                  const targetKey = `${activeTab.targetKind}:${activeTab.targetId}`;
+                  const customAgent =
+                    activeTab.targetKind === "custom"
+                      ? customAgentsById[activeTab.targetId]
+                      : undefined;
+                  const runtime =
+                    activeTab.targetKind === "runtime"
+                      ? runtimesById[activeTab.targetId]
+                      : undefined;
+                  const machine =
+                    activeTab.targetKind === "runtime"
+                      ? machineByRuntimeId[activeTab.targetId]
+                      : undefined;
+                  const targetSessions = workspaceAgentChatSessions
+                    .filter((s) => s.targetKey === targetKey)
+                    .sort(
+                      (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+                    );
+                  const selectedSessionId = activeAgentSessionByTarget[targetKey];
+                  const activeAgentSession =
+                    (selectedSessionId
+                      ? targetSessions.find((s) => s.id === selectedSessionId)
+                      : undefined) ??
+                    targetSessions[0] ??
+                    null;
+                  const activeMessages = activeAgentSession
+                    ? activeAgentSession.messages
+                    : (store.agentChatMessagesByTarget?.[targetKey] ?? []);
+                  const activeStreaming =
+                    (activeAgentSession
+                      ? streamingByAgentChat[activeAgentSession.id]
+                      : undefined) ??
+                    streamingByAgentChat[`pending:${targetKey}`] ??
+                    null;
+                  return (
+                    <AgentChatPanel
+                      key={targetKey}
+                      workspace={activeWorkspace}
+                      currentUserId={currentUser?.id}
+                      currentRole={store.rolesByWorkspace?.[activeWorkspace.id] ?? "member"}
+                      targetKey={targetKey}
+                      targetKind={activeTab.targetKind}
+                      customAgent={customAgent}
+                      runtime={runtime}
+                      machine={machine}
+                      ownedLocalMachines={ownedLocalMachines}
+                      messages={activeMessages}
+                      sessions={targetSessions}
+                      activeSession={activeAgentSession}
+                      streaming={activeStreaming}
+                      errorBanner={errorByAgentChat[targetKey] ?? null}
+                      {...getSurfaceExecutionProps(
+                        `agent-chat:${targetKey}`,
+                        "agent_chat",
+                        activeAgentSession?.id ?? targetKey
+                      )}
+                      draft={draftsByAgentChat[targetKey] ?? []}
+                      onDraftChange={(val) => setAgentChatDraft(targetKey, val)}
+                      onSendMessage={(content, attachmentFileIds) =>
+                        sendAgentChatMessage(
+                          activeWorkspace.id,
+                          targetKey,
+                          content,
+                          attachmentFileIds,
+                          activeAgentSession?.id
+                        )
+                      }
+                      onAbortStreaming={() =>
+                        abortAgentChatStreaming(
+                          activeWorkspace.id,
+                          targetKey,
+                          activeAgentSession?.id
+                        )
+                      }
+                      onCreateNewSession={async () => {
+                        await createAgentChatSession(activeWorkspace.id, targetKey);
+                      }}
+                      onSelectSession={(sessionId) => setActiveAgentSession(targetKey, sessionId)}
+                      onUpdateSessionWorkingDirectory={(sessionId, workingDirectory) =>
+                        updateAgentChatSessionWorkingDirectory(
+                          sessionId,
+                          targetKey,
+                          workingDirectory
+                        )
+                      }
+                      onSwitchWorkingDirectoryNewSession={async (workingDirectory) => {
+                        const created = await createAgentChatSession(
+                          activeWorkspace.id,
+                          targetKey,
+                          {
+                            workingDirectory,
+                            forceNew: true,
+                          }
+                        );
+                        return created
+                          ? { ok: true }
+                          : { ok: false, error: "创建新工作目录会话失败" };
+                      }}
+                      onResetConversation={() =>
+                        resetAgentChat(activeWorkspace.id, targetKey, activeAgentSession?.id)
+                      }
+                      onDeleteCustomAgent={
+                        customAgent ? () => deleteCustomAgent(customAgent.id) : undefined
+                      }
+                      onRequestAgentShare={requestAgentShare}
+                      onUnshareAgent={unshareAgent}
+                    />
+                  );
+                })()
+              ) : activeTab.kind === "board" ? (
+                <TaskBoardPanel
+                  tasks={workspaceTasks}
+                  roomsById={roomsById}
+                  activeRoomId={fallbackRoom?.id ?? ""}
+                  activeRoomName={fallbackRoom?.name ?? ""}
+                  defaultAssigneeName={defaultHumanName}
+                />
+              ) : activeTab.kind === "task" && activeTask ? (
+                <TaskDetailTab
+                  key={activeTask.id}
+                  task={activeTask}
+                  roomName={roomsById[activeTask.roomId]?.name ?? ""}
+                  canSendToChat={workspaceRooms.length > 0}
+                />
+              ) : activeTab.kind === "task-session" && activeSession && activeSessionTask ? (
+                <TaskSessionTab
+                  key={activeSession.id}
+                  task={activeSessionTask}
+                  session={activeSession}
+                  currentUserId={currentUser?.id}
+                  customAgents={workspaceCustomAgents}
+                  streaming={streamingByTaskSession[activeSession.id] ?? null}
+                  errorBanner={errorByTaskSession[activeSession.id] ?? null}
+                  piInfo={workspacePiInfo}
+                  runtimeMachines={workspaceRuntimeMachines}
+                  {...getSurfaceExecutionProps(
+                    `task-session:${activeSession.id}`,
+                    "task_session",
+                    activeSession.id
+                  )}
+                  draft={draftsByTaskSession[activeSession.id] ?? []}
+                  onDraftChange={(val) => setTaskSessionDraft(activeSession.id, val)}
+                  onBackToTask={() => openTaskTab(activeSessionTask)}
+                  onUpdateTask={(patch) => updateTask(activeSessionTask.id, patch)}
+                  onChangeExecutor={(executor) =>
+                    updateTaskSessionRuntime(activeSession.id, executor.runtimeId, {
+                      agentId: executor.agentId,
+                      agentName: executor.agentName,
+                    })
+                  }
+                  onCreateNewSession={async () => {
+                    await createAndOpenTaskSession(activeSessionTask, {
+                      autoTransitionStatus: false,
+                    });
+                  }}
+                  onSendMessage={(content, attachmentFileIds) =>
+                    sendTaskSessionMessage(activeSession.id, content, attachmentFileIds)
+                  }
+                  onAbortStreaming={() => abortTaskSessionStreaming(activeSession.id)}
+                  onSaveSnippetAsset={(msg) =>
+                    handleSaveSnippetAsset(activeSessionTask, activeSession, msg)
+                  }
+                />
+              ) : activeTab.kind === "room-thread" && activeRoomThread && activeRoomThreadRoom ? (
+                <RoomThreadTab
+                  key={activeRoomThread.id}
+                  room={activeRoomThreadRoom}
+                  thread={activeRoomThread}
+                  triggerMessage={activeRoomThreadTriggerMsg}
+                  contextMessages={activeRoomThreadContextMsgs}
+                  teamTasks={store.teamTasksByThread?.[activeRoomThread.id] ?? []}
+                  messages={store.threadMessagesByThread?.[activeRoomThread.id] ?? []}
+                  isLoadingMessages={Boolean(loadingByRoomThread[activeRoomThread.id])}
+                  streaming={streamingByRoomThread[activeRoomThread.id] ?? null}
+                  streamingByTeamTask={streamingByRoomTeamTask}
+                  errorBanner={errorByRoomThread[activeRoomThread.id] ?? null}
+                  errorByTeamTask={errorByRoomTeamTask}
+                  currentUserId={currentUser?.id}
+                  {...getSurfaceExecutionProps(
+                    `room-thread:${activeRoomThread.id}`,
+                    "room_thread",
+                    activeRoomThread.id
+                  )}
+                  draft={draftsByRoomThread[activeRoomThread.id] ?? []}
+                  onDraftChange={(val) => setRoomThreadDraft(activeRoomThread.id, val)}
+                  onLoadMessages={() =>
+                    loadRoomThreadMessages(activeRoomThreadRoom.id, activeRoomThread.id)
+                  }
+                  onSendMessage={(content, attachmentFileIds) =>
+                    sendRoomThreadMessage(
+                      activeRoomThreadRoom.id,
+                      activeRoomThread.id,
+                      content,
+                      attachmentFileIds
+                    )
+                  }
+                  onAbortStreaming={() => abortRoomThreadStreaming(activeRoomThread.id)}
+                  onPreviewShare={() =>
+                    previewRoomThreadShare(activeRoomThreadRoom.id, activeRoomThread.id)
+                  }
+                  onPublishShare={(content) =>
+                    publishRoomThreadShare(activeRoomThreadRoom.id, activeRoomThread.id, content)
+                  }
+                  onBackToRoom={() => openRoomTab(activeRoomThreadRoom.id)}
+                  onJumpToTriggerMessage={(messageId) =>
+                    jumpToRoomMessage(activeRoomThreadRoom.id, messageId)
+                  }
+                />
+              ) : activeTab.kind === "room-thread" ? (
+                <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
+                  <p className="text-sm font-medium text-foreground">该会话已不存在或无权访问</p>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      activeRoomThreadRoom
+                        ? openRoomTab(activeRoomThreadRoom.id)
+                        : openSecretaryTab()
+                    }
+                    className="rounded-lg border bg-background px-3 py-1.5 text-xs font-medium text-foreground hover:bg-accent"
+                  >
+                    {activeRoomThreadRoom ? `返回 #${activeRoomThreadRoom.name}` : "返回 kova"}
+                  </button>
+                </div>
+              ) : activeChatRoom ? (
+                <GroupChatPanel
+                  key={activeChatRoom.id}
+                  room={activeChatRoom}
+                  currentUserId={currentUser?.id}
+                  currentUserHandle={currentUser?.handle}
+                  currentUserName={currentUser?.name}
+                  unreadDivider={unreadDividerByRoom[activeChatRoom.id]}
+                  currentRole={store.rolesByWorkspace?.[activeChatRoom.workspaceId] ?? "member"}
+                  canDeleteRoom={
+                    !activeChatRoom.isDefault &&
+                    (hasWorkspacePermission(
+                      store.rolesByWorkspace?.[activeChatRoom.workspaceId] ?? "member",
+                      "room:manage_any"
+                    ) ||
+                      Boolean(currentUser?.id && activeChatRoom.createdByUserId === currentUser.id))
+                  }
+                  rightPanelMode={roomRightPanelByRoom[activeChatRoom.id]}
+                  onRightPanelModeChange={(mode) => setRoomRightPanel(activeChatRoom.id, mode)}
+                  highlightedExternalMessageId={highlightedRoomMessageByRoom[activeChatRoom.id]}
+                  onOpenThreadInTab={(threadId) => openRoomThreadTab(activeChatRoom.id, threadId)}
+                  workspaceAgents={workspaceCustomAgents}
+                  workspaceMachines={workspaceRuntimeMachines}
+                  workspaceMembers={activeWorkspaceMembers}
+                  tasks={workspaceTasks}
+                  taskSessions={workspaceTaskSessions}
+                  defaultAssigneeName={defaultHumanName}
+                  messages={store.messagesByRoom[activeChatRoom.id] ?? []}
+                  threads={store.threadsByRoom?.[activeChatRoom.id] ?? []}
+                  teamTasksByThread={store.teamTasksByThread ?? {}}
+                  threadMessagesByThread={store.threadMessagesByThread ?? {}}
+                  loadingByThread={loadingByRoomThread}
+                  streaming={streamingByRoom[activeChatRoom.id] ?? null}
+                  streamingByThread={streamingByRoomThread}
+                  streamingByTeamTask={streamingByRoomTeamTask}
+                  errorBanner={errorByRoom[activeChatRoom.id] ?? null}
+                  errorByThread={errorByRoomThread}
+                  errorByTeamTask={errorByRoomTeamTask}
+                  {...getSurfaceExecutionProps(
+                    `room:${activeChatRoom.id}`,
+                    "room",
+                    activeChatRoom.id
+                  )}
+                  draft={draftsByRoom[activeChatRoom.id] ?? []}
+                  draftsByThread={draftsByRoomThread}
+                  onDraftChange={(val) => setRoomDraft(activeChatRoom.id, val)}
+                  onThreadDraftChange={setRoomThreadDraft}
+                  getThreadExecutionProps={(threadId) =>
+                    getSurfaceExecutionProps(`room-thread:${threadId}`, "room_thread", threadId)
+                  }
+                  onLoadThreadMessages={(threadId) =>
+                    loadRoomThreadMessages(activeChatRoom.id, threadId)
+                  }
+                  onSendThreadMessage={(threadId, content, attachmentFileIds) =>
+                    sendRoomThreadMessage(activeChatRoom.id, threadId, content, attachmentFileIds)
+                  }
+                  onAbortThreadStreaming={abortRoomThreadStreaming}
+                  onPromoteMessageToThread={(messageId) =>
+                    promoteRoomMessageToThread(activeChatRoom.id, messageId)
+                  }
+                  onPreviewThreadShare={(threadId) =>
+                    previewRoomThreadShare(activeChatRoom.id, threadId)
+                  }
+                  onPublishThreadShare={(threadId, content) =>
+                    publishRoomThreadShare(activeChatRoom.id, threadId, content)
+                  }
+                  onUpdateRoom={(patch) => updateRoom(activeChatRoom.id, patch)}
+                  onUpdateMyRoomPreferences={(patch) =>
+                    updateMyRoomPreferences(activeChatRoom.id, patch)
+                  }
+                  onDeleteRoom={() => deleteRoom(activeChatRoom.id)}
+                  onAddRoomMember={(input) => addRoomMember(activeChatRoom.id, input)}
+                  onRemoveRoomMember={(memberId) => removeRoomMember(activeChatRoom.id, memberId)}
+                  onSendMessage={(payload) => sendMessage(activeChatRoom.id, payload)}
+                  onDeleteMessage={(messageId) => deleteRoomMessage(activeChatRoom.id, messageId)}
+                  onConvertMessageToTask={handleConvertMessageToTask}
+                  onOpenTask={openTaskTab}
+                  onCreateTask={createTask}
+                  onUpdateTask={updateTask}
+                  onAbortStreaming={() => abortStreaming(activeChatRoom.id)}
+                  onResetRoom={() => resetRoom(activeChatRoom.id)}
+                />
+              ) : (
+                <SecretaryChatPanel
+                  workspace={activeWorkspace}
+                  messages={workspaceSecretaryMessages}
+                  streaming={streamingBySecretary[activeWorkspace.id] ?? null}
+                  errorBanner={errorBySecretary[activeWorkspace.id] ?? null}
+                  {...getSurfaceExecutionProps(
+                    `secretary:${activeWorkspace.id}`,
+                    "secretary",
+                    activeWorkspace.id
+                  )}
+                  draft={draftsBySecretary[activeWorkspace.id] ?? []}
+                  onDraftChange={(val) => setSecretaryDraft(activeWorkspace.id, val)}
+                  onSendMessage={(content, attachmentFileIds) =>
+                    sendSecretaryMessage(activeWorkspace.id, content, attachmentFileIds)
+                  }
+                  onAbortStreaming={() => abortSecretaryStreaming(activeWorkspace.id)}
+                  onResetConversation={() => resetSecretary(activeWorkspace.id)}
+                />
+              )}
+            </div>
           </div>
-        </div>
-      </main>
-    </TooltipProvider>
+        </main>
+      </TooltipProvider>
+    </ToastProvider>
   );
 }

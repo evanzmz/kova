@@ -31,6 +31,13 @@ export const useWorkbenchStore = create<WorkbenchStoreState>()(
       name: "kova-workbench-prefs-v1",
       storage: createJSONStorage(() => localStorage),
       partialize: (state) => ({
+        persistedUserId: state.persistedUserId,
+        activeWorkspaceId: state.activeWorkspaceId,
+        lastActiveRoomId: state.lastActiveRoomId,
+        tabs: state.tabs,
+        activeTabId: state.activeTabId,
+        tabHistory: state.tabHistory,
+        historyIndex: state.historyIndex,
         taskViewMode: state.taskViewMode,
         taskScope: state.taskScope,
         sidebarOpen: state.sidebarOpen,

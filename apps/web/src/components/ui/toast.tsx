@@ -7,6 +7,7 @@ import {
   InfoIcon,
   LoaderCircleIcon,
   TriangleAlertIcon,
+  XIcon,
 } from "lucide-react";
 import type React from "react";
 import { cn } from "@/lib/utils";
@@ -22,12 +23,15 @@ const TOAST_ICONS = {
 
 type SwipeDirection = "up" | "down" | "left" | "right";
 
-type ToastData = {
+export type ToastData = {
   rootProps?: Omit<
     React.ComponentProps<typeof Toast.Root>,
     "children" | "className" | "swipeDirection" | "toast"
   >;
   tooltipStyle?: boolean;
+  className?: string;
+  showClose?: boolean;
+  hideIcon?: boolean;
 };
 
 function getSwipeDirection(position: ToastPosition): SwipeDirection[] {
@@ -61,9 +65,11 @@ function upsertReplayClassName(toast: { type?: string; updateKey?: number }): st
 function Toasts({
   position,
   portalProps,
+  viewportClassName,
 }: {
   position: ToastPosition;
   portalProps?: React.ComponentProps<typeof Toast.Portal>;
+  viewportClassName?: string;
 }): React.ReactElement {
   const { toasts } = Toast.useToastManager();
   const swipeDirection = getSwipeDirection(position);
@@ -72,14 +78,15 @@ function Toasts({
     <Toast.Portal data-slot="toast-portal" {...portalProps}>
       <Toast.Viewport
         className={cn(
-          "fixed z-60 mx-auto flex w-[calc(100%-var(--toast-inset)*2)] max-w-90 [--toast-inset:--spacing(4)] sm:[--toast-inset:--spacing(8)]",
+          "pointer-events-none fixed z-60 mx-auto flex w-[calc(100%-var(--toast-inset)*2)] max-w-96 [--toast-inset:--spacing(4)] sm:[--toast-inset:--spacing(6)]",
           // Vertical positioning
-          "data-[position*=top]:top-(--toast-inset)",
-          "data-[position*=bottom]:bottom-(--toast-inset)",
+          "data-[position*=top]:[top:var(--toast-y,var(--toast-inset))]",
+          "data-[position*=bottom]:[bottom:var(--toast-y,var(--toast-inset))]",
           // Horizontal positioning
-          "data-[position*=left]:left-(--toast-inset)",
-          "data-[position*=right]:right-(--toast-inset)",
-          "data-[position*=center]:left-1/2 data-[position*=center]:-translate-x-1/2"
+          "data-[position*=left]:[left:var(--toast-x,var(--toast-inset))]",
+          "data-[position*=right]:[right:var(--toast-x,var(--toast-inset))]",
+          "data-[position*=center]:left-1/2 data-[position*=center]:-translate-x-1/2",
+          viewportClassName
         )}
         data-position={position}
         data-slot="toast-viewport"
@@ -134,16 +141,17 @@ function Toasts({
                 "data-expanded:data-ending-style:data-[swipe-direction=right]:transform-[translateX(calc(var(--toast-swipe-movement-x)+100%+var(--toast-inset)))_translateY(var(--toast-calc-offset-y))]",
                 "data-expanded:data-ending-style:data-[swipe-direction=up]:transform-[translateY(calc(var(--toast-swipe-movement-y)-100%-var(--toast-inset)))]",
                 "data-expanded:data-ending-style:data-[swipe-direction=down]:transform-[translateY(calc(var(--toast-swipe-movement-y)+100%+var(--toast-inset)))]",
-                upsertReplayClassName(toast)
+                upsertReplayClassName(toast),
+                toastData?.className
               )}
               {...toastData?.rootProps}
               data-position={position}
               swipeDirection={swipeDirection}
               toast={toast}
             >
-              <Toast.Content className="pointer-events-auto flex items-center justify-between gap-1.5 overflow-hidden px-3.5 py-3 text-sm transition-opacity duration-250 data-behind:opacity-0 data-behind:not-data-expanded:pointer-events-none data-expanded:opacity-100">
-                <div className="flex gap-2">
-                  {Icon && (
+              <Toast.Content className="pointer-events-auto flex items-center justify-between gap-2 overflow-hidden px-3.5 py-3 text-sm transition-opacity duration-250 data-behind:opacity-0 data-behind:not-data-expanded:pointer-events-none data-expanded:opacity-100">
+                <div className="flex min-w-0 flex-1 gap-2.5">
+                  {Icon && !toastData?.hideIcon && (
                     <div
                       className="[&_svg]:pointer-events-none [&_svg]:shrink-0 [&>svg]:h-lh [&>svg]:w-4"
                       data-slot="toast-icon"
@@ -152,7 +160,7 @@ function Toasts({
                     </div>
                   )}
 
-                  <div className="flex flex-col gap-0.5">
+                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                     <Toast.Title className="font-medium" data-slot="toast-title" />
                     <Toast.Description
                       className="text-muted-foreground"
@@ -160,11 +168,25 @@ function Toasts({
                     />
                   </div>
                 </div>
-                {toast.actionProps && (
-                  <Toast.Action className={buttonVariants({ size: "xs" })} data-slot="toast-action">
-                    {toast.actionProps.children}
-                  </Toast.Action>
-                )}
+                <div className="flex shrink-0 items-center gap-1">
+                  {toast.actionProps && (
+                    <Toast.Action
+                      className={buttonVariants({ size: "xs" })}
+                      data-slot="toast-action"
+                    >
+                      {toast.actionProps.children}
+                    </Toast.Action>
+                  )}
+                  {toastData?.showClose && (
+                    <Toast.Close
+                      aria-label="关闭通知"
+                      className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                      data-slot="toast-close"
+                    >
+                      <XIcon aria-hidden="true" className="size-3.5" />
+                    </Toast.Close>
+                  )}
+                </div>
               </Toast.Content>
             </Toast.Root>
           );
@@ -268,18 +290,20 @@ export type ToastPosition =
 export interface ToastProviderProps extends Toast.Provider.Props {
   position?: ToastPosition;
   portalProps?: React.ComponentProps<typeof Toast.Portal>;
+  viewportClassName?: string;
 }
 
 export function ToastProvider({
   children,
   position = "bottom-right",
   portalProps,
+  viewportClassName,
   ...props
 }: ToastProviderProps): React.ReactElement {
   return (
     <Toast.Provider toastManager={toastManager} {...props}>
       {children}
-      <Toasts portalProps={portalProps} position={position} />
+      <Toasts portalProps={portalProps} position={position} viewportClassName={viewportClassName} />
     </Toast.Provider>
   );
 }

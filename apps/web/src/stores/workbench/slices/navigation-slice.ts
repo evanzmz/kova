@@ -65,6 +65,9 @@ export function createNavigationSlice(set: WorkbenchSet, get: WorkbenchGet) {
 
   const pushHistory = (tabId: string): void => {
     const prevActiveTabId = get().activeTabId;
+    if (prevActiveTabId && prevActiveTabId !== tabId && prevActiveTabId.startsWith("room:")) {
+      get().clearRoomUnreadDivider(prevActiveTabId.slice("room:".length));
+    }
     set((state) => {
       const sliced = state.tabHistory.slice(0, state.historyIndex + 1);
       if (sliced[sliced.length - 1] === tabId) {
@@ -164,6 +167,21 @@ export function createNavigationSlice(set: WorkbenchSet, get: WorkbenchGet) {
     },
 
     openRoomTab: (roomId: string) => {
+      const targetRoom = get().store?.rooms.find((r) => r.id === roomId);
+      if (targetRoom && targetRoom.workspaceId !== get().activeWorkspaceId) {
+        const nextTabs = buildInitialTabs();
+        const fallbackId = nextTabs[0]?.id ?? "kova";
+        set({
+          activeWorkspaceId: targetRoom.workspaceId,
+          lastActiveRoomId: roomId,
+          tabs: nextTabs,
+          activeTabId: fallbackId,
+          tabHistory: [fallbackId],
+          historyIndex: 0,
+          roomRightPanelByRoom: {},
+          highlightedRoomMessageByRoom: {},
+        });
+      }
       openOrFocusTab({ id: `room:${roomId}`, kind: "room", roomId });
       void get().markRoomRead(roomId);
     },
@@ -338,6 +356,9 @@ export function createNavigationSlice(set: WorkbenchSet, get: WorkbenchGet) {
         activeTabId: target.id,
         lastActiveRoomId: target.kind === "room" ? target.roomId : get().lastActiveRoomId,
       });
+      if (target.kind === "room") {
+        void get().markRoomRead(target.roomId);
+      }
       if (activeTabId && activeTabId !== target.id) {
         discardIfEmptyTaskSession(activeTabId);
       }
@@ -360,6 +381,9 @@ export function createNavigationSlice(set: WorkbenchSet, get: WorkbenchGet) {
         activeTabId: target.id,
         lastActiveRoomId: target.kind === "room" ? target.roomId : get().lastActiveRoomId,
       });
+      if (target.kind === "room") {
+        void get().markRoomRead(target.roomId);
+      }
       if (activeTabId && activeTabId !== target.id) {
         discardIfEmptyTaskSession(activeTabId);
       }

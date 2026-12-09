@@ -8,6 +8,7 @@ export type ChatScrollOptions = {
   itemCount: number;
   layoutKey?: string | number;
   onReachEnd?: () => void;
+  onLeaveEnd?: () => void;
 };
 
 export function useChatScroll({
@@ -16,6 +17,7 @@ export function useChatScroll({
   itemCount,
   layoutKey,
   onReachEnd,
+  onLeaveEnd,
 }: ChatScrollOptions) {
   const viewportRef = useRef<HTMLDivElement>(null);
   const atBottomRef = useRef(true);
@@ -64,6 +66,7 @@ export function useChatScroll({
     updatePosition();
     setShowJump(!atBottomRef.current);
     if (atBottomRef.current) onReachEnd?.();
+    else onLeaveEnd?.();
   };
 
   const resetScroll = (atBottom = true): void => {
@@ -77,6 +80,8 @@ export function useChatScroll({
 
   const scrollToLatest = (): void => {
     atBottomRef.current = true;
+    setShowJump(false);
+    onReachEnd?.();
     const viewport = viewportRef.current;
     viewport?.scrollTo({
       top: viewport.scrollHeight,

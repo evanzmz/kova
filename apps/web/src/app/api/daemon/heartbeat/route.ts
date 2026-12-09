@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { authenticateMachineDaemonRequest } from "@/server/infra/daemon-auth";
 import { reconcileOrphanedRunsForMachine, recordDaemonHeartbeat } from "@/server/domains/runtimes";
+import { readCliBundleManifest } from "@/server/domains/runtimes/cli-bundle";
 
 export async function POST(request: Request): Promise<NextResponse> {
   const auth = await authenticateMachineDaemonRequest(request);
@@ -46,7 +47,17 @@ export async function POST(request: Request): Promise<NextResponse> {
       );
     }
 
-    return NextResponse.json({ ok: true, ts: new Date().toISOString() });
+    const cliManifest = readCliBundleManifest();
+    return NextResponse.json({
+      ok: true,
+      ts: new Date().toISOString(),
+      ...(cliManifest
+        ? {
+            latestCliVersion: cliManifest.version,
+            latestCliBuildHash: cliManifest.buildHash,
+          }
+        : {}),
+    });
   } catch (error) {
     const message = error instanceof Error ? error.message : "心跳上报失败";
     return NextResponse.json({ error: message }, { status: 500 });

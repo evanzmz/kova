@@ -376,7 +376,7 @@ export interface RuntimeMachineItem {
   runtimes: AgentRuntimeItem[];
   /** Cloud Harness sandbox lifecycle fields (present when `kind === "cloud-sandbox"`). */
   sandboxState?: SandboxLifecycleState;
-  sandboxDriver?: "podman" | "cubesandbox";
+  sandboxDriver?: "docker" | "podman" | "cubesandbox";
   idleTtlSeconds?: number;
   lastActiveAt?: string;
   sandboxError?: string;
@@ -462,7 +462,7 @@ export interface WorkbenchStateResponse {
 }
 
 export type SettingsSection =
-  "profile" | "workspace" | "providers" | "runtimes" | "connectors" | "members";
+  "profile" | "notifications" | "workspace" | "providers" | "runtimes" | "connectors" | "members";
 
 export type WorkbenchTab =
   | { id: "kova"; kind: "secretary" }

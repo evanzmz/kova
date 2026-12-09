@@ -34,7 +34,7 @@ Upgrade reminders emitted by this project's installed Next.js CLI during `next d
         ▲                     ▲           |                (builtin + custom + MCP)
         |                     |           |                     ▲
   @kova/sandbox              |           |               @kova/runtime
- (Podman / Cube)              |           |              (bridge CLI + drivers)
+ (Docker/Podman/Cube)         |           |              (bridge CLI + drivers)
         ▲                     ▲           ▲
         +---------------------+-----------+
                               |
@@ -50,7 +50,7 @@ Upgrade reminders emitted by this project's installed Next.js CLI during `next d
   ──▶ Agent 统一调度层 (apps/web/src/server/agent/* : 路由决策 + PG harness_sessions 指针)
   ──▶ 统一桥接层 (@kova/runtime : 反向连接控制面、SSE 唤醒、流式事件与产物回传)
         ├── 本地 Harness 节点     ──▶ 用户本机 CLI (codex / claude / pi) + @kova/tools MCP
-        └── 云端 Harness 沙箱     ──▶ @kova/sandbox (按需拉起 · 滑动保活 · 空闲释放，Podman / CubeSandbox)
+        └── 云端 Harness 沙箱     ──▶ @kova/sandbox (按需拉起 · 滑动保活 · 空闲释放，Docker / Podman / CubeSandbox)
                                       + 挂载卷 (/kova/user & /kova/workspace) + @kova/storage (RustFS S3)
 ```
 
@@ -64,7 +64,7 @@ Upgrade reminders emitted by this project's installed Next.js CLI during `next d
 4. **`packages/protocol` (`@kova/protocol`)**: Zero-dependency shared contracts (execution surfaces, provider schemas, daemon bridge protocol, Pi-aligned canonical event union). Single source of truth across `apps/web` and `packages/*`.
 5. **`packages/context-engine` (`@kova/context-engine`)**: Pure, framework-agnostic context compiler (`P0` identity contract → `P1` working window → `P2` lightweight index → `P3` optional pull / token budgeter). Never imports Next.js or DB code.
 6. **`packages/storage` (`@kova/storage`)**: `StorageAdapter` (`S3Storage` for RustFS/S3 + `LocalFsStorage`), multi-tenant path jail (`users/{userId}/*`, `workspaces/{workspaceId}/{files,uploads,artifacts,agents,skills}`).
-7. **`packages/sandbox` (`@kova/sandbox`)**: Business-agnostic Cloud Harness Sandbox drivers (`PodmanSandboxProvider` for local dev, `CubeSandboxProvider` for production MicroVMs).
+7. **`packages/sandbox` (`@kova/sandbox`)**: Business-agnostic Cloud Harness Sandbox drivers (OCI container driver compatible with **Docker / Podman** for local dev & single-host deployments, plus `CubeSandboxProvider` for production MicroVMs).
 8. **`packages/tools` (`@kova/tools`)**: Built-in & custom tools (`src/custom/`) + zero-dependency standard MCP Server (`kova-mcp`) shared by Cloud Harness Sandboxes and local CLIs. Never holds direct DB credentials; calls control plane APIs with scoped token.
 9. **`packages/runtime` (`@kova/runtime`)**: Zero-dependency reverse-bridge CLI (`transport/`, `probe/`, `context/`, `drivers/{pi,codex,claude}`) running on user laptops and inside Cloud Harness Sandboxes.
 10. **`sandboxes/` & `deploy/`**: `sandboxes/` holds container/MicroVM image definitions (`sandboxes/pi/Dockerfile`, `entrypoint.sh`); `deploy/` holds infrastructure stack configs (`deploy/local/rustfs.yml`, `volume-s3.rustfs.conf.example`).
@@ -78,7 +78,7 @@ Upgrade reminders emitted by this project's installed Next.js CLI during `next d
 | Shared protocol types, daemon contract, canonical events, provider presets                                        | `packages/protocol/src/`                    | Zero runtime dependencies                                                                             |
 | Prompt templates, context blocks, budgeter, summarizer, surface compilers                                         | `packages/context-engine/src/`              | Pure TypeScript, zero Next.js/DB imports                                                              |
 | S3 / RustFS / LocalFs storage drivers, upload/artifact path conventions                                           | `packages/storage/src/`                     | Tenant path jail & `StorageAdapter`                                                                   |
-| Cloud Sandbox provider drivers (Podman / CubeSandbox MicroVM)                                                     | `packages/sandbox/src/providers/`           | Business-agnostic container/VM lifecycle                                                              |
+| Cloud Sandbox provider drivers (Docker / Podman container & CubeSandbox MicroVM)                                  | `packages/sandbox/src/providers/`           | Business-agnostic container/VM lifecycle                                                              |
 | Custom Agent tools & MCP Server (`kova-mcp`)                                                                      | `packages/tools/src/custom/`                | Once registered, works across Pi / Codex / Claude in cloud & local                                    |
 | Local / sandbox CLI bridge (`@kova/runtime`), new CLI drivers                                                     | `packages/runtime/src/`                     | `drivers/`, `transport/`, `context/`, `probe/`; built via `pnpm cli:build`                            |
 | Sandbox Dockerfiles, entrypoints, MicroVM templates                                                               | `sandboxes/<name>/`                         | Built via `pnpm run sandbox:build`                                                                    |

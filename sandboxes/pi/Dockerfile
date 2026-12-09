@@ -1,4 +1,4 @@
-# Kova Cloud Harness Sandbox Image (Podman local dev & CubeSandbox MicroVM template)
+# Kova Cloud Harness Sandbox Image (Docker / Podman container & CubeSandbox MicroVM template)
 # Build from monorepo root after `pnpm run cli:build`:
 #   pnpm run sandbox:build
 FROM node:22-bookworm-slim

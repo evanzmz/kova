@@ -11,7 +11,7 @@
 
 1. **`src/lib/` 混杂服务端数据库与 Redis 基础设施**：`redis.ts`、`realtime.ts`、`daemon-auth.ts`、`runtime-repo.ts`、`workbench-repo.ts` 长期滞留在通用 `src/lib/` 中，与 `src/server/infra/` 和 `src/server/domains/` 职责边界不清。
 2. **超大单文件难以阅读与维护**：
-   - `stores/workbench-store.ts` 膨胀至 **2,880 行**（且群聊 / 任务会话 / 秘书 3 套 SSE 消费逻辑高度重复）；
+   - `stores/workbench-store.ts` 膨胀至 **2,880 行**（且群聊 / 任务会话 / Kova 直连会话 3 套 SSE 消费逻辑高度重复）；
    - `lib/runtime-repo.ts` 达 **1,023 行**（混杂 Token、Machine/Runtime、AgentRun 与僵死巡检 4 类逻辑）；
    - 4 个前端组件超过千行（`task-detail-tab.tsx` 1,172 行、`agent-prompt-bar.tsx` 1,099 行、`task-board-panel.tsx` 1,087 行、`model-providers-section.tsx` 1,068 行）。
 3. **SSE 响应流样板代码重复 3 次**：`rooms/service.ts`、`tasks/session-service.ts`、`secretary/service.ts` 各自手写 `TextEncoder`、`formatSseEvent`、`ReadableStream` 和 SSE Headers。
@@ -59,7 +59,7 @@
 | `slices/infra-slice.ts`           | ~370 | 认证状态 (`fetchState` / `logout`)、工作区/群聊创建、文件/运行时/沙箱/模型服务商 CRUD                         |
 | `slices/navigation-slice.ts`      | ~195 | 多标签页、浏览历史前进后退、侧边栏、设置子页与看板筛选偏好                                                    |
 | `slices/tasks-slice.ts`           | ~275 | 任务 CRUD、拖拽重排、评论、资产、任务会话管理                                                                 |
-| `slices/chat-slice.ts`            | ~590 | 群聊 / 任务会话 / 私人秘书流式发送与中断、草稿、执行偏好、连接器与 `/compact` `/session`                      |
+| `slices/chat-slice.ts`            | ~590 | 群聊 / 任务会话 / Kova 直连会话流式发送与中断、草稿、执行偏好、连接器与 `/compact` `/session`                 |
 | `slices/realtime-slice.ts`        | ~420 | `/api/events` SSE 生命周期与按域分组的实时事件 Reducer                                                        |
 | `index.ts` + `workbench-store.ts` | ~55  | 切片组合、`persist` 持久化配置与兼容导出入口                                                                  |
 

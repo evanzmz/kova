@@ -1,3 +1,6 @@
+import { isRoomActivelyViewed } from "@/lib/browser-notifications";
+import { doesMessageMentionUser } from "@/lib/room-mentions";
+import { notifyIncomingRoomMessage } from "@/lib/room-toast";
 import type { ActiveRunSnapshot, WorkbenchRealtimeEvent } from "@/types/realtime";
 import {
   pruneAgentChatSessionFromStore,
@@ -292,12 +295,25 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
         break;
       }
 
-      case "room_message_added":
+      case "room_message_added": {
+        const beforeState = get();
+        const targetRoom = beforeState.store?.rooms.find((r) => r.id === event.roomId);
+        if (!targetRoom) {
+          if (beforeState.store) {
+            void get().fetchState(false);
+          }
+          break;
+        }
+
+        const existingBefore = beforeState.store?.messagesByRoom[event.roomId] ?? [];
+        const isBrandNewMessage = !existingBefore.some((m) => m.id === event.message.id);
+        const isViewingRoomActive = isRoomActivelyViewed(beforeState.activeTabId, event.roomId);
+
         set((state) => {
           if (!state.store || !state.store.rooms.some((r) => r.id === event.roomId)) return state;
           const existing = state.store.messagesByRoom[event.roomId] ?? [];
           if (existing.some((m) => m.id === event.message.id)) return state;
-          const isViewingRoom = state.activeTabId === `room:${event.roomId}`;
+          const isViewingRoom = isRoomActivelyViewed(state.activeTabId, event.roomId);
           return {
             store: {
               ...state.store,
@@ -316,13 +332,36 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
             },
           };
         });
-        if (
-          get().activeTabId === `room:${event.roomId}` &&
-          get().store?.rooms.some((r) => r.id === event.roomId)
-        ) {
+
+        if (isViewingRoomActive) {
           void get().markRoomRead(event.roomId);
+        } else if (isBrandNewMessage) {
+          const currentUser = beforeState.currentUser;
+          const isFromSelf = Boolean(currentUser && event.message.senderId === currentUser.id);
+          if (!isFromSelf) {
+            const isMentioned = doesMessageMentionUser(event.message, currentUser);
+            const workspaceName =
+              targetRoom.workspaceId !== beforeState.activeWorkspaceId
+                ? beforeState.store?.workspaces.find((w) => w.id === targetRoom.workspaceId)?.name
+                : undefined;
+            notifyIncomingRoomMessage({
+              roomId: targetRoom.id,
+              roomName: targetRoom.name,
+              workspaceName,
+              message: event.message,
+              isMentioned,
+              onOpenRoom: (roomId) => get().openRoomTab(roomId),
+            });
+          }
+        }
+        if (
+          beforeState.store &&
+          !beforeState.store.workspaces.some((w) => w.id === targetRoom.workspaceId)
+        ) {
+          void get().fetchState(false);
         }
         break;
+      }
 
       case "room_message_deleted":
         set((state) => {
@@ -1439,98 +1478,162 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
       }
       closeActiveEventSource();
 
-      const source = new EventSource("/api/events");
-      setActiveEventSource(source);
+      let disposed = false;
+      let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+      let reconnectAttempt = 0;
 
-      source.addEventListener("connected", (rawEvent) => {
-        set({ realtimeConnected: true });
-        try {
-          const payload = JSON.parse((rawEvent as MessageEvent<string>).data) as {
-            activeRuns?: ActiveRunSnapshot[];
-          };
-          if (Array.isArray(payload.activeRuns) && payload.activeRuns.length > 0) {
-            set((state) => {
-              const nextRoomStreaming = { ...state.streamingByRoom };
-              const nextRoomThreadStreaming = { ...state.streamingByRoomThread };
-              const nextTeamTaskStreaming = { ...state.streamingByRoomTeamTask };
-              const nextTaskStreaming = { ...state.streamingByTaskSession };
-              const nextSecretaryStreaming = { ...state.streamingBySecretary };
-              const nextAgentChatStreaming = { ...state.streamingByAgentChat };
-              for (const run of payload.activeRuns ?? []) {
-                const draft = {
-                  agentName: run.agentName,
-                  agentHandle: run.agentHandle,
-                  modelLabel: run.modelLabel,
-                  content: "",
-                  toolCalls: [],
-                };
-                if (
-                  run.scopeType === "room" &&
-                  state.store?.rooms.some((r) => r.id === run.targetId) &&
-                  !nextRoomStreaming[run.targetId]
-                ) {
-                  nextRoomStreaming[run.targetId] = draft;
-                } else if (
-                  run.scopeType === "room_thread" &&
-                  !nextRoomThreadStreaming[run.targetId]
-                ) {
-                  nextRoomThreadStreaming[run.targetId] = draft;
-                } else if (
-                  run.scopeType === "room_team_task" &&
-                  !nextTeamTaskStreaming[run.targetId]
-                ) {
-                  nextTeamTaskStreaming[run.targetId] = draft;
-                } else if (run.scopeType === "task_session" && !nextTaskStreaming[run.targetId]) {
-                  nextTaskStreaming[run.targetId] = draft;
-                } else if (run.scopeType === "secretary" && !nextSecretaryStreaming[run.targetId]) {
-                  nextSecretaryStreaming[run.targetId] = draft;
-                } else if (
-                  run.scopeType === "agent_chat" &&
-                  !nextAgentChatStreaming[run.targetId]
-                ) {
-                  nextAgentChatStreaming[run.targetId] = draft;
-                }
-              }
-              return {
-                streamingByRoom: nextRoomStreaming,
-                streamingByRoomThread: nextRoomThreadStreaming,
-                streamingByRoomTeamTask: nextTeamTaskStreaming,
-                streamingByTaskSession: nextTaskStreaming,
-                streamingBySecretary: nextSecretaryStreaming,
-                streamingByAgentChat: nextAgentChatStreaming,
-              };
-            });
-          }
-        } catch {
-          // Ignore malformed connected metadata
+      const clearReconnectTimer = () => {
+        if (reconnectTimer) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = null;
         }
-
-        if (hasRealtimeConnectedOnce()) {
-          void get().fetchState(false);
-        }
-        setRealtimeConnectedOnce(true);
-      });
-
-      source.addEventListener("realtime", (rawEvent) => {
-        try {
-          const parsed = JSON.parse(
-            (rawEvent as MessageEvent<string>).data
-          ) as WorkbenchRealtimeEvent;
-          applyRealtimeEvent(parsed);
-        } catch {
-          // Ignore malformed realtime packet
-        }
-      });
-
-      source.onerror = () => {
-        set({ realtimeConnected: false });
       };
 
-      return () => {
-        if (getActiveEventSource() === source) {
-          setActiveEventSource(null);
+      const scheduleReconnect = () => {
+        if (disposed || reconnectTimer) return;
+        const delayMs = Math.min(15_000, 1500 * 2 ** reconnectAttempt);
+        reconnectAttempt = Math.min(reconnectAttempt + 1, 4);
+        reconnectTimer = setTimeout(() => {
+          reconnectTimer = null;
+          if (disposed) return;
+          void fetch("/api/auth/refresh", { method: "POST" })
+            .then((res) => {
+              if (disposed) return;
+              if (res.status === 401) {
+                void get().fetchState(false);
+                return;
+              }
+              openStream();
+            })
+            .catch(() => {
+              if (!disposed) openStream();
+            });
+        }, delayMs);
+      };
+
+      const openStream = () => {
+        if (disposed) return;
+        closeActiveEventSource();
+
+        const source = new EventSource("/api/events");
+        setActiveEventSource(source);
+
+        source.addEventListener("connected", (rawEvent) => {
+          reconnectAttempt = 0;
+          clearReconnectTimer();
+          set({ realtimeConnected: true });
+          try {
+            const payload = JSON.parse((rawEvent as MessageEvent<string>).data) as {
+              activeRuns?: ActiveRunSnapshot[];
+            };
+            if (Array.isArray(payload.activeRuns) && payload.activeRuns.length > 0) {
+              set((state) => {
+                const nextRoomStreaming = { ...state.streamingByRoom };
+                const nextRoomThreadStreaming = { ...state.streamingByRoomThread };
+                const nextTeamTaskStreaming = { ...state.streamingByRoomTeamTask };
+                const nextTaskStreaming = { ...state.streamingByTaskSession };
+                const nextSecretaryStreaming = { ...state.streamingBySecretary };
+                const nextAgentChatStreaming = { ...state.streamingByAgentChat };
+                for (const run of payload.activeRuns ?? []) {
+                  const draft = {
+                    agentName: run.agentName,
+                    agentHandle: run.agentHandle,
+                    modelLabel: run.modelLabel,
+                    content: "",
+                    toolCalls: [],
+                  };
+                  if (
+                    run.scopeType === "room" &&
+                    state.store?.rooms.some((r) => r.id === run.targetId) &&
+                    !nextRoomStreaming[run.targetId]
+                  ) {
+                    nextRoomStreaming[run.targetId] = draft;
+                  } else if (
+                    run.scopeType === "room_thread" &&
+                    !nextRoomThreadStreaming[run.targetId]
+                  ) {
+                    nextRoomThreadStreaming[run.targetId] = draft;
+                  } else if (
+                    run.scopeType === "room_team_task" &&
+                    !nextTeamTaskStreaming[run.targetId]
+                  ) {
+                    nextTeamTaskStreaming[run.targetId] = draft;
+                  } else if (run.scopeType === "task_session" && !nextTaskStreaming[run.targetId]) {
+                    nextTaskStreaming[run.targetId] = draft;
+                  } else if (
+                    run.scopeType === "secretary" &&
+                    !nextSecretaryStreaming[run.targetId]
+                  ) {
+                    nextSecretaryStreaming[run.targetId] = draft;
+                  } else if (
+                    run.scopeType === "agent_chat" &&
+                    !nextAgentChatStreaming[run.targetId]
+                  ) {
+                    nextAgentChatStreaming[run.targetId] = draft;
+                  }
+                }
+                return {
+                  streamingByRoom: nextRoomStreaming,
+                  streamingByRoomThread: nextRoomThreadStreaming,
+                  streamingByRoomTeamTask: nextTeamTaskStreaming,
+                  streamingByTaskSession: nextTaskStreaming,
+                  streamingBySecretary: nextSecretaryStreaming,
+                  streamingByAgentChat: nextAgentChatStreaming,
+                };
+              });
+            }
+          } catch {
+            // Ignore malformed connected metadata
+          }
+
+          if (hasRealtimeConnectedOnce()) {
+            void get().fetchState(false);
+          }
+          setRealtimeConnectedOnce(true);
+        });
+
+        source.addEventListener("realtime", (rawEvent) => {
+          try {
+            const parsed = JSON.parse(
+              (rawEvent as MessageEvent<string>).data
+            ) as WorkbenchRealtimeEvent;
+            applyRealtimeEvent(parsed);
+          } catch {
+            // Ignore malformed realtime packet
+          }
+        });
+
+        source.onerror = () => {
+          set({ realtimeConnected: false });
+          if (source.readyState === EventSource.CLOSED) {
+            if (getActiveEventSource() === source) {
+              setActiveEventSource(null);
+            }
+            scheduleReconnect();
+          }
+        };
+      };
+
+      const ensureConnectedOnResume = () => {
+        if (disposed || document.visibilityState === "hidden") return;
+        const current = getActiveEventSource();
+        if (!current || current.readyState === EventSource.CLOSED) {
+          clearReconnectTimer();
+          reconnectAttempt = 0;
+          openStream();
         }
-        source.close();
+      };
+
+      openStream();
+      window.addEventListener("focus", ensureConnectedOnResume);
+      document.addEventListener("visibilitychange", ensureConnectedOnResume);
+
+      return () => {
+        disposed = true;
+        clearReconnectTimer();
+        window.removeEventListener("focus", ensureConnectedOnResume);
+        document.removeEventListener("visibilitychange", ensureConnectedOnResume);
+        closeActiveEventSource();
         set({ realtimeConnected: false });
       };
     },

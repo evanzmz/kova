@@ -83,6 +83,7 @@ export function buildInitialTabs(): WorkbenchTab[] {
 export interface WorkbenchStoreState {
   // Server-synced data, Auth & Realtime connection
   currentUser: AuthUser | null;
+  persistedUserId: string | null;
   authRequired: boolean;
   hasAnyRegisteredUser: boolean;
   store: LocalStoreData | null;
@@ -114,6 +115,7 @@ export interface WorkbenchStoreState {
 
   // Chat Runtime State
   autoReplyAi: boolean;
+  unreadDividerByRoom: Record<string, { firstMessageId: string; count: number } | undefined>;
   draftsByRoom: Record<string, ComposerValue>;
   streamingByRoom: Record<string, StreamingDraftState>;
   errorByRoom: Record<string, string | null>;
@@ -203,6 +205,7 @@ export interface WorkbenchStoreState {
   ) => Promise<void>;
   deleteRoomMessage: (roomId: string, messageId: string) => Promise<void>;
   markRoomRead: (roomId: string) => Promise<void>;
+  clearRoomUnreadDivider: (roomId: string) => void;
   abortStreaming: (roomId: string) => void;
   resetRoom: (roomId: string) => Promise<void>;
   loadRoomThreads: (roomId: string) => Promise<void>;

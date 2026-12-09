@@ -10,6 +10,7 @@ export type ChatConversationProps = ComponentProps<"div"> & {
   scroll: ChatScrollController;
   label: string;
   jumpLabel: ReactNode;
+  jumpButtonClassName?: string;
   contentClassName?: string;
   overlay?: ReactNode;
   inactive?: boolean;
@@ -21,6 +22,7 @@ export function ChatConversation({
   scroll,
   label,
   jumpLabel,
+  jumpButtonClassName,
   contentClassName,
   children,
   overlay,
@@ -63,7 +65,7 @@ export function ChatConversation({
       </ScrollAreaPrimitive.Root>
       {scroll.showJump && !inactive && (
         <div className="pointer-events-none absolute inset-x-0 bottom-3 z-30 flex justify-center">
-          <ChatJumpToLatestButton onClick={scroll.scrollToLatest}>
+          <ChatJumpToLatestButton onClick={scroll.scrollToLatest} className={jumpButtonClassName}>
             {jumpLabel}
           </ChatJumpToLatestButton>
         </div>

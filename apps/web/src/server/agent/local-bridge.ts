@@ -218,7 +218,7 @@ export async function dispatchLocalBridgeAgent(
 }
 
 /**
- * Dispatches an execution request to the tenant's Cloud Harness Sandbox (Podman / CubeSandbox):
+ * Dispatches an execution request to the tenant's Cloud Harness Sandbox (Docker / Podman / CubeSandbox):
  * 1. Emits immediate waking status while ensuring the sandbox is up (0ms when already warm, ~1-3s cold start).
  * 2. Resolves the lightweight PostgreSQL `harness_sessions` pointer (`externalSessionId`).
  * 3. Enqueues the run for the sandbox's built-in `kova-runtime` daemon and refreshes idle TTL.
@@ -260,7 +260,7 @@ export async function dispatchCloudSandboxAgent(
 
   if (!ensured.daemonOnline) {
     throw new AgentRouteError(
-      "云端 Harness 沙箱启动超时，请检查本地 Podman 或 CubeSandbox 运行状态",
+      "云端 Harness 沙箱启动超时，请检查本机 Docker / Podman 或 CubeSandbox 运行状态",
       503,
       "CLOUD_SANDBOX_OFFLINE"
     );

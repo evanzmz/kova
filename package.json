@@ -17,10 +17,10 @@
     "db:migrate": "pnpm --filter @kova/web db:migrate",
     "db:push": "pnpm --filter @kova/web db:push",
     "db:studio": "pnpm --filter @kova/web db:studio",
-    "cli:build": "pnpm --filter @kova/protocol build && pnpm --filter @kova/tools build && pnpm --filter @kova/runtime build",
+    "cli:build": "pnpm --filter @kova/protocol build && pnpm --filter @kova/tools build && pnpm --filter @kova/runtime build && node packages/runtime/scripts/pack-bundle.mjs",
     "cli": "node packages/runtime/dist/index.js",
     "mcp": "node packages/tools/dist/mcp-server.js",
-    "sandbox:build": "podman build -f sandboxes/pi/Dockerfile -t kova-sandbox-template:latest ."
+    "sandbox:build": "node sandboxes/build.mjs"
   },
   "devDependencies": {
     "@types/node": "^24",

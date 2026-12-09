@@ -25,12 +25,16 @@ import type {
   WorkbenchStateResponse,
   Workspace,
 } from "@/types/workbench";
+import { isRoomActivelyViewed } from "@/lib/browser-notifications";
+import { doesMessageMentionUser } from "@/lib/room-mentions";
+import { notifyIncomingRoomMessage } from "@/lib/room-toast";
 import { closeActiveEventSource, setRealtimeConnectedOnce } from "../sse-client";
 import { buildInitialTabs, type WorkbenchGet, type WorkbenchSet } from "../types";
 
 export function createInfraSlice(set: WorkbenchSet, get: WorkbenchGet) {
   return {
     currentUser: null as AuthUser | null,
+    persistedUserId: null as string | null,
     authRequired: false,
     hasAnyRegisteredUser: true,
     store: null as LocalStoreData | null,
@@ -72,10 +76,12 @@ export function createInfraSlice(set: WorkbenchSet, get: WorkbenchGet) {
         }
         const payload = (await response.json()) as WorkbenchStateResponse;
         const prev = get();
+        const isSameUser = !prev.persistedUserId || prev.persistedUserId === payload.user.id;
+        const effectiveReset = resetTabs || !isSameUser;
 
         const defaultWsId = payload.store.workspaces[0]?.id ?? "";
         const nextWorkspaceId =
-          !resetTabs &&
+          !effectiveReset &&
           prev.activeWorkspaceId &&
           payload.store.workspaces.some((w) => w.id === prev.activeWorkspaceId)
             ? prev.activeWorkspaceId
@@ -83,21 +89,29 @@ export function createInfraSlice(set: WorkbenchSet, get: WorkbenchGet) {
 
         const wsRooms = payload.store.rooms.filter((r) => r.workspaceId === nextWorkspaceId);
         const validRoomIds = new Set(wsRooms.map((r) => r.id));
+        const validTaskIds = new Set(
+          payload.store.tasks.filter((t) => t.workspaceId === nextWorkspaceId).map((t) => t.id)
+        );
         const defaultRoomId = wsRooms[0]?.id ?? "";
 
         const nextRoomId =
-          !resetTabs && prev.lastActiveRoomId && validRoomIds.has(prev.lastActiveRoomId)
+          !effectiveReset && prev.lastActiveRoomId && validRoomIds.has(prev.lastActiveRoomId)
             ? prev.lastActiveRoomId
             : defaultRoomId;
 
-        const existingTabs = resetTabs
+        const existingTabs = effectiveReset
           ? []
-          : prev.tabs.filter(
-              (t) =>
-                t.id !== "recent" &&
-                ((t.kind !== "room" && t.kind !== "room-thread") || validRoomIds.has(t.roomId))
-            );
-        const shouldInitTabs = resetTabs || existingTabs.length === 0;
+          : prev.tabs.filter((t) => {
+              if (t.id === "recent") return false;
+              if (t.kind === "room" || t.kind === "room-thread") {
+                return validRoomIds.has(t.roomId);
+              }
+              if (t.kind === "task" || t.kind === "task-session") {
+                return validTaskIds.has(t.taskId);
+              }
+              return true;
+            });
+        const shouldInitTabs = effectiveReset || existingTabs.length === 0;
         const initTabs = buildInitialTabs();
         const initTabId = initTabs[0]?.id ?? "kova";
         const nextActiveTabId = shouldInitTabs
@@ -105,6 +119,20 @@ export function createInfraSlice(set: WorkbenchSet, get: WorkbenchGet) {
           : existingTabs.some((t) => t.id === prev.activeTabId)
             ? prev.activeTabId
             : (existingTabs[0]?.id ?? initTabId);
+        const validTabIds = new Set(existingTabs.map((t) => t.id));
+        const sanitizedHistory = prev.tabHistory.filter((id) => validTabIds.has(id));
+        const nextTabHistory = shouldInitTabs
+          ? initTabId
+            ? [initTabId]
+            : []
+          : sanitizedHistory.length > 0
+            ? sanitizedHistory
+            : nextActiveTabId
+              ? [nextActiveTabId]
+              : [];
+        const nextHistoryIndex = shouldInitTabs
+          ? 0
+          : Math.min(Math.max(prev.historyIndex, 0), Math.max(nextTabHistory.length - 1, 0));
 
         const mergedStore = resetTabs
           ? payload.store
@@ -131,30 +159,85 @@ export function createInfraSlice(set: WorkbenchSet, get: WorkbenchGet) {
           }
         }
 
+        const prevStore = prev.store;
+        const resolvedActiveTabId = shouldInitTabs ? initTabId : nextActiveTabId;
+        const mergedReadAtMap: Record<string, string> = {
+          ...(payload.store.roomReadAtByRoom ?? {}),
+        };
+        if (prevStore?.roomReadAtByRoom) {
+          for (const [rid, iso] of Object.entries(prevStore.roomReadAtByRoom)) {
+            const existing = mergedReadAtMap[rid];
+            if (!existing || new Date(iso).getTime() > new Date(existing).getTime()) {
+              mergedReadAtMap[rid] = iso;
+            }
+          }
+        }
+        const hydratedStore = {
+          ...mergedStore,
+          roomReadAtByRoom: mergedReadAtMap,
+        };
+
         set({
           currentUser: payload.user,
+          persistedUserId: payload.user.id,
           authRequired: false,
           hasAnyRegisteredUser: true,
-          store: mergedStore,
+          store: hydratedStore,
           piInfo: payload.pi,
           enabledConnectorsByWorkspace: hydratedConnectors,
           activeWorkspaceId: nextWorkspaceId,
           lastActiveRoomId: nextRoomId,
           tabs: shouldInitTabs ? initTabs : existingTabs,
           activeTabId: nextActiveTabId,
-          tabHistory: shouldInitTabs
-            ? initTabId
-              ? [initTabId]
-              : []
-            : prev.tabHistory.length > 0
-              ? prev.tabHistory
-              : initTabId
-                ? [initTabId]
-                : [],
-          historyIndex: shouldInitTabs ? 0 : prev.historyIndex,
+          tabHistory: nextTabHistory,
+          historyIndex: nextHistoryIndex,
           loadError: null,
           loading: false,
         });
+
+        // Catch-up notifications for unread incoming messages fetched after a reconnect or membership sync
+        if (prevStore && !effectiveReset && payload.user) {
+          const nowMs = Date.now();
+          const wsNamesById = new Map(payload.store.workspaces.map((w) => [w.id, w.name]));
+          for (const room of payload.store.rooms) {
+            if (isRoomActivelyViewed(resolvedActiveTabId, room.id)) continue;
+            const prevIds = new Set((prevStore.messagesByRoom[room.id] ?? []).map((m) => m.id));
+            const nextList = payload.store.messagesByRoom[room.id] ?? [];
+            const lastReadIso = mergedReadAtMap[room.id];
+            const lastReadMs = lastReadIso ? new Date(lastReadIso).getTime() : 0;
+            const isLoneInitialWelcome =
+              lastReadMs === 0 &&
+              nextList.length === 1 &&
+              nextList[0].senderKind === "agent" &&
+              Math.abs(
+                new Date(nextList[0].createdAt).getTime() - new Date(room.createdAt).getTime()
+              ) < 5_000;
+            if (isLoneInitialWelcome) continue;
+
+            const missedUnread = nextList.filter((msg) => {
+              if (prevIds.has(msg.id)) return false;
+              if (msg.senderId === payload.user.id) return false;
+              const msgMs = new Date(msg.createdAt).getTime();
+              if (lastReadMs > 0 && msgMs <= lastReadMs) return false;
+              return nowMs - msgMs < 10 * 60 * 1000;
+            });
+            if (missedUnread.length === 0) continue;
+
+            const latestMissed = missedUnread[missedUnread.length - 1];
+            const anyMentioned = missedUnread.some((m) => doesMessageMentionUser(m, payload.user));
+            notifyIncomingRoomMessage({
+              roomId: room.id,
+              roomName: room.name,
+              workspaceName:
+                room.workspaceId !== nextWorkspaceId
+                  ? wsNamesById.get(room.workspaceId)
+                  : undefined,
+              message: latestMissed,
+              isMentioned: anyMentioned,
+              onOpenRoom: (roomId) => get().openRoomTab(roomId),
+            });
+          }
+        }
       } catch (error) {
         set({
           loadError: error instanceof Error ? error.message : "加载工作台失败",
@@ -248,6 +331,7 @@ export function createInfraSlice(set: WorkbenchSet, get: WorkbenchGet) {
       await fetch("/api/auth/logout", { method: "POST" }).catch(() => {});
       set({
         currentUser: null,
+        persistedUserId: null,
         authRequired: true,
         store: null,
         piInfo: null,

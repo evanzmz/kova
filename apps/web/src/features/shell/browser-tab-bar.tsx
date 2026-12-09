@@ -34,14 +34,21 @@ import { ProductBrandIcon } from "@/components/shared/brand-icons";
 import { cn } from "@/lib/utils";
 import type {
   AgentRuntimeItem,
+  ChatMessageItem,
   CustomAgentItem,
   Room,
   RoomThreadItem,
   TaskItem,
   TaskSession,
   WorkbenchTab,
+  Workspace,
 } from "@/types/workbench";
 import { TaskStatusIcon } from "@/features/tasks/task-status-icon";
+import {
+  NotificationPermissionButton,
+  RealtimeStatusIndicator,
+  UnreadMessagesMenu,
+} from "./notification-controls";
 
 const TAB_DRAG_MIME = "application/x-kova-tab";
 
@@ -49,7 +56,13 @@ interface BrowserTabBarProps {
   tabs: WorkbenchTab[];
   activeTabId: string;
   rooms: Room[];
+  allRooms: Room[];
+  workspaces: Workspace[];
+  activeWorkspaceId: string;
+  messagesByRoom: Record<string, ChatMessageItem[]>;
   roomsById: Record<string, Room>;
+  unreadByRoom: Record<string, { count: number; hasMention: boolean }>;
+  realtimeConnected: boolean;
   threadsByRoom: Record<string, RoomThreadItem[]>;
   customAgentsById: Record<string, CustomAgentItem>;
   runtimesById: Record<string, AgentRuntimeItem>;
@@ -63,9 +76,11 @@ interface BrowserTabBarProps {
   onReorderTabs: (sourceTabId: string, targetTabId: string, position: "before" | "after") => void;
   onOpenSecretaryTab: () => void;
   onOpenSettingsTab: () => void;
+  onOpenNotificationSettings: () => void;
   onOpenBoardTab: () => void;
   onOpenFilesTab: () => void;
   onOpenRoomTab: (roomId: string) => void;
+  onMarkAllRoomsRead: (roomIds: string[]) => void;
   onGoBack: () => void;
   onGoForward: () => void;
   onToggleSidebar: () => void;
@@ -75,7 +90,13 @@ export function BrowserTabBar({
   tabs,
   activeTabId,
   rooms,
+  allRooms,
+  workspaces,
+  activeWorkspaceId,
+  messagesByRoom,
   roomsById,
+  unreadByRoom,
+  realtimeConnected,
   threadsByRoom,
   customAgentsById,
   runtimesById,
@@ -89,9 +110,11 @@ export function BrowserTabBar({
   onReorderTabs,
   onOpenSecretaryTab,
   onOpenSettingsTab,
+  onOpenNotificationSettings,
   onOpenBoardTab,
   onOpenFilesTab,
   onOpenRoomTab,
+  onMarkAllRoomsRead,
   onGoBack,
   onGoForward,
   onToggleSidebar,
@@ -144,6 +167,9 @@ export function BrowserTabBar({
     setDropIndicator(null);
   };
 
+  const totalRoomUnread = allRooms.reduce((sum, r) => sum + (unreadByRoom[r.id]?.count ?? 0), 0);
+  const hasAnyRoomMention = allRooms.some((r) => Boolean(unreadByRoom[r.id]?.hasMention));
+
   return (
     <header className="flex h-11 shrink-0 items-center gap-2 border-b bg-[#f3f3f5] px-2.5 select-none dark:bg-sidebar">
       {/* Left: Sidebar Toggle + Tab History Back/Forward */}
@@ -153,14 +179,33 @@ export function BrowserTabBar({
           variant="ghost"
           size="icon-xs"
           aria-label={sidebarOpen ? "收起左侧边栏" : "展开左侧边栏"}
-          title={sidebarOpen ? "收起左侧边栏" : "展开左侧边栏"}
+          title={
+            !sidebarOpen && totalRoomUnread > 0
+              ? `展开左侧边栏（${totalRoomUnread} 条未读群消息）`
+              : sidebarOpen
+                ? "收起左侧边栏"
+                : "展开左侧边栏"
+          }
           onClick={onToggleSidebar}
-          className="size-7 rounded-lg text-muted-foreground hover:text-foreground"
+          className="relative size-7 rounded-lg text-muted-foreground hover:text-foreground"
         >
           {sidebarOpen ? (
             <PanelLeftCloseIcon aria-hidden="true" className="size-3.5" />
           ) : (
-            <PanelLeftOpenIcon aria-hidden="true" className="size-3.5" />
+            <>
+              <PanelLeftOpenIcon aria-hidden="true" className="size-3.5" />
+              {totalRoomUnread > 0 && (
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    "absolute -top-0.5 -right-0.5 flex min-w-[14px] items-center justify-center rounded-full px-1 text-[9px] leading-[14px] font-bold text-white tabular-nums ring-2 ring-[#f3f3f5] dark:ring-sidebar",
+                    hasAnyRoomMention ? "bg-amber-500" : "bg-rose-500"
+                  )}
+                >
+                  {totalRoomUnread > 99 ? "99+" : totalRoomUnread}
+                </span>
+              )}
+            </>
           )}
         </Button>
 
@@ -243,6 +288,11 @@ export function BrowserTabBar({
                               ? `${task.code}: ${task.title}`
                               : "任务已删除";
 
+          const roomUnread =
+            tab.kind === "room"
+              ? (unreadByRoom[tab.roomId] ?? { count: 0, hasMention: false })
+              : { count: 0, hasMention: false };
+          const hasRoomUnread = roomUnread.count > 0 && !isActive;
           const canClose = tabs.length > 1;
           const isDragging = draggingTabId === tab.id;
           const showDropBefore =
@@ -277,7 +327,11 @@ export function BrowserTabBar({
                 "group relative flex h-8 max-w-[230px] shrink-0 cursor-grab items-center gap-1.5 rounded-lg px-2.5 text-xs transition-all active:cursor-grabbing",
                 isActive
                   ? "border border-border/80 bg-background font-medium text-foreground shadow-[0_1px_2px_rgba(0,0,0,0.04)]"
-                  : "border border-transparent text-muted-foreground hover:bg-background/60 hover:text-foreground",
+                  : hasRoomUnread
+                    ? roomUnread.hasMention
+                      ? "border border-amber-500/35 bg-amber-500/10 font-semibold text-foreground hover:bg-amber-500/15"
+                      : "border border-rose-500/30 bg-rose-500/[0.08] font-semibold text-foreground hover:bg-rose-500/[0.13]"
+                    : "border border-transparent text-muted-foreground hover:bg-background/60 hover:text-foreground",
                 isDragging && "opacity-45"
               )}
             >
@@ -309,7 +363,17 @@ export function BrowserTabBar({
                   className="size-3.5 shrink-0 text-foreground/75"
                 />
               ) : tab.kind === "room" ? (
-                <HashIcon aria-hidden="true" className="size-3.5 shrink-0 text-muted-foreground" />
+                <HashIcon
+                  aria-hidden="true"
+                  className={cn(
+                    "size-3.5 shrink-0",
+                    hasRoomUnread
+                      ? roomUnread.hasMention
+                        ? "text-amber-600 dark:text-amber-400"
+                        : "text-rose-500"
+                      : "text-muted-foreground"
+                  )}
+                />
               ) : tab.kind === "room-thread" ? (
                 roomThread?.kind === "team" ? (
                   <UsersIcon
@@ -343,6 +407,22 @@ export function BrowserTabBar({
               ) : null}
 
               <span className="min-w-0 truncate">{label}</span>
+
+              {hasRoomUnread && (
+                <span className="flex shrink-0 items-center gap-1">
+                  {roomUnread.hasMention && (
+                    <span
+                      className="rounded bg-amber-500/20 px-1 py-px text-[9.5px] font-semibold text-amber-700 dark:text-amber-300"
+                      title="有人 @ 了你"
+                    >
+                      @
+                    </span>
+                  )}
+                  <span className="min-w-[16px] rounded-full bg-rose-500 px-1.5 py-px text-center text-[10px] font-semibold text-white tabular-nums">
+                    {roomUnread.count > 99 ? "99+" : roomUnread.count}
+                  </span>
+                </span>
+              )}
 
               {canClose && (
                 <button
@@ -406,17 +486,41 @@ export function BrowserTabBar({
                 <MenuSeparator />
                 <MenuGroup>
                   <MenuGroupLabel>打开群聊</MenuGroupLabel>
-                  {rooms.map((r) => (
-                    <MenuItem key={r.id} closeOnClick onClick={() => onOpenRoomTab(r.id)}>
-                      <HashIcon aria-hidden="true" className="size-3.5 text-muted-foreground" />
-                      <span className="truncate">{r.name}</span>
-                    </MenuItem>
-                  ))}
+                  {rooms.map((r) => {
+                    const info = unreadByRoom[r.id];
+                    const showBadge = (info?.count ?? 0) > 0;
+                    return (
+                      <MenuItem key={r.id} closeOnClick onClick={() => onOpenRoomTab(r.id)}>
+                        <HashIcon aria-hidden="true" className="size-3.5 text-muted-foreground" />
+                        <span className="min-w-0 flex-1 truncate">{r.name}</span>
+                        {showBadge && (
+                          <span className="ms-auto min-w-[16px] rounded-full bg-rose-500 px-1.5 py-px text-center text-[10px] font-semibold text-white tabular-nums">
+                            {info!.count > 99 ? "99+" : info!.count}
+                          </span>
+                        )}
+                      </MenuItem>
+                    );
+                  })}
                 </MenuGroup>
               </>
             )}
           </MenuPopup>
         </Menu>
+      </div>
+
+      {/* Right: Realtime Status + Persistent Unread Summary + Desktop Notification Permission */}
+      <div className="flex shrink-0 items-center gap-1.5">
+        <RealtimeStatusIndicator connected={realtimeConnected} />
+        <UnreadMessagesMenu
+          allRooms={allRooms}
+          workspaces={workspaces}
+          activeWorkspaceId={activeWorkspaceId}
+          messagesByRoom={messagesByRoom}
+          unreadByRoom={unreadByRoom}
+          onOpenRoomTab={onOpenRoomTab}
+          onMarkAllRoomsRead={onMarkAllRoomsRead}
+        />
+        <NotificationPermissionButton onOpenNotificationSettings={onOpenNotificationSettings} />
       </div>
     </header>
   );

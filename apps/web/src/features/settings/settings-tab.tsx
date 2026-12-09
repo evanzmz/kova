@@ -1,6 +1,7 @@
 "use client";
 
 import {
+  BellIcon,
   Building2Icon,
   CpuIcon,
   PlugIcon,
@@ -45,6 +46,7 @@ import type {
 import { ConnectorsSection } from "./connectors-section";
 import { MembersSection } from "./members-section";
 import { ModelProvidersSection } from "./model-providers-section";
+import { NotificationsSection } from "./notifications-section";
 import { ProfileSection } from "./profile-section";
 import { WorkspaceSection } from "./workspace-section";
 
@@ -225,6 +227,27 @@ export function SettingsTab({
               />
             )}
             <span className="min-w-0 flex-1 truncate">个人资料</span>
+          </button>
+
+          <button
+            type="button"
+            aria-current={activeSection === "notifications" ? "page" : undefined}
+            onClick={() => onSelectSection("notifications")}
+            className={cn(
+              "flex w-full items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-colors",
+              activeSection === "notifications"
+                ? "bg-accent font-medium text-accent-foreground"
+                : "text-foreground/80 hover:bg-accent/60 hover:text-foreground"
+            )}
+          >
+            <BellIcon
+              aria-hidden="true"
+              className={cn(
+                "size-3.5 shrink-0",
+                activeSection === "notifications" ? "text-foreground" : "text-muted-foreground"
+              )}
+            />
+            <span className="min-w-0 flex-1 truncate">消息提醒</span>
           </button>
 
           <div className="pt-2.5 pb-1">
@@ -422,6 +445,8 @@ export function SettingsTab({
               currentUser={currentUser}
               onUpdateProfile={onUpdateProfile}
             />
+          ) : activeSection === "notifications" ? (
+            <NotificationsSection />
           ) : activeSection === "workspace" ? (
             <WorkspaceSection
               key={workspace.id}

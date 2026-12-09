@@ -13,6 +13,8 @@ export function resolveSandboxPiAgentDir(workspaceId?: string): string {
   return cleaned ? `${SANDBOX_PI_AGENT_DIR}/${cleaned}` : SANDBOX_PI_AGENT_DIR;
 }
 
+export type ContainerEngine = "docker" | "podman";
+
 export type CloudSandboxDriver = "podman" | "cubesandbox";
 
 export interface CubeSandboxEnvConfig {
@@ -26,6 +28,7 @@ export interface CubeSandboxEnvConfig {
 }
 
 export interface PodmanSandboxEnvConfig {
+  engine: ContainerEngine;
   binary: string;
   image: string;
   serverUrl: string;
@@ -33,6 +36,8 @@ export interface PodmanSandboxEnvConfig {
   hostPiAgentDir: string;
   idleTimeoutSeconds: number;
 }
+
+export type ContainerSandboxEnvConfig = PodmanSandboxEnvConfig;
 
 export interface EnsureSandboxVolumeInput {
   existingVolumeId?: string | null;
@@ -80,7 +85,9 @@ export function resolveSandboxIdleTimeoutSeconds(): number {
 export function resolveActiveSandboxDriver(): CloudSandboxDriver {
   const explicit = process.env.KOVA_SANDBOX_DRIVER?.trim().toLowerCase();
   if (explicit === "cubesandbox") return "cubesandbox";
-  if (explicit === "podman") return "podman";
+  if (explicit === "docker" || explicit === "podman" || explicit === "container") {
+    return "podman";
+  }
   if (process.env.CUBE_API_URL?.trim() && process.env.CUBE_TEMPLATE_ID?.trim()) {
     return "cubesandbox";
   }
@@ -91,7 +98,7 @@ export class CloudSandboxNotConfiguredError extends Error {
   readonly code = "CLOUD_SANDBOX_NOT_CONFIGURED";
 
   constructor(
-    message = "尚未配置云端沙箱驱动（请检查本地 Podman 环境或配置 CUBE_API_URL 与 CUBE_TEMPLATE_ID）"
+    message = "尚未配置云端沙箱驱动（请检查本机 Docker / Podman 环境或配置 CUBE_API_URL 与 CUBE_TEMPLATE_ID）"
   ) {
     super(message);
     this.name = "CloudSandboxNotConfiguredError";

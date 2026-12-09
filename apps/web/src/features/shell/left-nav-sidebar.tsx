@@ -182,6 +182,7 @@ interface LeftNavSidebarProps {
   taskCount: number;
   fileCount: number;
   unreadByRoom: Record<string, { count: number; hasMention: boolean }>;
+  unreadByWorkspace: Record<string, { count: number; hasMention: boolean }>;
   streamingRoomIds: ReadonlySet<string>;
   streamingRoomThreadIds: ReadonlySet<string>;
   streamingTaskSessionIds: ReadonlySet<string>;
@@ -235,6 +236,7 @@ export function LeftNavSidebar({
   taskCount,
   fileCount,
   unreadByRoom,
+  unreadByWorkspace,
   streamingRoomIds,
   streamingRoomThreadIds,
   streamingTaskSessionIds,
@@ -553,45 +555,92 @@ export function LeftNavSidebar({
     >
       {/* Workspace Header */}
       <div className="flex h-11 shrink-0 items-center border-b px-2.5">
-        <Menu>
-          <MenuTrigger
-            render={
-              <Button
-                type="button"
-                variant="ghost"
-                className="h-8 w-full justify-start gap-2 px-2 text-sm font-semibold text-foreground"
-              />
-            }
-          >
-            <span className="flex size-5 shrink-0 items-center justify-center rounded-md bg-foreground text-[11px] font-semibold text-background">
-              {activeWorkspace.name.slice(0, 1).toUpperCase()}
-            </span>
-            <span className="truncate">{activeWorkspace.name}</span>
-            <ChevronDownIcon
-              aria-hidden="true"
-              className="ms-auto size-3.5 shrink-0 text-muted-foreground"
-            />
-          </MenuTrigger>
-          <MenuPopup align="start" className="w-56">
-            <MenuGroup>
-              <MenuGroupLabel>切换工作区</MenuGroupLabel>
-              {workspaces.map((ws) => (
-                <MenuItem key={ws.id} closeOnClick onClick={() => onSelectWorkspace(ws.id)}>
-                  <LayersIcon aria-hidden="true" className="size-3.5 text-muted-foreground" />
-                  <span className="flex-1 truncate">{ws.name}</span>
-                  {ws.id === activeWorkspace.id && (
-                    <CheckIcon aria-hidden="true" className="size-3.5" />
+        {(() => {
+          let otherWsUnread = 0;
+          let otherWsMention = false;
+          for (const ws of workspaces) {
+            if (ws.id === activeWorkspace.id) continue;
+            const info = unreadByWorkspace[ws.id];
+            if (!info || info.count <= 0) continue;
+            otherWsUnread += info.count;
+            if (info.hasMention) otherWsMention = true;
+          }
+          return (
+            <Menu>
+              <MenuTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    className="h-8 w-full justify-start gap-2 px-2 text-sm font-semibold text-foreground"
+                  />
+                }
+              >
+                <span className="relative flex size-5 shrink-0 items-center justify-center rounded-md bg-foreground text-[11px] font-semibold text-background">
+                  {activeWorkspace.name.slice(0, 1).toUpperCase()}
+                  {otherWsUnread > 0 && (
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        "absolute -top-1 -right-1 size-2 rounded-full ring-2 ring-sidebar",
+                        otherWsMention ? "bg-amber-500" : "bg-rose-500"
+                      )}
+                    />
                   )}
+                </span>
+                <span className="truncate">{activeWorkspace.name}</span>
+                {otherWsUnread > 0 && (
+                  <span
+                    title={`其他工作区有 ${otherWsUnread} 条未读群消息`}
+                    className={cn(
+                      "shrink-0 rounded-full px-1.5 py-px text-[10px] font-semibold text-white tabular-nums",
+                      otherWsMention ? "bg-amber-500" : "bg-rose-500"
+                    )}
+                  >
+                    {otherWsUnread > 99 ? "99+" : otherWsUnread}
+                  </span>
+                )}
+                <ChevronDownIcon
+                  aria-hidden="true"
+                  className="ms-auto size-3.5 shrink-0 text-muted-foreground"
+                />
+              </MenuTrigger>
+              <MenuPopup align="start" className="w-60">
+                <MenuGroup>
+                  <MenuGroupLabel>切换工作区</MenuGroupLabel>
+                  {workspaces.map((ws) => {
+                    const wsUnread = unreadByWorkspace[ws.id];
+                    return (
+                      <MenuItem key={ws.id} closeOnClick onClick={() => onSelectWorkspace(ws.id)}>
+                        <LayersIcon aria-hidden="true" className="size-3.5 text-muted-foreground" />
+                        <span className="flex-1 truncate">{ws.name}</span>
+                        {wsUnread && wsUnread.count > 0 && (
+                          <span
+                            className={cn(
+                              "shrink-0 rounded-full px-1.5 py-px text-[10px] font-semibold text-white tabular-nums",
+                              wsUnread.hasMention ? "bg-amber-500" : "bg-rose-500"
+                            )}
+                          >
+                            {wsUnread.hasMention ? "@ " : ""}
+                            {wsUnread.count > 99 ? "99+" : wsUnread.count}
+                          </span>
+                        )}
+                        {ws.id === activeWorkspace.id && (
+                          <CheckIcon aria-hidden="true" className="size-3.5" />
+                        )}
+                      </MenuItem>
+                    );
+                  })}
+                </MenuGroup>
+                <MenuSeparator />
+                <MenuItem closeOnClick onClick={() => setWsDialogOpen(true)}>
+                  <FolderPlusIcon aria-hidden="true" className="size-3.5 text-muted-foreground" />
+                  新建工作区
                 </MenuItem>
-              ))}
-            </MenuGroup>
-            <MenuSeparator />
-            <MenuItem closeOnClick onClick={() => setWsDialogOpen(true)}>
-              <FolderPlusIcon aria-hidden="true" className="size-3.5 text-muted-foreground" />
-              新建工作区
-            </MenuItem>
-          </MenuPopup>
-        </Menu>
+              </MenuPopup>
+            </Menu>
+          );
+        })()}
       </div>
 
       {/* Main Scrollable Navigation */}
@@ -654,106 +703,163 @@ export function LeftNavSidebar({
           <div className="border-t border-border/60" />
 
           {/* L2: 群聊（可折叠） */}
-          <div>
-            <div className="mb-1 flex items-center justify-between gap-1 px-1">
-              <button
-                type="button"
-                aria-expanded={roomsOpen}
-                onClick={() => setRoomsOpen((prev) => !prev)}
-                className="flex min-w-0 flex-1 items-center gap-1 rounded-md px-1 py-0.5 text-left text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground"
-              >
-                <ChevronRightIcon
-                  aria-hidden="true"
-                  className={cn(
-                    "size-3 shrink-0 transition-transform duration-150",
-                    roomsOpen && "rotate-90"
-                  )}
-                />
-                <span className="truncate">群聊</span>
-                <span className="text-[10.5px] text-muted-foreground/80 tabular-nums">
-                  · {rooms.length}
-                </span>
-              </button>
-              <button
-                type="button"
-                aria-label="新建群聊"
-                title="新建群聊"
-                onClick={() => setRoomDialogOpen(true)}
-                className="flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-              >
-                <PlusIcon aria-hidden="true" className="size-3.5" />
-              </button>
-            </div>
-
-            {roomsOpen &&
-              (rooms.length === 0 ? (
-                <button
-                  type="button"
-                  onClick={() => setRoomDialogOpen(true)}
-                  className="flex w-full items-center gap-2 rounded-lg border border-dashed px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:border-foreground/25 hover:text-foreground"
-                >
-                  <PlusIcon aria-hidden="true" className="size-3.5 shrink-0" />
-                  <span className="truncate">新建群聊</span>
-                </button>
-              ) : (
-                <nav aria-label="群聊列表" className="space-y-0.5">
-                  {rooms.map((room) => {
-                    const isActive = activeTabId === `room:${room.id}`;
-                    const unread = unreadByRoom[room.id] ?? { count: 0, hasMention: false };
-                    const isStreaming = streamingRoomIds.has(room.id);
-
-                    return (
-                      <button
-                        key={room.id}
-                        type="button"
-                        onClick={() => onOpenRoomTab(room.id)}
-                        className={navItemClass(isActive)}
-                      >
-                        <span className="flex size-5 shrink-0 items-center justify-center">
-                          <HashIcon
-                            aria-hidden="true"
-                            className={cn(
-                              "size-3.5 transition-colors",
-                              isActive || unread.count > 0
-                                ? "text-foreground"
-                                : "text-foreground/65 group-hover/nav:text-foreground"
-                            )}
-                          />
-                        </span>
-                        <span
-                          className={cn(
-                            "min-w-0 flex-1 truncate",
-                            !isActive && unread.count > 0 && "font-semibold text-foreground"
-                          )}
-                        >
-                          {room.name}
-                        </span>
-                        {isStreaming ? (
-                          <span
-                            className="size-2 shrink-0 animate-pulse rounded-full bg-violet-500"
-                            title="AI 正在回复"
-                          />
-                        ) : !isActive && unread.count > 0 ? (
-                          <span className="flex shrink-0 items-center gap-1">
-                            {unread.hasMention && (
-                              <span
-                                className="rounded bg-amber-500/18 px-1 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300"
-                                title="有人 @ 了你"
-                              >
-                                @
-                              </span>
-                            )}
-                            <span className="min-w-[18px] rounded-full bg-foreground px-1.5 py-0.5 text-center text-[10px] font-medium text-background tabular-nums">
-                              {unread.count > 99 ? "99+" : unread.count}
-                            </span>
+          {(() => {
+            let totalRoomUnread = 0;
+            let hasAnyRoomMention = false;
+            for (const room of rooms) {
+              const info = unreadByRoom[room.id];
+              if (!info || info.count <= 0) continue;
+              totalRoomUnread += info.count;
+              if (info.hasMention) hasAnyRoomMention = true;
+            }
+            return (
+              <div>
+                <div className="mb-1 flex items-center justify-between gap-1 px-1">
+                  <button
+                    type="button"
+                    aria-expanded={roomsOpen}
+                    onClick={() => setRoomsOpen((prev) => !prev)}
+                    className="flex min-w-0 flex-1 items-center gap-1 rounded-md px-1 py-0.5 text-left text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground"
+                  >
+                    <ChevronRightIcon
+                      aria-hidden="true"
+                      className={cn(
+                        "size-3 shrink-0 transition-transform duration-150",
+                        roomsOpen && "rotate-90"
+                      )}
+                    />
+                    <span className="truncate">群聊</span>
+                    <span className="text-[10.5px] text-muted-foreground/80 tabular-nums">
+                      · {rooms.length}
+                    </span>
+                    {totalRoomUnread > 0 && (
+                      <span className="ms-1 inline-flex shrink-0 items-center gap-1">
+                        {hasAnyRoomMention && (
+                          <span className="rounded bg-amber-500/20 px-1 py-px text-[9.5px] font-semibold text-amber-700 dark:text-amber-300">
+                            @
                           </span>
-                        ) : null}
-                      </button>
-                    );
-                  })}
-                </nav>
-              ))}
-          </div>
+                        )}
+                        <span className="min-w-[17px] rounded-full bg-rose-500 px-1.5 py-px text-center text-[10px] font-semibold text-white tabular-nums">
+                          {totalRoomUnread > 99 ? "99+" : totalRoomUnread}
+                        </span>
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="新建群聊"
+                    title="新建群聊"
+                    onClick={() => setRoomDialogOpen(true)}
+                    className="flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                  >
+                    <PlusIcon aria-hidden="true" className="size-3.5" />
+                  </button>
+                </div>
+
+                {roomsOpen &&
+                  (rooms.length === 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => setRoomDialogOpen(true)}
+                      className="flex w-full items-center gap-2 rounded-lg border border-dashed px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:border-foreground/25 hover:text-foreground"
+                    >
+                      <PlusIcon aria-hidden="true" className="size-3.5 shrink-0" />
+                      <span className="truncate">新建群聊</span>
+                    </button>
+                  ) : (
+                    <nav aria-label="群聊列表" className="space-y-0.5">
+                      {rooms.map((room) => {
+                        const isActive = activeTabId === `room:${room.id}`;
+                        const unread = unreadByRoom[room.id] ?? { count: 0, hasMention: false };
+                        const hasUnread = unread.count > 0;
+                        const isStreaming = streamingRoomIds.has(room.id);
+
+                        return (
+                          <button
+                            key={room.id}
+                            type="button"
+                            onClick={() => onOpenRoomTab(room.id)}
+                            className={cn(
+                              navItemClass(isActive),
+                              "relative",
+                              hasUnread &&
+                                (unread.hasMention
+                                  ? "bg-amber-500/12 ring-1 ring-amber-500/30 hover:bg-amber-500/18"
+                                  : "bg-rose-500/[0.09] ring-1 ring-rose-500/25 hover:bg-rose-500/[0.14]")
+                            )}
+                          >
+                            {hasUnread && (
+                              <span
+                                aria-hidden="true"
+                                className={cn(
+                                  "absolute top-1.5 bottom-1.5 left-0.5 w-[3px] rounded-full",
+                                  unread.hasMention ? "bg-amber-500" : "bg-rose-500"
+                                )}
+                              />
+                            )}
+                            <span className="relative flex size-5 shrink-0 items-center justify-center">
+                              <HashIcon
+                                aria-hidden="true"
+                                className={cn(
+                                  "size-3.5 transition-colors",
+                                  hasUnread
+                                    ? unread.hasMention
+                                      ? "text-amber-600 dark:text-amber-400"
+                                      : "text-rose-500"
+                                    : isActive
+                                      ? "text-foreground"
+                                      : "text-foreground/65 group-hover/nav:text-foreground"
+                                )}
+                              />
+                              {hasUnread && (
+                                <span
+                                  aria-hidden="true"
+                                  className={cn(
+                                    "absolute top-0.5 right-0.5 size-1.5 rounded-full",
+                                    unread.hasMention ? "bg-amber-500" : "bg-rose-500"
+                                  )}
+                                />
+                              )}
+                            </span>
+                            <span
+                              className={cn(
+                                "min-w-0 flex-1 truncate",
+                                hasUnread && "font-semibold text-foreground"
+                              )}
+                            >
+                              {room.name}
+                            </span>
+                            <span className="flex shrink-0 items-center gap-1">
+                              {isStreaming && (
+                                <span
+                                  className="size-2 shrink-0 animate-pulse rounded-full bg-violet-500"
+                                  title="AI 正在回复"
+                                />
+                              )}
+                              {hasUnread && (
+                                <>
+                                  {unread.hasMention && (
+                                    <span
+                                      className="rounded bg-amber-500/20 px-1 py-0.5 text-[10px] font-semibold text-amber-700 dark:text-amber-300"
+                                      title="有人 @ 了你"
+                                    >
+                                      @
+                                    </span>
+                                  )}
+                                  <span className="min-w-[18px] rounded-full bg-rose-500 px-1.5 py-0.5 text-center text-[10px] font-semibold text-white tabular-nums shadow-xs">
+                                    {unread.count > 99 ? "99+" : unread.count}
+                                  </span>
+                                </>
+                              )}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </nav>
+                  ))}
+              </div>
+            );
+          })()}
 
           {/* L3: 智能体（自定义智能体 + 已连接的本地 CLI，可折叠） */}
           <div>

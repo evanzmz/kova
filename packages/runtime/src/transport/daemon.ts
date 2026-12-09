@@ -12,6 +12,12 @@ import type {
   SavedRuntimeConfig,
 } from "../types.js";
 import { browseLocalDirectories, resolveExecutionCwd } from "./directories.js";
+import {
+  fetchRemoteCliManifest,
+  getInstalledBundleMeta,
+  installUpdateFromServer,
+  reexecSelfHostedCli,
+} from "./updater.js";
 
 export const CLI_VERSION = "0.2.0";
 const CONFIG_DIR = path.join(os.homedir(), ".kova");
@@ -92,6 +98,7 @@ export interface ConnectOptions {
   kind?: RuntimeDaemonKind;
   sandboxId?: string;
   machineId?: string;
+  noAutoUpdate?: boolean;
 }
 
 export async function runDaemon(options: ConnectOptions): Promise<void> {
@@ -108,6 +115,17 @@ export async function runDaemon(options: ConnectOptions): Promise<void> {
 
   let machineId = options.machineId;
   let stopping = false;
+  let restartingForUpdate = false;
+  let updatingInFlight = false;
+  let pendingUpdate: { version: string; buildHash: string } | null = null;
+  let announcedPendingUpdateHash: string | null = null;
+  const attemptedUpdateHashes = new Set<string>();
+  const localBundle = getInstalledBundleMeta();
+  const autoUpdateEnabled =
+    kind === "local" &&
+    localBundle.isSelfHosted &&
+    !options.noAutoUpdate &&
+    process.env.KOVA_NO_AUTO_UPDATE !== "1";
   const activeRuns = new Map<string, AbortController>();
   const maxConcurrentRuns = resolveMaxConcurrentRuns();
   let claiming = false;
@@ -188,6 +206,46 @@ export async function runDaemon(options: ConnectOptions): Promise<void> {
     log(`已连接到 Kova (${server}) · kind=${kind} · machineId=${machineId} · 工作目录=${cwd}`);
   };
 
+  const tryApplyPendingHotUpdate = async (): Promise<void> => {
+    if (!autoUpdateEnabled || stopping || updatingInFlight || !pendingUpdate) return;
+    if (activeRuns.size > 0) {
+      if (announcedPendingUpdateHash !== pendingUpdate.buildHash) {
+        announcedPendingUpdateHash = pendingUpdate.buildHash;
+        log(
+          `检测到服务端新版本 v${pendingUpdate.version} (${pendingUpdate.buildHash})，当前有 ${activeRuns.size} 个任务运行中，将在空闲后自动热更新...`
+        );
+      }
+      return;
+    }
+
+    const target = pendingUpdate;
+    updatingInFlight = true;
+    attemptedUpdateHashes.add(target.buildHash);
+    try {
+      const manifest = await fetchRemoteCliManifest(server, 8_000);
+      if (!manifest || manifest.buildHash === localBundle.buildHash) {
+        pendingUpdate = null;
+        return;
+      }
+
+      log(
+        `检测到服务端新版本 v${manifest.version} (${localBundle.buildHash ?? "unknown"} → ${manifest.buildHash})，正在空闲热更新...`
+      );
+      await installUpdateFromServer(server, manifest);
+      log(`新版本 v${manifest.version} (${manifest.buildHash}) 已就绪，正在无缝重启守护进程...`);
+      restartingForUpdate = true;
+      pendingUpdate = null;
+      shutdown();
+    } catch (err) {
+      pendingUpdate = null;
+      log(
+        `自动热更新失败（将继续保持当前版本运行，可稍后执行 kova-runtime update）: ${err instanceof Error ? err.message : String(err)}`
+      );
+    } finally {
+      updatingInFlight = false;
+    }
+  };
+
   const sendHeartbeat = async (): Promise<void> => {
     if (!machineId || stopping) return;
     try {
@@ -206,6 +264,23 @@ export async function runDaemon(options: ConnectOptions): Promise<void> {
       } else if (res.status === 401) {
         log("凭证已失效或被吊销，停止运行时桥接。");
         shutdown();
+      } else if (res.ok && autoUpdateEnabled) {
+        const body = (await res.json().catch(() => ({}))) as {
+          latestCliVersion?: string;
+          latestCliBuildHash?: string;
+        };
+        const nextHash = body.latestCliBuildHash?.trim();
+        if (
+          nextHash &&
+          nextHash !== localBundle.buildHash &&
+          !attemptedUpdateHashes.has(nextHash)
+        ) {
+          pendingUpdate = {
+            version: body.latestCliVersion?.trim() || CLI_VERSION,
+            buildHash: nextHash,
+          };
+          void tryApplyPendingHotUpdate();
+        }
       }
     } catch (err) {
       log(`心跳上报失败（将自动重试）: ${err instanceof Error ? err.message : String(err)}`);
@@ -356,13 +431,17 @@ export async function runDaemon(options: ConnectOptions): Promise<void> {
       activeRuns.delete(run.id);
       void sendHeartbeat();
       if (!stopping) {
-        void drainClaimQueue();
+        if (pendingUpdate) {
+          void tryApplyPendingHotUpdate();
+        } else {
+          void drainClaimQueue();
+        }
       }
     }
   };
 
   const drainClaimQueue = async (): Promise<void> => {
-    if (claiming || stopping || !machineId) return;
+    if (claiming || stopping || pendingUpdate || !machineId) return;
     claiming = true;
     try {
       while (!stopping && activeRuns.size < maxConcurrentRuns) {
@@ -535,4 +614,8 @@ export async function runDaemon(options: ConnectOptions): Promise<void> {
   );
 
   await runSseLoop();
+
+  if (restartingForUpdate) {
+    await reexecSelfHostedCli();
+  }
 }

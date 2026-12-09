@@ -12,6 +12,7 @@ import {
   SANDBOX_WORK_DIR,
   USER_VOLUME_MOUNT_PATH,
   WORKSPACE_VOLUME_MOUNT_PATH,
+  type ContainerEngine,
   type EnsureSandboxVolumeOutput,
   type PodmanSandboxEnvConfig,
   type StartOrResumeSandboxInput,
@@ -32,11 +33,76 @@ const DEFAULT_HOST_PI_CONFIG_FILES = [
   "models-store.json",
 ] as const;
 
+function isDockerBinary(binary: string): boolean {
+  const base = path.basename(binary).toLowerCase();
+  return base === "docker" || base === "docker.exe";
+}
+
+function findBinaryInPath(name: string): boolean {
+  const pathEnv = process.env.PATH ?? "";
+  const dirs = pathEnv.split(path.delimiter).filter(Boolean);
+  const candidates = process.platform === "win32" ? [`${name}.exe`, name] : [name];
+
+  for (const dir of dirs) {
+    for (const candidate of candidates) {
+      const fullPath = path.join(/* turbopackIgnore: true */ dir, candidate);
+      if (existsSync(/* turbopackIgnore: true */ fullPath)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function resolveContainerBinary(): { binary: string; engine: ContainerEngine } {
+  const explicitBin =
+    process.env.KOVA_CONTAINER_BIN?.trim() || process.env.KOVA_PODMAN_BIN?.trim() || "";
+  if (explicitBin) {
+    return {
+      binary: explicitBin,
+      engine: isDockerBinary(explicitBin) ? "docker" : "podman",
+    };
+  }
+
+  const driverHint = process.env.KOVA_SANDBOX_DRIVER?.trim().toLowerCase();
+  if (driverHint === "docker") {
+    return { binary: "docker", engine: "docker" };
+  }
+  if (driverHint === "podman") {
+    return { binary: "podman", engine: "podman" };
+  }
+
+  if (findBinaryInPath("docker")) {
+    return { binary: "docker", engine: "docker" };
+  }
+  if (findBinaryInPath("podman")) {
+    return { binary: "podman", engine: "podman" };
+  }
+
+  return { binary: "docker", engine: "docker" };
+}
+
 export function resolvePodmanSandboxEnvConfig(): PodmanSandboxEnvConfig {
+  const { binary, engine } = resolveContainerBinary();
+  const isDocker = engine === "docker";
+  const defaultImage = isDocker
+    ? "kova-sandbox-template:latest"
+    : "localhost/kova-sandbox-template:latest";
+  const defaultServerUrl = isDocker
+    ? "http://host.docker.internal:3000"
+    : "http://host.containers.internal:3000";
+
   return {
-    binary: process.env.KOVA_PODMAN_BIN?.trim() || "podman",
-    image: process.env.KOVA_PODMAN_IMAGE?.trim() || "localhost/kova-sandbox-template:latest",
-    serverUrl: process.env.KOVA_PODMAN_SERVER_URL?.trim() || "http://host.containers.internal:3000",
+    engine,
+    binary,
+    image:
+      process.env.KOVA_CONTAINER_IMAGE?.trim() ||
+      process.env.KOVA_PODMAN_IMAGE?.trim() ||
+      defaultImage,
+    serverUrl:
+      process.env.KOVA_CONTAINER_SERVER_URL?.trim() ||
+      process.env.KOVA_PODMAN_SERVER_URL?.trim() ||
+      defaultServerUrl,
     dataDir: getKovaDataDir(),
     hostPiAgentDir:
       process.env.KOVA_HOST_PI_AGENT_DIR?.trim() || path.join(os.homedir(), ".pi", "agent"),
@@ -193,7 +259,7 @@ export async function startOrResumePodmanSandbox(
   await stopPodmanSandbox(containerName).catch(() => {});
 
   if (!input.runtimeBridge.rawToken) {
-    throw new Error("启动 Podman 沙箱需要有效的 runtime token");
+    throw new Error("启动容器沙箱需要有效的 runtime token");
   }
 
   const workspaceMount = input.workspaceReadOnly
@@ -205,6 +271,7 @@ export async function startOrResumePodmanSandbox(
     "-d",
     "--name",
     containerName,
+    ...(cfg.engine === "docker" ? ["--add-host", "host.docker.internal:host-gateway"] : []),
     "--label",
     "kova.managed=true",
     "--label",

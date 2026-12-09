@@ -25,7 +25,7 @@
 - [x] **Context Engine V1**（`packages/context-engine`）
   - 落地 P0–P3 优先级编译、Token 预算裁剪、群聊未读人类讨论窗口与工具使用指引。
 - [x] **模型配置混合同步**
-  - 网页「设置 → 模型服务商」增删改时自动同步至 `users/{userId}/.pi-agent/`（S3 + Podman 本地卷双写）。
+  - 网页「设置 → 模型服务商」增删改时自动同步至 `users/{userId}/.pi-agent/`（S3 + Docker / Podman 本地卷双写）。
   - 派发 `agent_runs` 透传 `--provider / --model / --thinking / --append-system-prompt`，支持按轮切换模型与思考强度。
 
 ---
@@ -36,7 +36,7 @@
   - PostgreSQL 新增 `workspace_files` 表及消息 `attachments` 字段；实现 AWS SigV4 S3 预签名 PUT/GET（RustFS `:9000` 实测通过）与小文件直传。
   - 统一落盘 `workspaces/{workspaceId}/{uploads,artifacts}/`，沙箱内通过 `/kova/workspace/` 直接访问。
 - [x] **前端上传、预览、工作区文件库与产物回传**
-  - 群聊、秘书、任务会话统一支持拖拽、粘贴截图与选文件上传，消息流支持图片与文本内联预览弹窗。
+  - 群聊、Kova 直连会话、任务会话统一支持拖拽、粘贴截图与选文件上传，消息流支持图片与文本内联预览弹窗。
   - 新增独立「工作区文件」标签页与实时 `file_added` / `file_deleted` 同步；Agent 写入产物自动登记并随回复消息回传。
 
 ---
@@ -45,7 +45,7 @@
 
 - [x] **内置账号与工作区邀请**
   - 实现邮箱 + 密码注册/登录（`scrypt` + HttpOnly `kova_session` Cookie）、首位注册用户自动接管已有工作区、管理员邀请链接（生成/预览/加入/吊销），预留 `oauth_accounts` 表与登录页 OAuth 占位。
-  - 全链路 API、SSE 事件流、私人 `kova` 秘书与云端 Harness 沙箱切换为真实 `{ workspaceId, userId }` 隔离（已通过 8 项多用户 HTTP E2E 隔离实测）。
+  - 全链路 API、SSE 事件流、Kova Super Agent 个人会话与云端 Harness 沙箱切换为真实 `{ workspaceId, userId }` 隔离（已通过 8 项多用户 HTTP E2E 隔离实测）。
 - [x] **单 Agent 多人协作稳态**
   - 群聊消息非阻塞落库广播 + Redis 跟进队列自动续跑（AI 忙碌时不丢消息、不报 `409`）；后台 30s 巡检自动自愈超时/离线僵死 Run。
 - [x] **全仓架构重构**

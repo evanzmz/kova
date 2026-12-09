@@ -19,6 +19,7 @@ import type {
   TaskItem,
   ToolCallTrace,
 } from "@/types/workbench";
+import { dismissRoomMessageToast } from "@/lib/room-toast";
 import { pruneRoomThreadFromStore } from "../session-cleanup";
 import {
   activeRoomAbortControllers,
@@ -87,6 +88,10 @@ export function createChatSlice(set: WorkbenchSet, get: WorkbenchGet) {
 
   return {
     autoReplyAi: true,
+    unreadDividerByRoom: {} as Record<
+      string,
+      { firstMessageId: string; count: number } | undefined
+    >,
     draftsByRoom: {} as Record<string, ComposerValue>,
     streamingByRoom: {} as Record<string, StreamingDraftState>,
     errorByRoom: {} as Record<string, string | null>,
@@ -137,22 +142,27 @@ export function createChatSlice(set: WorkbenchSet, get: WorkbenchGet) {
       const initialAgent =
         matchedAgent ?? targetRoom?.members.find((m) => m.kind === "agent") ?? null;
 
-      set((state) => ({
-        errorByRoom: { ...state.errorByRoom, [roomId]: null },
-        commandNoticeByScope: { ...state.commandNoticeByScope, [scopeKey]: null },
-        streamingByRoom:
-          triggerAi && !hadExistingStream
-            ? {
-                ...state.streamingByRoom,
-                [roomId]: {
-                  agentName: initialAgent?.name ?? "Kova",
-                  agentHandle: initialAgent?.handle ?? "kova",
-                  content: "",
-                  toolCalls: [],
-                },
-              }
-            : state.streamingByRoom,
-      }));
+      set((state) => {
+        const nextDividers = { ...state.unreadDividerByRoom };
+        delete nextDividers[roomId];
+        return {
+          unreadDividerByRoom: nextDividers,
+          errorByRoom: { ...state.errorByRoom, [roomId]: null },
+          commandNoticeByScope: { ...state.commandNoticeByScope, [scopeKey]: null },
+          streamingByRoom:
+            triggerAi && !hadExistingStream
+              ? {
+                  ...state.streamingByRoom,
+                  [roomId]: {
+                    agentName: initialAgent?.name ?? "Kova",
+                    agentHandle: initialAgent?.handle ?? "kova",
+                    content: "",
+                    toolCalls: [],
+                  },
+                }
+              : state.streamingByRoom,
+        };
+      });
 
       const controller = new AbortController();
       if (!hadExistingStream) {
@@ -222,7 +232,26 @@ export function createChatSlice(set: WorkbenchSet, get: WorkbenchGet) {
             set((state) => {
               if (!state.store) return state;
               const existing = state.store.messagesByRoom[roomId] ?? [];
-              if (existing.some((item) => item.id === msg.id)) return state;
+              const prevReadIso = state.store.roomReadAtByRoom?.[roomId];
+              const prevReadMs = prevReadIso ? new Date(prevReadIso).getTime() : 0;
+              const msgMs = new Date(msg.createdAt).getTime();
+              const nextReadIso =
+                event === "user_message" && Number.isFinite(msgMs) && msgMs > prevReadMs
+                  ? msg.createdAt
+                  : prevReadIso;
+              if (existing.some((item) => item.id === msg.id)) {
+                return nextReadIso && nextReadIso !== prevReadIso
+                  ? {
+                      store: {
+                        ...state.store,
+                        roomReadAtByRoom: {
+                          ...(state.store.roomReadAtByRoom ?? {}),
+                          [roomId]: nextReadIso,
+                        },
+                      },
+                    }
+                  : state;
+              }
               return {
                 store: {
                   ...state.store,
@@ -230,6 +259,14 @@ export function createChatSlice(set: WorkbenchSet, get: WorkbenchGet) {
                     ...state.store.messagesByRoom,
                     [roomId]: [...existing, msg],
                   },
+                  ...(nextReadIso
+                    ? {
+                        roomReadAtByRoom: {
+                          ...(state.store.roomReadAtByRoom ?? {}),
+                          [roomId]: nextReadIso,
+                        },
+                      }
+                    : {}),
                 },
               };
             });
@@ -352,23 +389,108 @@ export function createChatSlice(set: WorkbenchSet, get: WorkbenchGet) {
       });
     },
 
-    markRoomRead: async (roomId: string): Promise<void> => {
-      const nowIso = new Date().toISOString();
+    clearRoomUnreadDivider: (roomId: string): void => {
       set((state) => {
-        if (!state.store) return state;
-        return {
-          store: {
-            ...state.store,
-            roomReadAtByRoom: {
-              ...(state.store.roomReadAtByRoom ?? {}),
-              [roomId]: nowIso,
-            },
-          },
-        };
+        if (!state.unreadDividerByRoom[roomId]) return state;
+        const next = { ...state.unreadDividerByRoom };
+        delete next[roomId];
+        return { unreadDividerByRoom: next };
       });
-      await fetch(`/api/rooms/${encodeURIComponent(roomId)}/read`, {
-        method: "POST",
-      }).catch(() => {});
+    },
+
+    markRoomRead: async (roomId: string): Promise<void> => {
+      dismissRoomMessageToast(roomId);
+      const stateNow = get();
+      const msgs = stateNow.store?.messagesByRoom[roomId] ?? [];
+      const currentUserId = stateNow.currentUser?.id;
+      const room = stateNow.store?.rooms.find((r) => r.id === roomId);
+      const latestMsgMs = msgs.reduce((max, m) => {
+        const ms = new Date(m.createdAt).getTime();
+        return Number.isFinite(ms) && ms > max ? ms : max;
+      }, 0);
+      const prevReadIso = stateNow.store?.roomReadAtByRoom?.[roomId];
+      const prevReadMs = prevReadIso ? new Date(prevReadIso).getTime() : 0;
+
+      const isLoneInitialWelcome =
+        prevReadMs === 0 &&
+        msgs.length === 1 &&
+        msgs[0].senderKind === "agent" &&
+        Boolean(room) &&
+        Math.abs(new Date(msgs[0].createdAt).getTime() - new Date(room!.createdAt).getTime()) <
+          5_000;
+
+      const unreadIncoming = isLoneInitialWelcome
+        ? []
+        : msgs.filter((m) => {
+            if (currentUserId && m.senderId === currentUserId) return false;
+            const ms = new Date(m.createdAt).getTime();
+            return prevReadMs === 0 || ms > prevReadMs;
+          });
+
+      const nextDivider =
+        unreadIncoming.length > 0
+          ? { firstMessageId: unreadIncoming[0].id, count: unreadIncoming.length }
+          : undefined;
+
+      const optimisticMs = Math.max(latestMsgMs, prevReadMs);
+      if (optimisticMs > 0 || nextDivider) {
+        const optimisticIso = optimisticMs > 0 ? new Date(optimisticMs).toISOString() : undefined;
+        set((state) => {
+          if (!state.store) return state;
+          const existingDivider = state.unreadDividerByRoom[roomId];
+          const mergedDivider =
+            nextDivider && existingDivider
+              ? {
+                  firstMessageId: existingDivider.firstMessageId,
+                  count: existingDivider.count + nextDivider.count,
+                }
+              : (nextDivider ?? existingDivider);
+          return {
+            unreadDividerByRoom: mergedDivider
+              ? { ...state.unreadDividerByRoom, [roomId]: mergedDivider }
+              : state.unreadDividerByRoom,
+            store: optimisticIso
+              ? {
+                  ...state.store,
+                  roomReadAtByRoom: {
+                    ...(state.store.roomReadAtByRoom ?? {}),
+                    [roomId]: optimisticIso,
+                  },
+                }
+              : state.store,
+          };
+        });
+      }
+      try {
+        const res = await fetch(`/api/rooms/${encodeURIComponent(roomId)}/read`, {
+          method: "POST",
+        });
+        if (!res.ok) return;
+        const data = (await res.json().catch(() => ({}))) as { lastReadAt?: string };
+        if (typeof data.lastReadAt === "string" && data.lastReadAt) {
+          const serverIso = data.lastReadAt;
+          const serverMs = new Date(serverIso).getTime();
+          set((state) => {
+            if (!state.store) return state;
+            const currentIso = state.store.roomReadAtByRoom?.[roomId];
+            const currentMs = currentIso ? new Date(currentIso).getTime() : 0;
+            if (!Number.isFinite(serverMs) || currentMs > serverMs) {
+              return state;
+            }
+            return {
+              store: {
+                ...state.store,
+                roomReadAtByRoom: {
+                  ...(state.store.roomReadAtByRoom ?? {}),
+                  [roomId]: serverIso,
+                },
+              },
+            };
+          });
+        }
+      } catch {
+        // Ignore transient network failures
+      }
     },
 
     abortStreaming: (roomId: string) => {
@@ -387,7 +509,10 @@ export function createChatSlice(set: WorkbenchSet, get: WorkbenchGet) {
       if (!response.ok) return;
       set((state) => {
         if (!state.store) return state;
+        const nextDividers = { ...state.unreadDividerByRoom };
+        delete nextDividers[roomId];
         return {
+          unreadDividerByRoom: nextDividers,
           store: {
             ...state.store,
             messagesByRoom: {

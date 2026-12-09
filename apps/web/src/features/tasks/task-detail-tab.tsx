@@ -71,14 +71,19 @@ export function TaskDetailTab({
 }: TaskDetailTabProps): ReactElement {
   const currentUser = useWorkbenchStore((s) => s.currentUser);
   const rolesByWorkspace = useWorkbenchStore((s) => s.store?.rolesByWorkspace);
-  const workspaceMembers = useWorkbenchStore(
-    (s) => s.store?.membersByWorkspace?.[task.workspaceId] ?? []
+  const rawWorkspaceMembers = useWorkbenchStore(
+    (s) => s.store?.membersByWorkspace?.[task.workspaceId]
   );
-  const customAgents = useWorkbenchStore((s) =>
-    (s.store?.agents ?? []).filter((a) => a.workspaceId === task.workspaceId)
+  const allAgents = useWorkbenchStore((s) => s.store?.agents);
+  const allRuntimeMachines = useWorkbenchStore((s) => s.store?.runtimeMachines);
+  const workspaceMembers = useMemo(() => rawWorkspaceMembers ?? [], [rawWorkspaceMembers]);
+  const customAgents = useMemo(
+    () => (allAgents ?? []).filter((a) => a.workspaceId === task.workspaceId),
+    [allAgents, task.workspaceId]
   );
-  const runtimeMachines = useWorkbenchStore((s) =>
-    (s.store?.runtimeMachines ?? []).filter((m) => m.workspaceId === task.workspaceId)
+  const runtimeMachines = useMemo(
+    () => (allRuntimeMachines ?? []).filter((m) => m.workspaceId === task.workspaceId),
+    [allRuntimeMachines, task.workspaceId]
   );
   const currentRole = rolesByWorkspace?.[task.workspaceId] ?? "member";
   const canEditCurrentTask = canEditTask(currentRole, task, currentUser);

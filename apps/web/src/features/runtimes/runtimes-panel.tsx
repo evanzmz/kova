@@ -3,6 +3,7 @@
 import {
   CheckCircle2Icon,
   CheckIcon,
+  ChevronRightIcon,
   CloudIcon,
   CopyIcon,
   EllipsisIcon,
@@ -57,7 +58,15 @@ import { ProductBrandIcon } from "@/components/shared/brand-icons";
 import { formatRelativeUpdate } from "@/lib/time-utils";
 
 type StatusFilter = "all" | "online" | "offline";
-type CommandMode = "npx" | "pnpm-dlx" | "local-dev";
+type InstallPlatform = "unix" | "windows";
+type CopiedCommandKey = "install" | "connect" | "update" | "dev" | null;
+
+function detectDefaultInstallPlatform(): InstallPlatform {
+  if (typeof navigator !== "undefined" && /windows/i.test(navigator.userAgent)) {
+    return "windows";
+  }
+  return "unix";
+}
 
 function providerBrandHint(provider: RuntimeProvider, piInfo: PiRuntimeInfo | null): string | null {
   if (provider === "cloud-harness") {
@@ -118,8 +127,9 @@ export function RuntimesPanel({
     rawToken: string;
     token: RuntimeTokenItem;
   } | null>(null);
-  const [commandMode, setCommandMode] = useState<CommandMode>("npx");
-  const [copiedCmd, setCopiedCmd] = useState(false);
+  const [installPlatform, setInstallPlatform] = useState<InstallPlatform>("unix");
+  const [showMoreOptions, setShowMoreOptions] = useState(false);
+  const [copiedKey, setCopiedKey] = useState<CopiedCommandKey>(null);
 
   const filteredMachines = useMemo(() => {
     if (statusFilter === "all") return machines;
@@ -152,20 +162,31 @@ export function RuntimesPanel({
 
   const origin = typeof window !== "undefined" ? window.location.origin : "http://localhost:3000";
 
+  const installCommand = useMemo(
+    () =>
+      installPlatform === "windows"
+        ? `irm ${origin}/install.ps1 | iex`
+        : `curl -fsSL ${origin}/install.sh | bash`,
+    [installPlatform, origin]
+  );
+
   const connectCommand = useMemo(() => {
     const tok = mintedToken?.rawToken ?? "<mrt_token>";
-    if (commandMode === "npx") {
-      return `npx @kova/runtime connect --server ${origin} --token ${tok}`;
-    }
-    if (commandMode === "pnpm-dlx") {
-      return `pnpm dlx @kova/runtime connect --server ${origin} --token ${tok}`;
-    }
+    return `kova-runtime connect --server ${origin} --token ${tok}`;
+  }, [mintedToken, origin]);
+
+  const devConnectCommand = useMemo(() => {
+    const tok = mintedToken?.rawToken ?? "<mrt_token>";
     return `pnpm cli connect --server ${origin} --token ${tok}`;
-  }, [commandMode, mintedToken, origin]);
+  }, [mintedToken, origin]);
+
+  const updateCommand = "kova-runtime update";
 
   const handleOpenConnectDialog = async (): Promise<void> => {
+    setInstallPlatform(detectDefaultInstallPlatform());
+    setShowMoreOptions(false);
     setConnectOpen(true);
-    setCopiedCmd(false);
+    setCopiedKey(null);
     setMintedToken(null);
     setMinting(true);
     try {
@@ -188,11 +209,16 @@ export function RuntimesPanel({
     }
   };
 
-  const handleCopyCommand = async (): Promise<void> => {
+  const handleCopyText = async (
+    key: Exclude<CopiedCommandKey, null>,
+    text: string
+  ): Promise<void> => {
     try {
-      await navigator.clipboard.writeText(connectCommand);
-      setCopiedCmd(true);
-      setTimeout(() => setCopiedCmd(false), 1800);
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      setTimeout(() => {
+        setCopiedKey((current) => (current === key ? null : current));
+      }, 1800);
     } catch {
       // Ignore clipboard permission errors
     }
@@ -298,7 +324,7 @@ export function RuntimesPanel({
       {/* Main Content */}
       <div className={cn(embedded ? "space-y-6" : "min-h-0 flex-1 overflow-y-auto p-5")}>
         <div className={cn("w-full space-y-6", !embedded && "mx-auto max-w-5xl")}>
-          {/* Group 1: Cloud Harness Sandbox (On-Demand Podman / CubeSandbox) */}
+          {/* Group 1: Cloud Harness Sandbox (On-Demand Docker / Podman / CubeSandbox) */}
           <div className="space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2 px-1">
               <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
@@ -371,7 +397,11 @@ export function RuntimesPanel({
                       machine.sandboxState ?? (machine.status === "online" ? "running" : "standby");
                     const isBusy = sandboxBusyId === machine.id || state === "starting";
                     const driverLabel =
-                      machine.sandboxDriver === "cubesandbox" ? "CubeSandbox" : "Podman";
+                      machine.sandboxDriver === "cubesandbox"
+                        ? "CubeSandbox"
+                        : machine.sandboxDriver === "docker"
+                          ? "Docker"
+                          : "Podman";
                     const isPeerSandbox = Boolean(
                       machine.ownerUserId &&
                       currentUser?.id &&
@@ -573,7 +603,7 @@ export function RuntimesPanel({
                 </p>
                 <p className="mt-1 max-w-md text-xs leading-relaxed text-muted-foreground">
                   如果你想使用自己电脑或开发机上的 Antigravity (agy)、Codex、Claude Code 或本地 Pi
-                  CLI 直接读写代码仓库，运行一行 <code>npx @kova/runtime</code> 命令即可接入。
+                  CLI 直接读写代码仓库，两步安装 <code>kova-runtime</code> 并启动守护进程即可接入。
                 </p>
                 <Button
                   type="button"
@@ -879,49 +909,72 @@ export function RuntimesPanel({
           ) : (
             <>
               <DialogHeader>
-                <DialogTitle>连接本地机器</DialogTitle>
+                <DialogTitle>添加机器</DialogTitle>
                 <DialogDescription>
-                  在你想接入的电脑终端运行下面这条命令，即可自动探测并桥接本机的 Codex、Claude Code
-                  与 Pi CLI。
+                  在要添加的机器上运行这两条命令。守护进程一上线，这里就会自动识别。
                 </DialogDescription>
               </DialogHeader>
               <DialogPanel className="space-y-4">
-                <div className="space-y-2">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-xs font-medium text-foreground">启动方式</span>
-                    <SegmentedControl
-                      aria-label="CLI 启动方式"
-                      size="sm"
-                      render={
-                        <RadioGroupPrimitive
-                          value={commandMode}
-                          onValueChange={(val) => {
-                            if (val === "npx" || val === "pnpm-dlx" || val === "local-dev") {
-                              setCommandMode(val);
-                            }
-                          }}
-                        />
-                      }
-                    >
-                      <SegmentedControlItem render={<RadioPrimitive.Root value="npx" />}>
-                        npx
-                      </SegmentedControlItem>
-                      <SegmentedControlItem render={<RadioPrimitive.Root value="pnpm-dlx" />}>
-                        pnpm dlx
-                      </SegmentedControlItem>
-                      <SegmentedControlItem render={<RadioPrimitive.Root value="local-dev" />}>
-                        本仓库开发
-                      </SegmentedControlItem>
-                    </SegmentedControl>
-                  </div>
+                {/* Step 1: Install Kova CLI */}
+                <div className="space-y-2.5">
+                  <div className="text-sm font-medium text-foreground">1. 安装 Kova CLI</div>
+                  <SegmentedControl
+                    aria-label="选择操作系统"
+                    size="sm"
+                    render={
+                      <RadioGroupPrimitive
+                        value={installPlatform}
+                        onValueChange={(val) => {
+                          if (val === "unix" || val === "windows") {
+                            setInstallPlatform(val);
+                          }
+                        }}
+                      />
+                    }
+                  >
+                    <SegmentedControlItem render={<RadioPrimitive.Root value="unix" />}>
+                      macOS / Linux
+                    </SegmentedControlItem>
+                    <SegmentedControlItem render={<RadioPrimitive.Root value="windows" />}>
+                      Windows
+                    </SegmentedControlItem>
+                  </SegmentedControl>
 
+                  <div className="flex items-start gap-2.5 rounded-xl bg-muted/60 px-3.5 py-3 font-mono text-xs text-foreground">
+                    <TerminalIcon
+                      aria-hidden="true"
+                      className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
+                    />
+                    <code className="min-w-0 flex-1 break-all whitespace-pre-wrap">
+                      {installCommand}
+                    </code>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="icon-xs"
+                      aria-label="复制安装命令"
+                      onClick={() => void handleCopyText("install", installCommand)}
+                      className="size-6 shrink-0"
+                    >
+                      {copiedKey === "install" ? (
+                        <CheckIcon aria-hidden="true" className="size-3.5 text-emerald-600" />
+                      ) : (
+                        <CopyIcon aria-hidden="true" className="size-3.5" />
+                      )}
+                    </Button>
+                  </div>
+                </div>
+
+                {/* Step 2: Start Daemon */}
+                <div className="space-y-2">
+                  <div className="text-sm font-medium text-foreground">2. 启动守护进程</div>
                   {minting ? (
-                    <div className="flex h-16 items-center justify-center gap-2 rounded-xl border bg-muted/40 text-xs text-muted-foreground">
+                    <div className="flex h-14 items-center justify-center gap-2 rounded-xl bg-muted/60 text-xs text-muted-foreground">
                       <Loader2Icon aria-hidden="true" className="size-4 animate-spin" />
                       正在生成专属连接凭证...
                     </div>
                   ) : (
-                    <div className="flex items-start gap-2 rounded-xl border bg-muted/50 px-3 py-2.5 font-mono text-xs text-foreground">
+                    <div className="flex items-start gap-2.5 rounded-xl bg-muted/60 px-3.5 py-3 font-mono text-xs text-foreground">
                       <TerminalIcon
                         aria-hidden="true"
                         className="mt-0.5 size-3.5 shrink-0 text-muted-foreground"
@@ -933,11 +986,11 @@ export function RuntimesPanel({
                         type="button"
                         variant="ghost"
                         size="icon-xs"
-                        aria-label="复制连接命令"
-                        onClick={() => void handleCopyCommand()}
+                        aria-label="复制启动命令"
+                        onClick={() => void handleCopyText("connect", connectCommand)}
                         className="size-6 shrink-0"
                       >
-                        {copiedCmd ? (
+                        {copiedKey === "connect" ? (
                           <CheckIcon aria-hidden="true" className="size-3.5 text-emerald-600" />
                         ) : (
                           <CopyIcon aria-hidden="true" className="size-3.5" />
@@ -945,9 +998,8 @@ export function RuntimesPanel({
                       </Button>
                     </div>
                   )}
-                  <p className="text-[11px] leading-relaxed text-muted-foreground">
-                    可选附加 <code>--cwd /path/to/repo</code>{" "}
-                    指定项目目录。凭证仅展示一次，可在运行时页面随时吊销。
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    会自动探测本机 31 款 AI CLI 并保持后台连接，后续版本更新时自动同步。
                   </p>
                 </div>
 
@@ -955,17 +1007,95 @@ export function RuntimesPanel({
                 <div
                   role="status"
                   aria-live="polite"
-                  className="flex items-center gap-2.5 rounded-xl border bg-muted/30 px-3.5 py-2.5 text-xs"
+                  className="flex items-center gap-2.5 rounded-xl border px-3.5 py-2.5 text-xs"
                 >
                   <span className="relative inline-flex shrink-0" aria-hidden="true">
                     <span className="absolute inline-flex size-2 animate-ping rounded-full bg-emerald-500 opacity-65" />
                     <span className="relative inline-flex size-2 rounded-full bg-emerald-500" />
                   </span>
-                  <span className="font-medium text-foreground">正在实时监听本地机器接入...</span>
+                  <span className="font-medium text-foreground">等待你的机器上线</span>
+                </div>
+
+                {/* Collapsible Advanced / Update / Local Dev Options */}
+                <div className="rounded-xl border border-dashed">
+                  <button
+                    type="button"
+                    onClick={() => setShowMoreOptions((prev) => !prev)}
+                    aria-expanded={showMoreOptions}
+                    className="flex w-full items-center gap-2 px-3.5 py-2.5 text-left text-xs text-muted-foreground transition-colors hover:text-foreground"
+                  >
+                    <ChevronRightIcon
+                      aria-hidden="true"
+                      className={cn(
+                        "size-3.5 shrink-0 transition-transform",
+                        showMoreOptions && "rotate-90"
+                      )}
+                    />
+                    <span>升级 CLI、指定工作目录或仓库开发模式？</span>
+                  </button>
+
+                  {showMoreOptions && (
+                    <div className="space-y-3 border-t border-dashed px-3.5 py-3 text-xs text-muted-foreground">
+                      <div className="space-y-1.5">
+                        <div className="font-medium text-foreground">自动更新 & 手动升级</div>
+                        <p className="leading-relaxed">
+                          每次启动或运行空闲时会自动与服务端校验哈希并热更新；也可以随时手动执行升级（或重跑第一步覆盖安装）：
+                        </p>
+                        <div className="flex items-center gap-2 rounded-lg bg-muted/60 px-2.5 py-2 font-mono text-[11px] text-foreground">
+                          <code className="min-w-0 flex-1 truncate">{updateCommand}</code>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-xs"
+                            aria-label="复制升级命令"
+                            onClick={() => void handleCopyText("update", updateCommand)}
+                            className="size-5 shrink-0"
+                          >
+                            {copiedKey === "update" ? (
+                              <CheckIcon aria-hidden="true" className="size-3 text-emerald-600" />
+                            ) : (
+                              <CopyIcon aria-hidden="true" className="size-3" />
+                            )}
+                          </Button>
+                        </div>
+                      </div>
+
+                      <div className="space-y-1">
+                        <div className="font-medium text-foreground">常用启动参数</div>
+                        <p className="leading-relaxed">
+                          附加 <code>--cwd /path/to/repo</code> 指定工作目录，附加{" "}
+                          <code>--name 机器名</code> 自定义展示名称。凭证仅展示一次，可随时吊销。
+                        </p>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <div className="font-medium text-foreground">本仓库开发直连</div>
+                        <div className="flex items-start gap-2 rounded-lg bg-muted/60 px-2.5 py-2 font-mono text-[11px] text-foreground">
+                          <code className="min-w-0 flex-1 break-all whitespace-pre-wrap">
+                            {devConnectCommand}
+                          </code>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon-xs"
+                            aria-label="复制开发直连命令"
+                            onClick={() => void handleCopyText("dev", devConnectCommand)}
+                            className="size-5 shrink-0"
+                          >
+                            {copiedKey === "dev" ? (
+                              <CheckIcon aria-hidden="true" className="size-3 text-emerald-600" />
+                            ) : (
+                              <CopyIcon aria-hidden="true" className="size-3" />
+                            )}
+                          </Button>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </DialogPanel>
               <DialogFooter>
-                <DialogClose render={<Button type="button" variant="outline" />}>关闭</DialogClose>
+                <DialogClose render={<Button type="button" variant="outline" />}>取消</DialogClose>
               </DialogFooter>
             </>
           )}

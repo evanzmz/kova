@@ -23,7 +23,11 @@ import {
   type RuntimeVisibility,
   type WorkspaceRole,
 } from "@kova/protocol";
-import { resolveActiveSandboxDriver, resolveSandboxIdleTimeoutSeconds } from "@kova/sandbox";
+import {
+  resolveActiveSandboxDriver,
+  resolveContainerSandboxEnvConfig,
+  resolveSandboxIdleTimeoutSeconds,
+} from "@kova/sandbox";
 import { DEFAULT_LOCAL_USER_ID } from "@kova/storage";
 import type {
   AgentRuntimeItem,
@@ -65,6 +69,8 @@ export async function listAllRuntimeMachinesAndTokens(options?: {
   tokens: RuntimeTokenItem[];
 }> {
   const activeDriver = resolveActiveSandboxDriver();
+  const displaySandboxDriver =
+    activeDriver === "cubesandbox" ? "cubesandbox" : resolveContainerSandboxEnvConfig().engine;
   const idleTtlSeconds = resolveSandboxIdleTimeoutSeconds();
   const userId = options?.userId?.trim() || DEFAULT_LOCAL_USER_ID;
   const wsFilter = options?.workspaceIds;
@@ -262,7 +268,7 @@ export async function listAllRuntimeMachinesAndTokens(options?: {
           : nowIso,
       runtimes: [canonicalRuntime],
       sandboxState,
-      sandboxDriver: activeDriver,
+      sandboxDriver: displaySandboxDriver,
       idleTtlSeconds,
       lastActiveAt: params.sandbox ? toIso(params.sandbox.lastActiveAt) : undefined,
       sandboxError: params.sandbox?.lastError ?? undefined,

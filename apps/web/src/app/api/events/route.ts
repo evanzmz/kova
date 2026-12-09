@@ -2,7 +2,7 @@ import { getActiveAgentRuns, WORKBENCH_EVENTS_CHANNEL } from "@/server/infra/rea
 import { createRedisSubscriber } from "@/server/infra/redis";
 import { getUserAuthSnapshot } from "@/server/domains/auth/authz-cache";
 import { isUserRoomMember, resolveAuthSessionContext } from "@/server/domains/auth/session";
-import { listUserRoomIds } from "@/server/domains/rooms/repo";
+import { getRoomRecord, listUserRoomIds } from "@/server/domains/rooms/repo";
 import {
   sanitizeRoomTeamTaskForViewer,
   sanitizeRoomThreadForViewer,
@@ -237,8 +237,10 @@ export async function GET(request: Request): Promise<Response> {
 
       request.signal.addEventListener("abort", cleanup, { once: true });
 
-      subscriber.on("message", (channel, message) => {
-        if (channel !== WORKBENCH_EVENTS_CHANNEL || closed) return;
+      let eventQueue: Promise<void> = Promise.resolve();
+
+      const processRedisEvent = async (message: string): Promise<void> => {
+        if (closed) return;
         let parsed: WorkbenchRealtimeEvent;
         try {
           parsed = JSON.parse(message) as WorkbenchRealtimeEvent;
@@ -253,39 +255,54 @@ export async function GET(request: Request): Promise<Response> {
           parsed.type === "workspace_member_removed" ||
           parsed.type === "workspace_deleted"
         ) {
-          void getUserAuthSnapshot(user.id)
-            .then(async (snapshot) => {
-              const nextRoles = snapshot?.roles ?? {};
-              const wsIds = Object.keys(nextRoles);
-              const roomIds = await listUserRoomIds(user.id, wsIds);
-              rolesByWorkspace = nextRoles;
-              const wasAuthorized =
-                parsed.type === "workspace_deleted" && authorizedWsIds.has(parsed.workspaceId);
-              const wasRemovedUser =
-                parsed.type === "workspace_member_removed" && parsed.userId === user.id;
-              authorizedWsIds = new Set(wsIds);
-              authorizedRoomIds = new Set(roomIds);
+          try {
+            const snapshot = await getUserAuthSnapshot(user.id);
+            const nextRoles = snapshot?.roles ?? {};
+            const wsIds = Object.keys(nextRoles);
+            const roomIds = await listUserRoomIds(user.id, wsIds);
+            rolesByWorkspace = nextRoles;
+            const wasAuthorized =
+              parsed.type === "workspace_deleted" && authorizedWsIds.has(parsed.workspaceId);
+            const wasRemovedUser =
+              parsed.type === "workspace_member_removed" && parsed.userId === user.id;
+            authorizedWsIds = new Set(wsIds);
+            authorizedRoomIds = new Set(roomIds);
 
-              if (
-                !closed &&
-                (wasAuthorized ||
-                  wasRemovedUser ||
-                  shouldDeliverEventToUser(
-                    parsed,
-                    user.id,
-                    authorizedWsIds,
-                    authorizedRoomIds,
-                    rolesByWorkspace
-                  ))
-              ) {
-                safeEnqueue(encoder.encode(`event: realtime\ndata: ${message}\n\n`));
-              }
-            })
-            .catch(() => {});
+            if (
+              !closed &&
+              (wasAuthorized ||
+                wasRemovedUser ||
+                shouldDeliverEventToUser(
+                  parsed,
+                  user.id,
+                  authorizedWsIds,
+                  authorizedRoomIds,
+                  rolesByWorkspace
+                ))
+            ) {
+              safeEnqueue(encoder.encode(`event: realtime\ndata: ${message}\n\n`));
+            }
+          } catch {
+            // Keep existing authorization sets on transient failure
+          }
           return;
         }
 
         if (parsed.type === "room_created") {
+          if (
+            !authorizedWsIds.has(parsed.room.workspaceId) &&
+            isUserRoomMember(parsed.room, user.id)
+          ) {
+            try {
+              const snapshot = await getUserAuthSnapshot(user.id);
+              if (snapshot?.roles) {
+                rolesByWorkspace = snapshot.roles;
+                authorizedWsIds = new Set(Object.keys(rolesByWorkspace));
+              }
+            } catch {
+              // Ignore snapshot refresh failure
+            }
+          }
           if (
             authorizedWsIds.has(parsed.room.workspaceId) &&
             isUserRoomMember(parsed.room, user.id)
@@ -297,6 +314,20 @@ export async function GET(request: Request): Promise<Response> {
         }
 
         if (parsed.type === "room_updated") {
+          if (
+            !authorizedWsIds.has(parsed.room.workspaceId) &&
+            isUserRoomMember(parsed.room, user.id)
+          ) {
+            try {
+              const snapshot = await getUserAuthSnapshot(user.id);
+              if (snapshot?.roles) {
+                rolesByWorkspace = snapshot.roles;
+                authorizedWsIds = new Set(Object.keys(rolesByWorkspace));
+              }
+            } catch {
+              // Ignore snapshot refresh failure
+            }
+          }
           const isNowMember =
             authorizedWsIds.has(parsed.room.workspaceId) && isUserRoomMember(parsed.room, user.id);
           const wasMember = authorizedRoomIds.has(parsed.room.id);
@@ -321,6 +352,27 @@ export async function GET(request: Request): Promise<Response> {
             safeEnqueue(encoder.encode(`event: realtime\ndata: ${message}\n\n`));
           }
           return;
+        }
+
+        if (parsed.type === "room_message_added" && !authorizedRoomIds.has(parsed.roomId)) {
+          try {
+            const room = await getRoomRecord(parsed.roomId);
+            if (room && isUserRoomMember(room, user.id)) {
+              if (!authorizedWsIds.has(room.workspaceId)) {
+                const snapshot = await getUserAuthSnapshot(user.id);
+                if (snapshot?.roles) {
+                  rolesByWorkspace = snapshot.roles;
+                  authorizedWsIds = new Set(Object.keys(rolesByWorkspace));
+                }
+              }
+              if (authorizedWsIds.has(room.workspaceId)) {
+                authorizedRoomIds.add(room.id);
+                safeEnqueue(encodeSse("realtime", { type: "room_created", room }));
+              }
+            }
+          } catch {
+            // Keep existing authorization sets on transient failure
+          }
         }
 
         if (
@@ -369,6 +421,11 @@ export async function GET(request: Request): Promise<Response> {
           }
         }
         safeEnqueue(encoder.encode(`event: realtime\ndata: ${message}\n\n`));
+      };
+
+      subscriber.on("message", (channel, message) => {
+        if (channel !== WORKBENCH_EVENTS_CHANNEL || closed) return;
+        eventQueue = eventQueue.then(() => processRedisEvent(message)).catch(() => {});
       });
 
       subscriber.on("error", () => {
