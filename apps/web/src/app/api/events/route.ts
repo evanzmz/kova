@@ -47,6 +47,9 @@ function shouldDeliverEventToUser(
     case "secretary_stream_thinking":
     case "secretary_stream_tool":
     case "secretary_stream_end":
+    case "agent_chat_session_created":
+    case "agent_chat_session_updated":
+    case "agent_chat_session_deleted":
     case "agent_chat_reset":
     case "agent_chat_message_added":
     case "agent_chat_stream_start":
@@ -111,6 +114,13 @@ function shouldDeliverEventToUser(
     case "room_deleted":
       return authorizedWsIds.has(event.workspaceId) && authorizedRoomIds.has(event.roomId);
 
+    case "room_user_preference_updated":
+      return (
+        event.userId === userId &&
+        authorizedWsIds.has(event.workspaceId) &&
+        authorizedRoomIds.has(event.roomId)
+      );
+
     case "room_reset":
     case "room_message_added":
     case "room_message_deleted":
@@ -121,6 +131,7 @@ function shouldDeliverEventToUser(
     case "room_stream_end":
     case "room_thread_created":
     case "room_thread_updated":
+    case "room_thread_deleted":
     case "room_team_task_created":
     case "room_team_task_updated":
       return authorizedRoomIds.has(event.roomId);
@@ -158,6 +169,7 @@ function shouldDeliverEventToUser(
     case "task_session_stream_thinking":
     case "task_session_stream_tool":
     case "task_session_stream_end":
+    case "task_session_deleted":
       return Boolean(event.userId && event.userId === userId);
 
     case "file_added":

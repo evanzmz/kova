@@ -5,6 +5,7 @@ import type {
   TaskItem,
   TaskSession,
 } from "@/types/workbench";
+import { pruneTaskSessionFromStore } from "../session-cleanup";
 import { activeTaskSessionAbortControllers } from "../sse-client";
 import type { CreateTaskInput, UpdateTaskPatch, WorkbenchGet, WorkbenchSet } from "../types";
 
@@ -186,26 +187,42 @@ export function createTasksSlice(set: WorkbenchSet, get: WorkbenchGet) {
       return data.comment;
     },
 
-    startTaskSession: async (task: TaskItem): Promise<void> => {
-      const existingSessions = (get().store?.taskSessions ?? [])
-        .filter((s) => s.taskId === task.id)
-        .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
+    startTaskSession: async (
+      task: TaskItem,
+      options?: { agentId?: string | null; runtimeId?: string | null }
+    ): Promise<void> => {
+      const hasExplicitExecutor =
+        options !== undefined && (options.agentId !== undefined || options.runtimeId !== undefined);
+      if (!hasExplicitExecutor) {
+        const existingSessions = (get().store?.taskSessions ?? [])
+          .filter((s) => s.taskId === task.id)
+          .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
 
-      if (existingSessions.length > 0) {
-        const latest = existingSessions[0];
-        get().openTaskSessionTab(task, latest.id);
-        if (task.status === "backlog" || task.status === "todo") {
-          void get().updateTask(task.id, { status: "in_progress" });
+        if (existingSessions.length > 0) {
+          const latest = existingSessions[0];
+          get().openTaskSessionTab(task, latest.id);
+          if (task.status === "backlog" || task.status === "todo") {
+            void get().updateTask(task.id, { status: "in_progress" });
+          }
+          return;
         }
-        return;
       }
 
-      await get().createAndOpenTaskSession(task, { autoTransitionStatus: true });
+      await get().createAndOpenTaskSession(task, {
+        autoTransitionStatus: true,
+        agentId: options?.agentId,
+        runtimeId: options?.runtimeId,
+      });
     },
 
     createAndOpenTaskSession: async (
       task: TaskItem,
-      options?: { title?: string; autoTransitionStatus?: boolean }
+      options?: {
+        title?: string;
+        autoTransitionStatus?: boolean;
+        agentId?: string | null;
+        runtimeId?: string | null;
+      }
     ): Promise<TaskSession | null> => {
       const response = await fetch(`/api/tasks/${encodeURIComponent(task.id)}/sessions`, {
         method: "POST",
@@ -213,6 +230,8 @@ export function createTasksSlice(set: WorkbenchSet, get: WorkbenchGet) {
         body: JSON.stringify({
           title: options?.title,
           autoTransitionStatus: options?.autoTransitionStatus ?? false,
+          ...(options?.agentId !== undefined ? { agentId: options.agentId } : {}),
+          ...(options?.runtimeId !== undefined ? { runtimeId: options.runtimeId } : {}),
         }),
       });
       if (!response.ok) return null;
@@ -234,6 +253,20 @@ export function createTasksSlice(set: WorkbenchSet, get: WorkbenchGet) {
 
       get().openTaskSessionTab(data.task, data.session.id);
       return data.session;
+    },
+
+    deleteTaskSession: async (sessionId: string): Promise<boolean> => {
+      try {
+        const response = await fetch(
+          `/api/task-sessions/${encodeURIComponent(sessionId)}?soft=true`,
+          { method: "DELETE" }
+        );
+        if (!response.ok) return false;
+        pruneTaskSessionFromStore(set, get, sessionId);
+        return true;
+      } catch {
+        return false;
+      }
     },
 
     addTaskAsset: async (
@@ -302,7 +335,8 @@ export function createTasksSlice(set: WorkbenchSet, get: WorkbenchGet) {
 
     updateTaskSessionRuntime: async (
       sessionId: string,
-      runtimeId: string | null
+      runtimeId: string | null,
+      options?: { agentId?: string | null; agentName?: string }
     ): Promise<void> => {
       set((state) => {
         if (!state.store) return state;
@@ -311,7 +345,13 @@ export function createTasksSlice(set: WorkbenchSet, get: WorkbenchGet) {
             ...state.store,
             taskSessions: (state.store.taskSessions ?? []).map((s) =>
               s.id === sessionId
-                ? { ...s, runtimeId: runtimeId ?? undefined, externalSessionId: undefined }
+                ? {
+                    ...s,
+                    runtimeId: runtimeId ?? undefined,
+                    agentId: options?.agentId ?? undefined,
+                    agentName: options?.agentName ?? s.agentName,
+                    externalSessionId: undefined,
+                  }
                 : s
             ),
           },
@@ -320,7 +360,10 @@ export function createTasksSlice(set: WorkbenchSet, get: WorkbenchGet) {
       const response = await fetch(`/api/task-sessions/${encodeURIComponent(sessionId)}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ runtimeId }),
+        body: JSON.stringify({
+          runtimeId,
+          agentId: options?.agentId ?? null,
+        }),
       });
       if (response.ok) {
         const data = (await response.json()) as { session?: TaskSession };

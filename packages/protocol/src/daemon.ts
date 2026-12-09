@@ -37,11 +37,38 @@ export interface ProbedCli {
   defaultModel?: string;
 }
 
+export interface DaemonDirectoryEntry {
+  name: string;
+  path: string;
+  isGitRepo?: boolean;
+}
+
+export interface DaemonDirectoryRoot {
+  label: string;
+  path: string;
+  kind: "managed" | "startup" | "home" | "workspace" | "git";
+  isGitRepo?: boolean;
+}
+
+export interface DaemonDirectoryBrowseResponse {
+  requestId?: string;
+  currentPath: string;
+  parentPath?: string | null;
+  homeDir?: string;
+  startupCwd?: string;
+  defaultManagedRoot?: string;
+  roots: DaemonDirectoryRoot[];
+  entries: DaemonDirectoryEntry[];
+  error?: string;
+}
+
 /**
  * Optional per-run execution overrides serialized with `agent_runs` and delivered
  * to `@kova/runtime` upon claiming a run.
  */
 export interface AgentRunExecutionConfig {
+  cwd?: string;
+  roomId?: string;
   systemPrompt?: string;
   modelProvider?: string;
   modelId?: string;
@@ -61,7 +88,9 @@ export interface ClaimedRun {
   binaryPath?: string;
   scopeType: ExecutionSurface;
   scopeId: string;
+  roomId?: string;
   taskId?: string;
+  cwd?: string;
   prompt: string;
   systemPrompt?: string;
   modelProvider?: string;
@@ -83,7 +112,14 @@ export type DaemonRunEvent =
 export type DaemonStreamEvent =
   | { type: "connected"; machineId: string; ts: string }
   | { type: "run_available"; runId: string; runtimeId: string }
-  | { type: "run_abort"; runId: string; scopeKey: string };
+  | { type: "run_abort"; runId: string; scopeKey: string }
+  | {
+      type: "fs_list";
+      requestId: string;
+      path?: string;
+      action?: "list" | "mkdir";
+      folderName?: string;
+    };
 
 export interface SavedRuntimeConfig {
   server: string;

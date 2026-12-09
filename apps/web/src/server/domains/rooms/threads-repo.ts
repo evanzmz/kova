@@ -39,6 +39,7 @@ export function mapRoomThreadRow(row: typeof roomThreads.$inferSelect): RoomThre
     avatarText: row.avatarText ?? undefined,
     avatarTone: (row.avatarTone as RoomMember["avatarTone"] | null) ?? undefined,
     runtimeId: row.runtimeId ?? undefined,
+    workingDirectory: row.workingDirectory ?? undefined,
     scopeKey: row.scopeKey,
     teamMembers: row.teamMembers ?? undefined,
     teamPhase: (row.teamPhase as TeamPhase | null) ?? undefined,
@@ -121,6 +122,7 @@ export function sanitizeRoomThreadForViewer(
   }
   return {
     ...thread,
+    workingDirectory: undefined,
     statusSummary: undefined,
     error: undefined,
   };
@@ -165,6 +167,7 @@ export async function createRoomThreadRecord(input: {
   avatarText?: string;
   avatarTone?: RoomMember["avatarTone"];
   runtimeId?: string | null;
+  workingDirectory?: string | null;
   routingEngine?: string;
   routingReason?: string;
   teamMembers?: TeamMemberSnapshot[];
@@ -196,6 +199,7 @@ export async function createRoomThreadRecord(input: {
       avatarText: input.avatarText ?? null,
       avatarTone: input.avatarTone ?? null,
       runtimeId: input.runtimeId ?? null,
+      workingDirectory: input.workingDirectory ?? null,
       routingEngine: input.routingEngine ?? null,
       routingReason: input.routingReason ?? null,
       scopeKey,
@@ -223,7 +227,11 @@ export async function getRawRoomThreadRow(
 }
 
 export async function getRoomThreadRecord(threadId: string): Promise<RoomThreadItem | null> {
-  const row = await getRawRoomThreadRow(threadId);
+  const [row] = await db
+    .select()
+    .from(roomThreads)
+    .where(and(eq(roomThreads.id, threadId), isNull(roomThreads.deletedAt)))
+    .limit(1);
   return row ? mapRoomThreadRow(row) : null;
 }
 
@@ -234,7 +242,13 @@ export async function getRoomThreadInRoom(
   const [row] = await db
     .select()
     .from(roomThreads)
-    .where(and(eq(roomThreads.roomId, roomId), eq(roomThreads.id, threadId)))
+    .where(
+      and(
+        eq(roomThreads.roomId, roomId),
+        eq(roomThreads.id, threadId),
+        isNull(roomThreads.deletedAt)
+      )
+    )
     .limit(1);
   return row ? mapRoomThreadRow(row) : null;
 }
@@ -243,7 +257,7 @@ export async function listRoomThreadsByRoom(roomId: string): Promise<RoomThreadI
   const rows = await db
     .select()
     .from(roomThreads)
-    .where(eq(roomThreads.roomId, roomId))
+    .where(and(eq(roomThreads.roomId, roomId), isNull(roomThreads.deletedAt)))
     .orderBy(desc(roomThreads.updatedAt))
     .limit(50);
   return rows.map(mapRoomThreadRow);
@@ -261,7 +275,7 @@ export async function listRoomThreadsGroupedByRooms(
   const rows = await db
     .select()
     .from(roomThreads)
-    .where(inArray(roomThreads.roomId, roomIds))
+    .where(and(inArray(roomThreads.roomId, roomIds), isNull(roomThreads.deletedAt)))
     .orderBy(desc(roomThreads.updatedAt));
 
   for (const row of rows) {
@@ -272,6 +286,20 @@ export async function listRoomThreadsGroupedByRooms(
     }
   }
   return result;
+}
+
+export async function softDeleteRoomThreadRecord(threadId: string): Promise<{
+  deleted: boolean;
+  roomId?: string;
+}> {
+  const now = new Date();
+  const [updated] = await db
+    .update(roomThreads)
+    .set({ deletedAt: now, updatedAt: now })
+    .where(and(eq(roomThreads.id, threadId), isNull(roomThreads.deletedAt)))
+    .returning({ id: roomThreads.id, roomId: roomThreads.roomId });
+  if (!updated) return { deleted: false };
+  return { deleted: true, roomId: updated.roomId };
 }
 
 export async function updateRoomThreadRecord(
@@ -330,7 +358,8 @@ export async function hasActiveTeamThreadForTenant(
         eq(roomThreads.workspaceId, workspaceId),
         eq(roomThreads.createdByUserId, userId),
         eq(roomThreads.kind, "team"),
-        eq(roomThreads.status, "running")
+        eq(roomThreads.status, "running"),
+        isNull(roomThreads.deletedAt)
       )
     )
     .limit(1);

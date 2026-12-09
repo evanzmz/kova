@@ -9,8 +9,10 @@ import {
   ChevronRightIcon,
   CircleIcon,
   CrownIcon,
+  FolderIcon,
   HashIcon,
   Loader2Icon,
+  LockIcon,
   Share2Icon,
   SquareIcon,
 } from "lucide-react";
@@ -216,9 +218,19 @@ export function RoomThreadTab({
                 isTeamBusy={state.isTeamBusy}
               />
             </div>
-            <p className="hidden truncate text-[11px] text-muted-foreground sm:block">
-              {actorSubtitle}
-            </p>
+            <div className="hidden items-center gap-2 text-[11px] text-muted-foreground sm:flex">
+              <span className="truncate">{actorSubtitle}</span>
+              {thread.workingDirectory && (
+                <span
+                  className="inline-flex max-w-[260px] items-center gap-1 rounded bg-muted/65 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
+                  title={`已锁定工作目录：${thread.workingDirectory}`}
+                >
+                  <LockIcon aria-hidden="true" className="size-2.5 shrink-0" />
+                  <FolderIcon aria-hidden="true" className="size-2.5 shrink-0" />
+                  <span className="truncate">{thread.workingDirectory}</span>
+                </span>
+              )}
+            </div>
           </div>
         </div>
 

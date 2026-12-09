@@ -19,6 +19,7 @@ import type {
   TaskItem,
   ToolCallTrace,
 } from "@/types/workbench";
+import { pruneRoomThreadFromStore } from "../session-cleanup";
 import {
   activeRoomAbortControllers,
   activeRoomThreadAbortControllers,
@@ -808,13 +809,58 @@ export function createChatSlice(set: WorkbenchSet, get: WorkbenchGet) {
           return {
             store: {
               ...state.store,
-              rooms: state.store.rooms.map((r) => (r.id === updated.id ? updated : r)),
+              rooms: state.store.rooms.map((r) =>
+                r.id === updated.id
+                  ? { ...updated, myLocalWorkingDirectory: r.myLocalWorkingDirectory }
+                  : r
+              ),
             },
           };
         });
         return { ok: true };
       } catch (error) {
         return { ok: false, error: error instanceof Error ? error.message : "更新群聊失败" };
+      }
+    },
+
+    updateMyRoomPreferences: async (
+      roomId: string,
+      patch: { localWorkingDirectory: string | null }
+    ): Promise<{ ok: boolean; localWorkingDirectory?: string | null; error?: string }> => {
+      try {
+        const response = await fetch(`/api/rooms/${encodeURIComponent(roomId)}/preferences`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(patch),
+        });
+        const data = (await response.json().catch(() => ({}))) as {
+          localWorkingDirectory?: string | null;
+          error?: string;
+        };
+        if (!response.ok) {
+          return {
+            ok: false,
+            error: data.error ?? `更新个人群工作目录失败 (${response.status})`,
+          };
+        }
+        const nextDir = data.localWorkingDirectory ?? undefined;
+        set((state) => {
+          if (!state.store) return state;
+          return {
+            store: {
+              ...state.store,
+              rooms: state.store.rooms.map((r) =>
+                r.id === roomId ? { ...r, myLocalWorkingDirectory: nextDir } : r
+              ),
+            },
+          };
+        });
+        return { ok: true, localWorkingDirectory: data.localWorkingDirectory ?? null };
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : "更新个人群工作目录失败",
+        };
       }
     },
 
@@ -857,7 +903,11 @@ export function createChatSlice(set: WorkbenchSet, get: WorkbenchGet) {
           return {
             store: {
               ...state.store,
-              rooms: state.store.rooms.map((r) => (r.id === updated.id ? updated : r)),
+              rooms: state.store.rooms.map((r) =>
+                r.id === updated.id
+                  ? { ...updated, myLocalWorkingDirectory: r.myLocalWorkingDirectory }
+                  : r
+              ),
             },
           };
         });
@@ -894,7 +944,11 @@ export function createChatSlice(set: WorkbenchSet, get: WorkbenchGet) {
           return {
             store: {
               ...state.store,
-              rooms: state.store.rooms.map((r) => (r.id === updated.id ? updated : r)),
+              rooms: state.store.rooms.map((r) =>
+                r.id === updated.id
+                  ? { ...updated, myLocalWorkingDirectory: r.myLocalWorkingDirectory }
+                  : r
+              ),
             },
           };
         });
@@ -1530,6 +1584,12 @@ export function createChatSlice(set: WorkbenchSet, get: WorkbenchGet) {
       workspaceId: string;
       customInstructions?: string;
     }): Promise<boolean> => {
+      const agentSessionTargetKey =
+        scopeType === "agent_chat" &&
+        !scopeId.startsWith("custom:") &&
+        !scopeId.startsWith("runtime:")
+          ? (get().store?.agentChatSessions?.find((s) => s.id === scopeId)?.targetKey ?? scopeId)
+          : scopeId;
       const scopeKey =
         scopeType === "room"
           ? `room:${scopeId}`
@@ -1538,7 +1598,7 @@ export function createChatSlice(set: WorkbenchSet, get: WorkbenchGet) {
             : scopeType === "task_session"
               ? `task-session:${scopeId}`
               : scopeType === "agent_chat"
-                ? `agent-chat:${scopeId}`
+                ? `agent-chat:${agentSessionTargetKey}`
                 : `secretary:${workspaceId}`;
       const { scopePrefs, effectiveConnectors, modelOverride } = resolveExecutionContext(
         scopeKey,
@@ -1616,5 +1676,19 @@ export function createChatSlice(set: WorkbenchSet, get: WorkbenchGet) {
       set((state) => ({
         commandNoticeByScope: { ...state.commandNoticeByScope, [scopeKey]: null },
       })),
+
+    deleteRoomThread: async (roomId: string, threadId: string): Promise<boolean> => {
+      try {
+        const response = await fetch(
+          `/api/rooms/${encodeURIComponent(roomId)}/threads/${encodeURIComponent(threadId)}`,
+          { method: "DELETE" }
+        );
+        if (!response.ok) return false;
+        pruneRoomThreadFromStore(set, get, roomId, threadId);
+        return true;
+      } catch {
+        return false;
+      }
+    },
   };
 }

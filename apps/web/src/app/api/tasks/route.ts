@@ -65,7 +65,7 @@ export async function POST(request: Request): Promise<NextResponse> {
       priority,
       dueDate: body.dueDate,
       assigneeUserId: body.assigneeUserId,
-      assigneeName: body.assigneeName || ctx.user.name,
+      assigneeName: body.assigneeName,
       actor: { name: ctx.user.name, initial: ctx.user.avatarText },
     });
 

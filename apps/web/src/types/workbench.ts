@@ -71,6 +71,7 @@ export interface Room {
   description?: string;
   announcement?: string;
   aiReplyMode?: RoomAiReplyMode;
+  myLocalWorkingDirectory?: string;
   members: RoomMember[];
   createdAt: string;
   updatedAt: string;
@@ -102,6 +103,7 @@ export interface RoomTeamTaskItem {
   avatarText?: string;
   avatarTone?: RoomMember["avatarTone"];
   runtimeId?: string;
+  workingDirectory?: string;
   scopeKey: string;
   status: RoomTeamTaskStatus;
   statusSummary?: string;
@@ -132,6 +134,7 @@ export interface RoomThreadItem {
   avatarText?: string;
   avatarTone?: RoomMember["avatarTone"];
   runtimeId?: string;
+  workingDirectory?: string;
   scopeKey: string;
   teamMembers?: TeamMemberSnapshot[];
   teamPhase?: TeamPhase;
@@ -223,6 +226,7 @@ export interface CustomAgentItem {
 
 export interface AgentChatMessageItem {
   id: string;
+  sessionId?: string;
   workspaceId: string;
   targetKey: string;
   senderId: string;
@@ -235,6 +239,18 @@ export interface AgentChatMessageItem {
   toolCalls?: ToolCallTrace[];
   modelLabel?: string;
   createdAt: string;
+}
+
+export interface AgentChatSession {
+  id: string;
+  workspaceId: string;
+  userId?: string;
+  targetKey: string;
+  title: string;
+  workingDirectory?: string;
+  messages: AgentChatMessageItem[];
+  createdAt: string;
+  updatedAt: string;
 }
 
 export interface SecretaryModelOverride {
@@ -372,6 +388,7 @@ export interface TaskSession {
   workspaceId: string;
   createdByUserId?: string;
   title: string;
+  agentId?: string;
   agentName: string;
   modelLabel?: string;
   runtimeId?: string;
@@ -420,6 +437,7 @@ export interface LocalStoreData {
   runtimeMachines: RuntimeMachineItem[];
   runtimeTokens: RuntimeTokenItem[];
   agents?: CustomAgentItem[];
+  agentChatSessions?: AgentChatSession[];
   agentChatMessagesByTarget?: Record<string, AgentChatMessageItem[]>;
   files?: WorkspaceFileItem[];
   membersByWorkspace?: Record<string, WorkspaceMemberItem[]>;

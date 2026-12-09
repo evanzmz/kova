@@ -13,6 +13,7 @@ mkdir -p \
   /kova/workspace/uploads \
   /kova/workspace/artifacts \
   /kova/workspace/rooms \
+  /kova/workspace/tasks \
   /kova/workspace/agents \
   /kova/workspace/skills \
   /work

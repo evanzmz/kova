@@ -20,6 +20,7 @@ export interface KovaToolContext {
   workspaceId?: string;
   scopeType?: string;
   scopeId?: string;
+  roomId?: string;
   taskId?: string;
   enabledConnectorIds?: string[];
   userVolumeDir: string;

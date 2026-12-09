@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { and, asc, eq, inArray } from "drizzle-orm";
 import { db } from "@/db";
 import { agents, roomMessages, rooms, users, workspaceMembers, workspaces } from "@/db/schema";
+import { initRoomCloudDirectory } from "@/server/agent/working-directory";
 import { invalidateUserAuthCache } from "@/server/domains/auth/authz-cache";
 import type { AuthUser, WorkspaceMemberItem, WorkspaceRole } from "@kova/protocol";
 import type { ChatMessageItem, Room, RoomMember, Workspace } from "@/types/workbench";
@@ -226,6 +227,7 @@ export async function createWorkspaceRecord(input: {
   });
 
   await invalidateUserAuthCache(input.ownerUser.id);
+  void initRoomCloudDirectory(id, roomId);
 
   const nowIso = now.toISOString();
   return {

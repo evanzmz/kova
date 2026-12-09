@@ -166,7 +166,7 @@ export async function runCliDriver(
     return {
       content: "",
       toolCalls: [],
-      error: `本地工作目录不存在（${cwd}），请使用 --cwd <有效目录> 重新运行 kova-runtime connect`,
+      error: `工作目录不存在（${cwd}），请检查目录是否存在或在界面重新选择工作目录`,
     };
   }
 

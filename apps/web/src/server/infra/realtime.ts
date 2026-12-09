@@ -1,5 +1,6 @@
+import { randomUUID } from "node:crypto";
 import { createRedisSubscriber, getRedis } from "@/server/infra/redis";
-import type { ThinkingLevel } from "@kova/protocol";
+import type { DaemonDirectoryBrowseResponse, ThinkingLevel } from "@kova/protocol";
 import { DEFAULT_LOCAL_USER_ID } from "@kova/storage";
 import type {
   ActiveRunSnapshot,
@@ -13,6 +14,7 @@ const ACTIVE_RUNS_HASH = "kova:active-runs";
 const ABORT_CHANNEL_PREFIX = "kova:abort:";
 const RUNTIME_HB_PREFIX = "kova:runtime:hb:";
 const DAEMON_CHANNEL_PREFIX = "kova:daemon:";
+const DAEMON_FS_RES_CHANNEL_PREFIX = "kova:daemon-fs-res:";
 const ROOM_QUEUE_PREFIX = "kova:room-queue:";
 const RUN_LOCK_TTL_SECONDS = 300;
 const RUNTIME_HB_TTL_SECONDS = 45;
@@ -283,6 +285,90 @@ export async function subscribeDaemonEvents(
       subscriber.disconnect();
     }
   };
+}
+
+export async function publishDaemonFsResult(
+  requestId: string,
+  result: DaemonDirectoryBrowseResponse
+): Promise<void> {
+  await getRedis().publish(`${DAEMON_FS_RES_CHANNEL_PREFIX}${requestId}`, JSON.stringify(result));
+}
+
+export async function requestDaemonDirectoryBrowse(
+  machineId: string,
+  payload: {
+    path?: string;
+    action?: "list" | "mkdir";
+    folderName?: string;
+  },
+  timeoutMs = 3500
+): Promise<DaemonDirectoryBrowseResponse> {
+  const requestId = randomUUID();
+  const channel = `${DAEMON_FS_RES_CHANNEL_PREFIX}${requestId}`;
+  const subscriber = createRedisSubscriber();
+
+  return new Promise<DaemonDirectoryBrowseResponse>((resolve, reject) => {
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const cleanup = async (): Promise<void> => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      try {
+        await subscriber.unsubscribe(channel);
+      } catch {
+        // Ignore cleanup errors
+      } finally {
+        subscriber.disconnect();
+      }
+    };
+
+    const finish = (err: Error | null, value?: DaemonDirectoryBrowseResponse): void => {
+      if (settled) return;
+      settled = true;
+      void cleanup().finally(() => {
+        if (err) reject(err);
+        else resolve(value!);
+      });
+    };
+
+    subscriber.on("message", (receivedChannel, raw) => {
+      if (receivedChannel !== channel) return;
+      try {
+        finish(null, JSON.parse(raw) as DaemonDirectoryBrowseResponse);
+      } catch {
+        finish(new Error("目录探测响应格式无效"));
+      }
+    });
+
+    subscriber.on("error", (err) => {
+      finish(err instanceof Error ? err : new Error("Redis 订阅失败"));
+    });
+
+    void subscriber
+      .subscribe(channel)
+      .then(() => {
+        timer = setTimeout(() => {
+          finish(
+            new Error(
+              "本地节点响应超时：请确认本地 kova-runtime 已更新到最新版本并保持在线，或直接手动输入目录路径。"
+            )
+          );
+        }, timeoutMs);
+        return publishDaemonEvent(machineId, {
+          type: "fs_list",
+          requestId,
+          ...(payload.path ? { path: payload.path } : {}),
+          ...(payload.action ? { action: payload.action } : {}),
+          ...(payload.folderName ? { folderName: payload.folderName } : {}),
+        });
+      })
+      .catch((err) => {
+        finish(err instanceof Error ? err : new Error("订阅目录探测通道失败"));
+      });
+  });
 }
 
 const TEAM_RECONCILE_LOCK_PREFIX = "kova:team-reconcile:";

@@ -3,8 +3,15 @@
 import {
   AlertCircleIcon,
   BotIcon,
+  CheckIcon,
+  ChevronDownIcon,
   EllipsisIcon,
+  FolderGit2Icon,
+  FolderIcon,
+  HistoryIcon,
   LaptopIcon,
+  LockIcon,
+  PlusIcon,
   RotateCcwIcon,
   SettingsIcon,
   Share2Icon,
@@ -30,6 +37,7 @@ import { Menu, MenuItem, MenuPopup, MenuTrigger } from "@/components/ui/menu";
 import { MessageAttachments } from "@/features/files/message-attachments";
 import { AgentPromptBar } from "@/features/prompt-bar/agent-prompt-bar";
 import { PromptStatusBanners } from "@/features/prompt-bar/prompt-status-banners";
+import { LocalDirectoryPickerDialog } from "@/features/runtimes/local-directory-picker-dialog";
 import { formatDatePillLabel, formatMessageTime, getDayKey } from "@/lib/time-utils";
 import { cn } from "@/lib/utils";
 import type { StreamingDraftState } from "@/stores/workbench-store";
@@ -42,6 +50,7 @@ import type {
 } from "@kova/protocol";
 import type {
   AgentChatMessageItem,
+  AgentChatSession,
   AgentRuntimeItem,
   CustomAgentItem,
   RuntimeMachineItem,
@@ -78,7 +87,10 @@ interface AgentChatPanelProps {
   customAgent?: CustomAgentItem;
   runtime?: AgentRuntimeItem;
   machine?: RuntimeMachineItem;
+  ownedLocalMachines?: RuntimeMachineItem[];
   messages: AgentChatMessageItem[];
+  sessions?: AgentChatSession[];
+  activeSession?: AgentChatSession | null;
   streaming: StreamingDraftState | null;
   errorBanner: string | null;
   commandNotice: { tone: "info" | "error"; text: string } | null;
@@ -101,6 +113,15 @@ interface AgentChatPanelProps {
   onDismissNotice: () => void;
   onSendMessage: (content: string, attachmentFileIds?: string[]) => Promise<void>;
   onAbortStreaming: () => void;
+  onCreateNewSession?: () => Promise<void>;
+  onSelectSession?: (sessionId: string) => void;
+  onUpdateSessionWorkingDirectory?: (
+    sessionId: string,
+    workingDirectory: string | null
+  ) => Promise<{ ok: boolean; error?: string }>;
+  onSwitchWorkingDirectoryNewSession?: (
+    workingDirectory: string | null
+  ) => Promise<{ ok: boolean; error?: string }>;
   onResetConversation: () => Promise<void>;
   onDeleteCustomAgent?: () => Promise<void>;
   onRequestAgentShare?: (agentId: string) => Promise<{ ok: boolean; error?: string }>;
@@ -117,7 +138,10 @@ export function AgentChatPanel({
   customAgent,
   runtime,
   machine,
+  ownedLocalMachines = [],
   messages,
+  sessions = [],
+  activeSession = null,
   streaming,
   errorBanner,
   commandNotice,
@@ -133,15 +157,21 @@ export function AgentChatPanel({
   onDismissNotice,
   onSendMessage,
   onAbortStreaming,
+  onCreateNewSession,
+  onSelectSession,
+  onUpdateSessionWorkingDirectory,
+  onSwitchWorkingDirectoryNewSession,
   onResetConversation,
   onDeleteCustomAgent,
   onRequestAgentShare,
   onUnshareAgent,
   onOpenSettingsTab,
 }: AgentChatPanelProps): ReactElement {
+  const [creatingSession, setCreatingSession] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [shareBusy, setShareBusy] = useState(false);
   const [shareNotice, setShareNotice] = useState<string | null>(null);
+  const [dirPickerOpen, setDirPickerOpen] = useState(false);
 
   const isLocalRuntime = targetKind === "runtime";
   const isCustomCreator = Boolean(
@@ -170,6 +200,24 @@ export function AgentChatPanel({
   const hasConfiguredProvider =
     isLocalRuntime || providers.some((p) => p.enabled && p.models.length > 0);
   const isBusy = Boolean(streaming);
+  const isDirectoryLocked = messages.length > 0 || isBusy;
+  const defaultLocalHintPath = activeSession
+    ? `~/.kova/workspaces/${workspace.id}/agent-chats/${activeSession.id}`
+    : `~/.kova/workspaces/${workspace.id}/agent-chats/<新会话>`;
+  const currentLocalDir = activeSession?.workingDirectory ?? null;
+  const isCustomLocalDir = Boolean(
+    currentLocalDir && !currentLocalDir.startsWith("~/.kova/workspaces/")
+  );
+  const displayLocalDir = currentLocalDir || defaultLocalHintPath;
+  const compactLocalDirLabel = isCustomLocalDir
+    ? displayLocalDir.split("/").filter(Boolean).slice(-2).join("/") || displayLocalDir
+    : "自动隔离目录";
+  const canSwitchLocalDir = Boolean(
+    isLocalRuntime &&
+    (!machine?.ownerUserId || !currentUserId || machine.ownerUserId === currentUserId)
+  );
+  const pickerMachines =
+    ownedLocalMachines.length > 0 ? ownedLocalMachines : machine ? [machine] : [];
 
   const displayName = isLocalRuntime
     ? (runtime?.displayName ?? "本地智能体")
@@ -183,7 +231,8 @@ export function AgentChatPanel({
       ? `${runtime.displayName}${machine ? ` · ${machine.name}` : ""}`
       : null;
 
-  const layoutKey = `${targetKey}:${messages.length}:${streaming?.content.length ?? 0}:${streaming?.thinking?.length ?? 0}:${streaming?.toolCalls.length ?? 0}`;
+  const activeSessionKey = activeSession?.id ?? "latest";
+  const layoutKey = `${targetKey}:${activeSessionKey}:${messages.length}:${streaming?.content.length ?? 0}:${streaming?.thinking?.length ?? 0}:${streaming?.toolCalls.length ?? 0}`;
   const scroll = useChatScroll({
     itemCount: messages.length + (streaming ? 1 : 0),
     layoutKey,
@@ -192,7 +241,17 @@ export function AgentChatPanel({
   useEffect(() => {
     scroll.resetScroll(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [targetKey]);
+  }, [targetKey, activeSessionKey]);
+
+  const handleCreateNewSession = async (): Promise<void> => {
+    if (!onCreateNewSession || isBusy || creatingSession) return;
+    setCreatingSession(true);
+    try {
+      await onCreateNewSession();
+    } finally {
+      setCreatingSession(false);
+    }
+  };
 
   const handleReset = async (): Promise<void> => {
     if (isBusy || resetting) return;
@@ -276,9 +335,44 @@ export function AgentChatPanel({
               )}
             </div>
           )}
+          {activeSession && (
+            <span
+              className="hidden max-w-[200px] truncate text-xs text-muted-foreground md:inline"
+              title={activeSession.title}
+            >
+              · {activeSession.title}
+            </span>
+          )}
+          {isLocalRuntime && (
+            <button
+              type="button"
+              disabled={!canSwitchLocalDir || isBusy}
+              onClick={() => setDirPickerOpen(true)}
+              title={
+                !canSwitchLocalDir
+                  ? `工作目录：${displayLocalDir}（仅节点绑定人可切换）`
+                  : isDirectoryLocked
+                    ? `工作目录已锁定：${displayLocalDir}（点击更换将新建会话）`
+                    : `当前工作目录：${displayLocalDir}（点击切换）`
+              }
+              className="hidden max-w-[210px] items-center gap-1 rounded-md border border-border/80 bg-muted/35 px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:border-foreground/30 hover:bg-accent/50 hover:text-foreground disabled:pointer-events-none disabled:opacity-60 lg:inline-flex"
+            >
+              {isDirectoryLocked ? (
+                <LockIcon aria-hidden="true" className="size-3 shrink-0" />
+              ) : isCustomLocalDir ? (
+                <FolderGit2Icon aria-hidden="true" className="size-3 shrink-0 text-emerald-600" />
+              ) : (
+                <FolderIcon aria-hidden="true" className="size-3 shrink-0" />
+              )}
+              <span className="truncate font-mono">{compactLocalDirLabel}</span>
+              {canSwitchLocalDir && (
+                <ChevronDownIcon aria-hidden="true" className="size-3 shrink-0 opacity-70" />
+              )}
+            </button>
+          )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex shrink-0 items-center gap-1.5">
           {shareNotice && (
             <span className="hidden text-[11px] text-muted-foreground md:inline">
               {shareNotice}
@@ -302,6 +396,49 @@ export function AgentChatPanel({
             >
               <Share2Icon aria-hidden="true" className="size-3" />
               <span>申请分享</span>
+            </Button>
+          )}
+          {sessions.length > 1 && onSelectSession && (
+            <Menu>
+              <MenuTrigger
+                render={
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    disabled={isBusy}
+                    title="切换历史会话"
+                    className="h-7 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+                  />
+                }
+              >
+                <HistoryIcon aria-hidden="true" className="size-3.5" />
+                <span className="hidden sm:inline">会话 ({sessions.length})</span>
+              </MenuTrigger>
+              <MenuPopup align="end" className="w-60">
+                {sessions.map((sess) => (
+                  <MenuItem key={sess.id} closeOnClick onClick={() => onSelectSession(sess.id)}>
+                    <span className="min-w-0 flex-1 truncate">{sess.title}</span>
+                    {activeSession?.id === sess.id && (
+                      <CheckIcon aria-hidden="true" className="size-3.5 shrink-0" />
+                    )}
+                  </MenuItem>
+                ))}
+              </MenuPopup>
+            </Menu>
+          )}
+          {onCreateNewSession && (
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              disabled={isBusy || creatingSession}
+              onClick={() => void handleCreateNewSession()}
+              className="h-7 gap-1 px-2.5 text-xs"
+              title="保存当前对话并开始新的会话"
+            >
+              <PlusIcon aria-hidden="true" className="size-3.5" />
+              <span>新建会话</span>
             </Button>
           )}
           {messages.length > 0 && (
@@ -445,10 +582,55 @@ export function AgentChatPanel({
               <h2 className="text-lg font-medium tracking-tight text-foreground">{displayName}</h2>
               <p className="mt-1 max-w-md text-xs leading-relaxed text-muted-foreground">
                 {isLocalRuntime
-                  ? `已直连本地 ${machine?.name ?? "主机"} 的 ${runtime?.displayName ?? "CLI"}${machine?.cwd ? `（工作目录：${machine.cwd}）` : ""}，可直接读写本地代码仓库或调用工作区工具。`
+                  ? `已直连本地 ${machine?.name ?? "主机"} 的 ${runtime?.displayName ?? "CLI"}，可直接读写指定本地代码仓库或调用工作区工具。`
                   : customAgent?.role ||
                     "已就绪，直接发送消息即可开始一对一对话，支持上传附件与调用工作区工具。"}
               </p>
+              {isLocalRuntime && (
+                <div className="mt-4 w-full max-w-md rounded-xl border border-border/80 bg-muted/20 p-3 text-left">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                      {isCustomLocalDir ? (
+                        <FolderGit2Icon
+                          aria-hidden="true"
+                          className="size-3.5 shrink-0 text-emerald-600"
+                        />
+                      ) : (
+                        <FolderIcon
+                          aria-hidden="true"
+                          className="size-3.5 shrink-0 text-muted-foreground"
+                        />
+                      )}
+                      <span>工作目录</span>
+                      <Badge variant="outline" className="h-4 px-1.5 text-[10px] font-normal">
+                        {isCustomLocalDir ? "自定义目录" : "自动隔离"}
+                      </Badge>
+                    </div>
+                    {canSwitchLocalDir && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        onClick={() => setDirPickerOpen(true)}
+                        className="h-6 px-2 text-[11px]"
+                      >
+                        选择工作目录
+                      </Button>
+                    )}
+                  </div>
+                  <p
+                    className="mt-1.5 truncate font-mono text-[11px] text-muted-foreground"
+                    title={displayLocalDir}
+                  >
+                    {displayLocalDir}
+                  </p>
+                  <p className="mt-1 text-[11px] text-muted-foreground/85">
+                    {isCustomLocalDir
+                      ? "发消息后将锁定此工作目录；如需切换目录可更换或新建会话。"
+                      : "未指定目录时将由 kova-runtime 按工作区与会话自动初始化隔离目录。"}
+                  </p>
+                </div>
+              )}
             </div>
           )}
 
@@ -647,6 +829,31 @@ export function AgentChatPanel({
           />
         </div>
       </div>
+
+      {isLocalRuntime && (
+        <LocalDirectoryPickerDialog
+          open={dirPickerOpen}
+          onOpenChange={setDirPickerOpen}
+          title={isDirectoryLocked ? "更换工作目录（将新建会话）" : "选择本地工作目录"}
+          machines={pickerMachines}
+          preferredMachineId={machine?.id}
+          currentPath={currentLocalDir}
+          defaultHintPath={defaultLocalHintPath}
+          isLockedSwitch={isDirectoryLocked}
+          onConfirm={async (workingDirectory) => {
+            if (isDirectoryLocked || !activeSession) {
+              if (onSwitchWorkingDirectoryNewSession) {
+                return onSwitchWorkingDirectoryNewSession(workingDirectory);
+              }
+              return { ok: false, error: "暂不支持新建会话切换目录" };
+            }
+            if (onUpdateSessionWorkingDirectory) {
+              return onUpdateSessionWorkingDirectory(activeSession.id, workingDirectory);
+            }
+            return { ok: false, error: "暂不支持修改当前会话工作目录" };
+          }}
+        />
+      )}
     </section>
   );
 }

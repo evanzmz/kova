@@ -14,6 +14,10 @@ import {
   BrainIcon,
   CheckIcon,
   ClipboardCheckIcon,
+  CloudIcon,
+  CopyIcon,
+  FolderGit2Icon,
+  FolderIcon,
   HistoryIcon,
   LaptopIcon,
   MegaphoneIcon,
@@ -50,6 +54,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Textarea } from "@/components/ui/textarea";
+import { LocalDirectoryPickerDialog } from "@/features/runtimes/local-directory-picker-dialog";
 import { TaskCreateDialog } from "@/features/tasks/task-create-dialog";
 import { TaskPriorityIcon } from "@/features/tasks/task-priority-badge";
 import { TaskStatusIcon } from "@/features/tasks/task-status-icon";
@@ -110,6 +115,9 @@ export interface RoomSidePanelProps {
     description?: string | null;
     announcement?: string | null;
     aiReplyMode?: RoomAiReplyMode;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  onUpdateMyRoomPreferences: (patch: {
+    localWorkingDirectory: string | null;
   }) => Promise<{ ok: boolean; error?: string }>;
   onResetRoom: () => Promise<void>;
   onDeleteRoom: () => Promise<{ ok: boolean; error?: string }>;
@@ -1376,6 +1384,7 @@ interface RoomSettingsViewProps {
   onMentionMember: (member: RoomMember) => void;
   onRemoveMember: (memberId: string) => Promise<{ ok: boolean; error?: string }>;
   onUpdateRoom: RoomSidePanelProps["onUpdateRoom"];
+  onUpdateMyRoomPreferences: RoomSidePanelProps["onUpdateMyRoomPreferences"];
   onResetRoom: () => Promise<void>;
   onDeleteRoom: () => Promise<{ ok: boolean; error?: string }>;
   onClose: () => void;
@@ -1393,6 +1402,7 @@ function RoomSettingsView({
   onMentionMember,
   onRemoveMember,
   onUpdateRoom,
+  onUpdateMyRoomPreferences,
   onResetRoom,
   onDeleteRoom,
   onClose,
@@ -1405,8 +1415,17 @@ function RoomSettingsView({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [feedback, setFeedback] = useState<{ tone: "info" | "error"; text: string } | null>(null);
+  const [dirPickerOpen, setDirPickerOpen] = useState(false);
+  const [copiedCloudDir, setCopiedCloudDir] = useState(false);
 
   const aiReplyMode: RoomAiReplyMode = room.aiReplyMode ?? "mention";
+  const cloudRoomDir = `/kova/workspace/rooms/${room.id}`;
+  const defaultLocalRoomDir = `~/.kova/workspaces/${room.workspaceId}/rooms/${room.id}`;
+  const hasCustomLocalDir = Boolean(room.myLocalWorkingDirectory?.trim());
+  const ownedLocalMachines = workspaceMachines.filter(
+    (m) =>
+      m.kind === "local" && (!m.ownerUserId || !currentUserId || m.ownerUserId === currentUserId)
+  );
 
   const handleSaveBasic = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
@@ -1561,6 +1580,131 @@ function RoomSettingsView({
         </div>
       </div>
 
+      {/* 工作目录与沙箱环境 */}
+      <div className="space-y-2.5 border-t pt-4">
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-xs font-medium text-foreground">工作目录与沙箱环境</span>
+          <span className="text-[10.5px] text-muted-foreground">云端共享 · 本地个人隔离</span>
+        </div>
+
+        {/* Cloud Room Directory */}
+        <div className="rounded-xl border border-border/80 bg-muted/20 p-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground">
+              <CloudIcon aria-hidden="true" className="size-3.5 text-sky-600 dark:text-sky-400" />
+              云端沙箱群目录
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                void navigator.clipboard?.writeText(cloudRoomDir);
+                setCopiedCloudDir(true);
+                setTimeout(() => setCopiedCloudDir(false), 1500);
+              }}
+              className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] text-muted-foreground hover:bg-accent hover:text-foreground"
+            >
+              {copiedCloudDir ? (
+                <>
+                  <CheckIcon aria-hidden="true" className="size-3 text-emerald-600" />
+                  <span>已复制</span>
+                </>
+              ) : (
+                <>
+                  <CopyIcon aria-hidden="true" className="size-3" />
+                  <span>复制路径</span>
+                </>
+              )}
+            </button>
+          </div>
+          <p
+            className="mt-1 truncate font-mono text-[11px] text-foreground/85"
+            title={cloudRoomDir}
+          >
+            {cloudRoomDir}
+          </p>
+          <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+            建群时自动初始化，群内云端智能体产生的代码改动、共享文件与交付产物默认存于此目录。
+          </p>
+        </div>
+
+        {/* Member-personal Local Directory for this Room */}
+        <div className="rounded-xl border border-border/80 bg-background/85 p-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground">
+              {hasCustomLocalDir ? (
+                <FolderGit2Icon aria-hidden="true" className="size-3.5 text-emerald-600" />
+              ) : (
+                <FolderIcon aria-hidden="true" className="size-3.5 text-muted-foreground" />
+              )}
+              我的本群本地目录
+            </span>
+            <div className="flex shrink-0 items-center gap-1">
+              {hasCustomLocalDir && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => {
+                    void onUpdateMyRoomPreferences({ localWorkingDirectory: null }).then((res) => {
+                      if (!res.ok) {
+                        setFeedback({ tone: "error", text: res.error ?? "恢复默认目录失败" });
+                      } else {
+                        setFeedback({ tone: "info", text: "已恢复使用默认本地隔离目录" });
+                      }
+                    });
+                  }}
+                  className="h-6 px-1.5 text-[11px] text-muted-foreground"
+                >
+                  恢复默认
+                </Button>
+              )}
+              <Button
+                type="button"
+                variant="outline"
+                size="xs"
+                onClick={() => setDirPickerOpen(true)}
+                className="h-6 px-2 text-[11px]"
+              >
+                {hasCustomLocalDir ? "更换目录" : "选择本地目录"}
+              </Button>
+            </div>
+          </div>
+          <p
+            className="mt-1 truncate font-mono text-[11px] text-foreground/85"
+            title={room.myLocalWorkingDirectory || defaultLocalRoomDir}
+          >
+            {room.myLocalWorkingDirectory || defaultLocalRoomDir}
+          </p>
+          <p className="mt-1 text-[11px] leading-relaxed text-muted-foreground">
+            {hasCustomLocalDir
+              ? "仅对您本人在此群或二级会话中调用本地 CLI 时生效，不会暴露或影响其他群成员。"
+              : "可选配置；未选择时将由本地 kova-runtime 自动初始化到工作区隔离目录下。"}
+          </p>
+        </div>
+      </div>
+
+      <LocalDirectoryPickerDialog
+        open={dirPickerOpen}
+        onOpenChange={setDirPickerOpen}
+        title="配置本群我的本地工作目录"
+        description="选择您在此群（及派生的二级会话）调用本地 CLI 节点时默认使用的本地代码仓库或文件夹。"
+        machines={ownedLocalMachines}
+        currentPath={room.myLocalWorkingDirectory ?? null}
+        defaultHintPath={defaultLocalRoomDir}
+        onConfirm={async (workingDirectory) => {
+          const res = await onUpdateMyRoomPreferences({ localWorkingDirectory: workingDirectory });
+          if (res.ok) {
+            setFeedback({
+              tone: "info",
+              text: workingDirectory
+                ? `已绑定本群本地工作目录：${workingDirectory}`
+                : "已恢复使用默认本地隔离目录",
+            });
+          }
+          return res;
+        }}
+      />
+
       {/* 原群空间概览内容：置顶公告摘要、群内智能体与协作成员 */}
       <RoomSettingsOverviewSection
         room={room}
@@ -1692,6 +1836,7 @@ export function RoomSidePanel({
   onJumpToMessage,
   onMentionMember,
   onUpdateRoom,
+  onUpdateMyRoomPreferences,
   onResetRoom,
   onDeleteRoom,
   onAddMember,
@@ -1824,6 +1969,7 @@ export function RoomSidePanel({
             onMentionMember={onMentionMember}
             onRemoveMember={onRemoveMember}
             onUpdateRoom={onUpdateRoom}
+            onUpdateMyRoomPreferences={onUpdateMyRoomPreferences}
             onResetRoom={onResetRoom}
             onDeleteRoom={onDeleteRoom}
             onClose={onClose}
@@ -1837,6 +1983,8 @@ export function RoomSidePanel({
         status={createStatus}
         onStatusChange={setCreateStatus}
         defaultAssigneeName={defaultAssigneeName}
+        currentUserId={currentUserId}
+        workspaceMembers={workspaceMembers}
         roomName={room.name}
         onCreateTask={(input) => onCreateTask({ ...input, roomId: room.id })}
       />

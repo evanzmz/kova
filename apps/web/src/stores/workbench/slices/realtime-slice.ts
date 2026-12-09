@@ -1,5 +1,10 @@
 import type { ActiveRunSnapshot, WorkbenchRealtimeEvent } from "@/types/realtime";
 import {
+  pruneAgentChatSessionFromStore,
+  pruneRoomThreadFromStore,
+  pruneTaskSessionFromStore,
+} from "../session-cleanup";
+import {
   activeAgentChatAbortControllers,
   activeRoomAbortControllers,
   activeRoomTeamTaskAbortControllers,
@@ -216,7 +221,11 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
             store: {
               ...state.store,
               rooms: exists
-                ? state.store.rooms.map((r) => (r.id === event.room.id ? event.room : r))
+                ? state.store.rooms.map((r) =>
+                    r.id === event.room.id
+                      ? { ...event.room, myLocalWorkingDirectory: r.myLocalWorkingDirectory }
+                      : r
+                  )
                 : [...state.store.rooms, event.room],
               messagesByRoom: exists
                 ? state.store.messagesByRoom
@@ -236,6 +245,26 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
       case "room_deleted":
         removeRoomFromLocalState(event.roomId);
         break;
+
+      case "room_user_preference_updated": {
+        const currentUser = get().currentUser;
+        if (currentUser && event.userId !== currentUser.id) {
+          break;
+        }
+        set((state) => {
+          if (!state.store) return state;
+          const nextDir = event.localWorkingDirectory ?? undefined;
+          return {
+            store: {
+              ...state.store,
+              rooms: state.store.rooms.map((r) =>
+                r.id === event.roomId ? { ...r, myLocalWorkingDirectory: nextDir } : r
+              ),
+            },
+          };
+        });
+        break;
+      }
 
       case "room_reset": {
         const resetThreadTabs = get().tabs.filter(
@@ -467,6 +496,10 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
             },
           };
         });
+        break;
+
+      case "room_thread_deleted":
+        pruneRoomThreadFromStore(set, get, event.roomId, event.threadId);
         break;
 
       case "room_thread_message_added":
@@ -815,6 +848,10 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
             },
           };
         });
+        break;
+
+      case "task_session_deleted":
+        pruneTaskSessionFromStore(set, get, event.sessionId);
         break;
 
       case "task_session_message_added":
@@ -1176,18 +1213,57 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
             store: {
               ...state.store,
               agents: (state.store.agents ?? []).filter((a) => a.id !== event.agentId),
+              agentChatSessions: (state.store.agentChatSessions ?? []).filter(
+                (s) => s.targetKey !== `custom:${event.agentId}`
+              ),
               agentChatMessagesByTarget: nextMessages,
             },
           };
         });
         break;
 
-      case "agent_chat_reset":
+      case "agent_chat_session_created":
+      case "agent_chat_session_updated":
         set((state) => {
           if (!state.store) return state;
+          const existingList = state.store.agentChatSessions ?? [];
+          const prev = existingList.find((s) => s.id === event.session.id);
+          const mergedMessages =
+            event.session.messages.length > 0 ? event.session.messages : (prev?.messages ?? []);
+          const nextSessions = [
+            { ...event.session, messages: mergedMessages },
+            ...existingList.filter((s) => s.id !== event.session.id),
+          ].sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
           return {
             store: {
               ...state.store,
+              agentChatSessions: nextSessions,
+            },
+          };
+        });
+        break;
+
+      case "agent_chat_session_deleted":
+        pruneAgentChatSessionFromStore(set, event.targetKey, event.sessionId);
+        break;
+
+      case "agent_chat_reset":
+        set((state) => {
+          if (!state.store) return state;
+          const nextSessions = (state.store.agentChatSessions ?? []).map((sess) => {
+            if (event.sessionId) {
+              return sess.id === event.sessionId
+                ? { ...sess, title: "新对话", messages: [] }
+                : sess;
+            }
+            return sess.targetKey === event.targetKey
+              ? { ...sess, title: "新对话", messages: [] }
+              : sess;
+          });
+          return {
+            store: {
+              ...state.store,
+              agentChatSessions: nextSessions,
               agentChatMessagesByTarget: {
                 ...(state.store.agentChatMessagesByTarget ?? {}),
                 [event.targetKey]: [],
@@ -1201,11 +1277,36 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
       case "agent_chat_message_added":
         set((state) => {
           if (!state.store) return state;
+          const targetSessionId = event.sessionId ?? event.message.sessionId;
+          const existingSessions = state.store.agentChatSessions ?? [];
+          const hasTargetSession =
+            Boolean(targetSessionId) && existingSessions.some((s) => s.id === targetSessionId);
+          const nextSessions = hasTargetSession
+            ? existingSessions
+                .map((sess) => {
+                  if (sess.id !== targetSessionId) return sess;
+                  if (sess.messages.some((m) => m.id === event.message.id)) return sess;
+                  return {
+                    ...sess,
+                    messages: [...sess.messages, event.message],
+                    updatedAt: event.message.createdAt,
+                  };
+                })
+                .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
+            : existingSessions;
           const existing = state.store.agentChatMessagesByTarget?.[event.targetKey] ?? [];
-          if (existing.some((m) => m.id === event.message.id)) return state;
+          if (existing.some((m) => m.id === event.message.id)) {
+            return {
+              store: {
+                ...state.store,
+                agentChatSessions: nextSessions,
+              },
+            };
+          }
           return {
             store: {
               ...state.store,
+              agentChatSessions: nextSessions,
               agentChatMessagesByTarget: {
                 ...(state.store.agentChatMessagesByTarget ?? {}),
                 [event.targetKey]: [...existing, event.message],
@@ -1215,28 +1316,31 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
         });
         break;
 
-      case "agent_chat_stream_start":
-        if (activeAgentChatAbortControllers.has(event.targetKey)) break;
+      case "agent_chat_stream_start": {
+        const streamKey = event.sessionId ?? `pending:${event.targetKey}`;
+        if (activeAgentChatAbortControllers.has(streamKey)) break;
         set((state) => ({
           errorByAgentChat: { ...state.errorByAgentChat, [event.targetKey]: null },
           streamingByAgentChat: {
             ...state.streamingByAgentChat,
-            [event.targetKey]: {
+            [streamKey]: {
               agentName: event.agentName,
               agentHandle: event.agentHandle,
               modelLabel: event.modelLabel,
-              content: state.streamingByAgentChat[event.targetKey]?.content ?? "",
-              thinking: state.streamingByAgentChat[event.targetKey]?.thinking ?? "",
-              toolCalls: state.streamingByAgentChat[event.targetKey]?.toolCalls ?? [],
+              content: state.streamingByAgentChat[streamKey]?.content ?? "",
+              thinking: state.streamingByAgentChat[streamKey]?.thinking ?? "",
+              toolCalls: state.streamingByAgentChat[streamKey]?.toolCalls ?? [],
             },
           },
         }));
         break;
+      }
 
-      case "agent_chat_stream_delta":
-        if (activeAgentChatAbortControllers.has(event.targetKey)) break;
+      case "agent_chat_stream_delta": {
+        const streamKey = event.sessionId ?? `pending:${event.targetKey}`;
+        if (activeAgentChatAbortControllers.has(streamKey)) break;
         set((state) => {
-          const current = state.streamingByAgentChat[event.targetKey] ?? {
+          const current = state.streamingByAgentChat[streamKey] ?? {
             agentName: "智能体",
             agentHandle: "agent",
             content: "",
@@ -1246,7 +1350,7 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
           return {
             streamingByAgentChat: {
               ...state.streamingByAgentChat,
-              [event.targetKey]: {
+              [streamKey]: {
                 ...current,
                 content: current.content + event.text,
                 toolCalls: event.text.trim()
@@ -1257,11 +1361,13 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
           };
         });
         break;
+      }
 
-      case "agent_chat_stream_thinking":
-        if (activeAgentChatAbortControllers.has(event.targetKey)) break;
+      case "agent_chat_stream_thinking": {
+        const streamKey = event.sessionId ?? `pending:${event.targetKey}`;
+        if (activeAgentChatAbortControllers.has(streamKey)) break;
         set((state) => {
-          const current = state.streamingByAgentChat[event.targetKey] ?? {
+          const current = state.streamingByAgentChat[streamKey] ?? {
             agentName: "智能体",
             agentHandle: "agent",
             content: "",
@@ -1271,7 +1377,7 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
           return {
             streamingByAgentChat: {
               ...state.streamingByAgentChat,
-              [event.targetKey]: {
+              [streamKey]: {
                 ...current,
                 thinking: (current.thinking ?? "") + event.text,
                 toolCalls: appendThinkingToTrace(current.toolCalls, event.text),
@@ -1280,11 +1386,13 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
           };
         });
         break;
+      }
 
-      case "agent_chat_stream_tool":
-        if (activeAgentChatAbortControllers.has(event.targetKey)) break;
+      case "agent_chat_stream_tool": {
+        const streamKey = event.sessionId ?? `pending:${event.targetKey}`;
+        if (activeAgentChatAbortControllers.has(streamKey)) break;
         set((state) => {
-          const current = state.streamingByAgentChat[event.targetKey] ?? {
+          const current = state.streamingByAgentChat[streamKey] ?? {
             agentName: "智能体",
             agentHandle: "agent",
             content: "",
@@ -1293,7 +1401,7 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
           return {
             streamingByAgentChat: {
               ...state.streamingByAgentChat,
-              [event.targetKey]: {
+              [streamKey]: {
                 ...current,
                 toolCalls: upsertToolCallTrace(current.toolCalls, event.trace),
               },
@@ -1301,12 +1409,15 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
           };
         });
         break;
+      }
 
-      case "agent_chat_stream_end":
-        if (activeAgentChatAbortControllers.has(event.targetKey)) break;
+      case "agent_chat_stream_end": {
+        const streamKey = event.sessionId ?? `pending:${event.targetKey}`;
+        if (activeAgentChatAbortControllers.has(streamKey)) break;
         set((state) => {
           const nextStreaming = { ...state.streamingByAgentChat };
-          delete nextStreaming[event.targetKey];
+          delete nextStreaming[streamKey];
+          delete nextStreaming[`pending:${event.targetKey}`];
           return {
             streamingByAgentChat: nextStreaming,
             errorByAgentChat: event.error
@@ -1315,6 +1426,7 @@ export function createRealtimeSlice(set: WorkbenchSet, get: WorkbenchGet) {
           };
         });
         break;
+      }
     }
   };
 

@@ -2,7 +2,11 @@ import { NextResponse } from "next/server";
 import { getLocalCliDisplayName } from "@kova/protocol";
 import { makeLocalRuntimeSessionKey } from "@/server/agent/local-bridge";
 import { updateHarnessSessionMeta } from "@/server/agent/sessions-repo";
-import { appendAgentChatMessage, getAgentRecord } from "@/server/domains/agents/repo";
+import {
+  appendAgentChatMessage,
+  getAgentChatSessionMeta,
+  getAgentRecord,
+} from "@/server/domains/agents/repo";
 import { parseAgentChatTargetKey } from "@/server/domains/agents/service";
 import {
   bindFilesToContext,
@@ -26,7 +30,7 @@ import {
 } from "@/server/domains/runtimes";
 import { touchCloudSandboxActivity } from "@/server/domains/sandboxes/service";
 import { appendSecretaryMessage } from "@/server/domains/secretary/repo";
-import { appendTaskSessionMessage } from "@/server/domains/tasks/repo";
+import { appendTaskSessionMessage, getTaskSessionOwnerInfo } from "@/server/domains/tasks/repo";
 import { getDefaultMembers } from "@/server/domains/workbench/service";
 import { authenticateMachineDaemonRequest } from "@/server/infra/daemon-auth";
 import {
@@ -98,6 +102,7 @@ export async function POST(
 
     await updateHarnessSessionMeta(harnessSessionKey, {
       externalSessionId: body.externalSessionId,
+      workingDirectory: run.cwd,
       lastModelLabel: body.modelLabel,
       scopeType: run.scopeType,
       workspaceId: run.workspaceId,
@@ -116,11 +121,17 @@ export async function POST(
     const artifactAttachments = runArtifacts.map(toMessageAttachment);
 
     if (run.scopeType === "task_session") {
+      const activeTaskSession = await getTaskSessionOwnerInfo(run.scopeId);
+      if (!activeTaskSession) {
+        await releaseAgentRunLock(scopeKey);
+        return NextResponse.json({ ok: true, skippedDeleted: true });
+      }
       if (text || toolCalls.length > 0 || artifactAttachments.length > 0) {
+        const isCustomTaskAgent = Boolean(run.agentId && run.agentId !== "member-agent-kova");
         const agentMessage = await appendTaskSessionMessage(run.scopeId, {
-          senderId: `runtime-${run.runtimeId}`,
-          senderName: providerLabel,
-          senderHandle: run.provider,
+          senderId: isCustomTaskAgent && run.agentId ? run.agentId : `runtime-${run.runtimeId}`,
+          senderName: isCustomTaskAgent && run.agentName ? run.agentName : providerLabel,
+          senderHandle: isCustomTaskAgent && run.agentHandle ? run.agentHandle : run.provider,
           senderKind: "agent",
           content: text || "已完成执行。",
           thinking,
@@ -191,8 +202,17 @@ export async function POST(
         error: finalStatus === "failed" ? body.error || "执行失败" : undefined,
       });
     } else if (run.scopeType === "agent_chat") {
+      const sessionMeta = await getAgentChatSessionMeta(run.scopeId);
+      const isLegacyAgentChatScope =
+        run.scopeId.startsWith("custom:") || run.scopeId.startsWith("runtime:");
+      if (!sessionMeta && !isLegacyAgentChatScope) {
+        await releaseAgentRunLock(scopeKey);
+        return NextResponse.json({ ok: true, skippedDeleted: true });
+      }
+      const targetKey = sessionMeta?.targetKey ?? run.scopeId;
+      const sessionId = sessionMeta?.id;
       if (text || toolCalls.length > 0 || artifactAttachments.length > 0) {
-        const parsedTarget = parseAgentChatTargetKey(run.scopeId);
+        const parsedTarget = parseAgentChatTargetKey(targetKey);
         let senderId = `runtime-${run.runtimeId}`;
         let senderName = providerLabel;
         let senderHandle: string = run.provider;
@@ -207,9 +227,10 @@ export async function POST(
         }
 
         const saved = await appendAgentChatMessage({
+          sessionId,
           workspaceId: run.workspaceId,
           userId: run.userId,
-          targetKey: run.scopeId,
+          targetKey,
           senderId,
           senderName,
           senderHandle,
@@ -235,7 +256,8 @@ export async function POST(
           type: "agent_chat_message_added",
           workspaceId: run.workspaceId,
           userId: run.userId,
-          targetKey: run.scopeId,
+          targetKey,
+          sessionId: saved.sessionId ?? sessionId,
           message: saved,
         });
       }
@@ -245,14 +267,15 @@ export async function POST(
         type: "agent_chat_stream_end",
         workspaceId: run.workspaceId,
         userId: run.userId,
-        targetKey: run.scopeId,
+        targetKey,
+        sessionId,
         error: finalStatus === "failed" ? body.error || "执行失败" : undefined,
       });
     } else if (run.scopeType === "room_team_task") {
       const teamTask = await getRoomTeamTaskRecord(run.scopeId);
-      if (teamTask) {
-        const parentThread = await getRoomThreadRecord(teamTask.threadId);
-        const threadOwnerId = parentThread?.createdByUserId ?? run.userId;
+      const parentThread = teamTask ? await getRoomThreadRecord(teamTask.threadId) : null;
+      if (teamTask && parentThread) {
+        const threadOwnerId = parentThread.createdByUserId ?? run.userId;
         if (text || toolCalls.length > 0 || artifactAttachments.length > 0) {
           const workerMsg = await appendRoomThreadMessage(teamTask.threadId, {
             teamTaskId: teamTask.id,

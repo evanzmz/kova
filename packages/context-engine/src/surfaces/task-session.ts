@@ -5,7 +5,11 @@ import {
   estimateTokens,
   truncateToTokenBudget,
 } from "../budgeter";
-import { buildMcpToolGuidance, formatAttachmentsContextBlock } from "../mcp-guide";
+import {
+  buildMcpToolGuidance,
+  formatAttachmentsContextBlock,
+  formatWorkingDirectoryContract,
+} from "../mcp-guide";
 import type { CompiledContext, ContextBlock, TaskSessionContextInput } from "../types";
 
 /**
@@ -17,12 +21,30 @@ import type { CompiledContext, ContextBlock, TaskSessionContextInput } from "../
 export function compileTaskSessionContext(input: TaskSessionContextInput): CompiledContext {
   const { task } = input;
   const toolGuide = buildMcpToolGuidance("task_session", input.enabledConnectorIds);
+  const cwdContract = formatWorkingDirectoryContract({
+    workingDirectory: input.workingDirectory,
+  });
 
-  const systemPrompt = [
-    `你正在 Kova 任务「${task.code} · ${task.title}」(taskId: ${task.id}) 的专属执行会话中与用户协作。`,
+  const systemLines = [
+    input.agentName
+      ? `你是「${input.agentName}」${input.agentHandle ? `(@${input.agentHandle})` : ""}，正在 Kova 任务「${task.code} · ${task.title}」(taskId: ${task.id}) 的专属执行会话中受人类负责人指派协助完成本任务。`
+      : `你正在 Kova 任务「${task.code} · ${task.title}」(taskId: ${task.id}) 的专属执行会话中与用户协作。`,
+  ];
+  if (input.agentRole?.trim()) {
+    systemLines.push(`角色定位：${input.agentRole.trim()}`);
+  }
+  if (cwdContract) {
+    systemLines.push(cwdContract);
+  }
+  if (input.customSystemPrompt?.trim()) {
+    systemLines.push("", "专属指令：", input.customSystemPrompt.trim());
+  }
+  systemLines.push(
     "执行原则：紧密围绕任务目标落地交付；完成阶段性进展后，若开启了工作区协作工具，可按需更新任务状态、添加进展评论或输出交付文件到 artifacts。",
-    toolGuide,
-  ].join("\n");
+    "协作规则：任务负责人只能是工作区真人成员，若新建或修改任务负责人时，禁止把任务分派给 AI Agent。",
+    toolGuide
+  );
+  const systemPrompt = systemLines.join("\n");
 
   const blocks: ContextBlock[] = [
     {

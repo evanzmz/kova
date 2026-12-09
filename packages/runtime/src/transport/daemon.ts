@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import { getLocalCliDisplayName } from "@kova/protocol";
+import { getLocalCliDisplayName, type DaemonStreamEvent } from "@kova/protocol";
 import { runCliDriver } from "../drivers/index.js";
 import { probeLocalClisDetailed } from "../probe/index.js";
 import type {
@@ -11,6 +11,7 @@ import type {
   RuntimeDaemonKind,
   SavedRuntimeConfig,
 } from "../types.js";
+import { browseLocalDirectories, resolveExecutionCwd } from "./directories.js";
 
 export const CLI_VERSION = "0.2.0";
 const CONFIG_DIR = path.join(os.homedir(), ".kova");
@@ -292,9 +293,20 @@ export async function runDaemon(options: ConnectOptions): Promise<void> {
     let modelLabel: string | undefined;
 
     try {
+      const resolvedCwd = resolveExecutionCwd(run.cwd, cwd, kind);
+      if (!resolvedCwd.ok) {
+        log(`任务工作目录校验失败 run=${run.id}: ${resolvedCwd.error}`);
+        await postRunCompleteWithRetry(run.id, {
+          status: "failed",
+          agentName: providerLabel,
+          error: resolvedCwd.error,
+        });
+        return;
+      }
+
       const result = await runCliDriver(
         run,
-        cwd,
+        resolvedCwd.cwd,
         { serverUrl: server, runtimeToken: token, runToken: run.runToken, kind },
         controller.signal,
         {
@@ -419,8 +431,7 @@ export async function runDaemon(options: ConnectOptions): Promise<void> {
             }
             if (packet.event === "daemon") {
               try {
-                const payload = JSON.parse(packet.data) as
-                  { type: "run_available"; runId: string } | { type: "run_abort"; runId: string };
+                const payload = JSON.parse(packet.data) as DaemonStreamEvent;
                 if (payload.type === "run_available") {
                   void drainClaimQueue();
                 } else if (payload.type === "run_abort") {
@@ -429,6 +440,27 @@ export async function runDaemon(options: ConnectOptions): Promise<void> {
                     log(`收到停止信号，正在中断 run=${payload.runId}`);
                     active.abort();
                   }
+                } else if (payload.type === "fs_list" && payload.requestId && machineId) {
+                  void browseLocalDirectories({
+                    targetPath: payload.path,
+                    action: payload.action,
+                    folderName: payload.folderName,
+                    startupCwd: cwd,
+                  })
+                    .then((result) =>
+                      fetch(`${server}/api/daemon/fs-result`, {
+                        method: "POST",
+                        headers,
+                        body: JSON.stringify({
+                          machineId,
+                          requestId: payload.requestId,
+                          result,
+                        }),
+                      })
+                    )
+                    .catch(() => {
+                      // Best-effort directory browse callback
+                    });
                 }
               } catch {
                 // Ignore malformed payload

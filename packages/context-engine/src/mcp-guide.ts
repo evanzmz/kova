@@ -10,6 +10,28 @@ function formatAttachmentBytes(size: number): string {
   return `${(size / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+export function formatWorkingDirectoryContract(options: {
+  workingDirectory?: string;
+  isLocalRuntime?: boolean;
+  roomId?: string;
+}): string | null {
+  const dir = options.workingDirectory?.trim();
+  const lines: string[] = [];
+  if (dir) {
+    lines.push(
+      options.isLocalRuntime
+        ? `当前本地工作目录：${dir}（默认仅围绕当前工作目录读写与执行；如需同步共享成果给团队，请调用 workspace-files 工具写入 room / workspace / artifacts）。`
+        : `当前云端工作目录：${dir}（默认产生的文件、代码改动与资料请整理并保存在此工作目录或 artifacts 目录下）。`
+    );
+  }
+  if (options.roomId && options.isLocalRuntime) {
+    lines.push(
+      `本群云端共享目录路径为 /kova/workspace/rooms/${options.roomId}，可通过 kova_list_volume_files / kova_read_volume_file / kova_write_volume_file (scope="room") 读写群共享文件。`
+    );
+  }
+  return lines.length > 0 ? lines.join("\n") : null;
+}
+
 /**
  * Formats user-uploaded attachments into a crisp P1 block with exact sandbox paths & MCP args,
  * enabling both Cloud Harness Sandboxes (`read` / `/kova/workspace/uploads/...`) and local CLIs
@@ -20,17 +42,23 @@ export function formatAttachmentsContextBlock(attachments?: MessageAttachment[])
   const lines: string[] = [`[用户随本条消息上传的附件 · 共 ${attachments.length} 个]`];
   for (const att of attachments) {
     const uploadsPrefix = "/kova/workspace/uploads/";
-    const relUploadsPath = att.sandboxPath.startsWith(uploadsPrefix)
-      ? att.sandboxPath.slice(uploadsPrefix.length)
-      : att.filename;
+    const roomUploadsMatch = att.sandboxPath.match(
+      /^\/kova\/workspace\/rooms\/[^/]+\/(uploads\/.+)$/
+    );
+    let readHint = `kova_read_volume_file(scope="uploads", path="${att.filename}")`;
+    if (roomUploadsMatch?.[1]) {
+      readHint = `kova_read_volume_file(scope="room", path="${roomUploadsMatch[1]}")`;
+    } else if (att.sandboxPath.startsWith(uploadsPrefix)) {
+      readHint = `kova_read_volume_file(scope="uploads", path="${att.sandboxPath.slice(uploadsPrefix.length)}")`;
+    }
     lines.push(
       `- ${att.filename} (${att.mimeType}, ${formatAttachmentBytes(att.size)})`,
       `  沙箱路径: ${att.sandboxPath}`,
-      `  MCP 读取参数: kova_read_volume_file(scope="uploads", path="${relUploadsPath}")`
+      `  MCP 读取参数: ${readHint}`
     );
   }
   lines.push(
-    '提示：云端沙箱可直接通过 read 工具读取上述沙箱路径（图片与文档均可直接查看）；若需生成交付产物供用户在界面预览下载，请写入 /kova/workspace/artifacts/<文件名> 或调用 kova_write_volume_file(scope="artifacts", ...)。'
+    '提示：云端沙箱可直接通过 read 工具读取上述沙箱路径（图片与文档均可直接查看）；若需生成交付产物供用户在界面预览下载，请写入当前目录的 artifacts/ 或调用 kova_write_volume_file(scope="artifacts" 或 "room", ...)。'
   );
   return lines.join("\n");
 }
@@ -72,7 +100,7 @@ export function buildMcpToolGuidance(
   }
   if (hasWorkspaceFiles) {
     lines.push(
-      "- 租户隔离文件（workspace-files）：`kova_list_volume_files`、`kova_read_volume_file`、`kova_write_volume_file`（支持 personal / workspace / uploads / artifacts）"
+      "- 租户隔离文件（workspace-files）：`kova_list_volume_files`、`kova_read_volume_file`、`kova_write_volume_file`（支持 personal / workspace / room / uploads / artifacts）"
     );
   }
 

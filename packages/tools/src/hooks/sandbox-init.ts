@@ -28,6 +28,8 @@ export function registerSandboxInitHook(pi: PiExtensionAPI, getCtx: () => KovaTo
         path.join(ctx.workspaceVolumeDir, "files"),
         path.join(ctx.workspaceVolumeDir, "uploads"),
         path.join(ctx.workspaceVolumeDir, "artifacts"),
+        path.join(ctx.workspaceVolumeDir, "rooms"),
+        path.join(ctx.workspaceVolumeDir, "tasks"),
         path.join(ctx.workspaceVolumeDir, "sessions")
       );
     }

@@ -20,6 +20,7 @@ import type {
   RuntimeVisibility,
 } from "@kova/protocol";
 import type {
+  AgentChatSession,
   AgentChatTargetKind,
   CustomAgentItem,
   LocalStoreData,
@@ -64,11 +65,15 @@ export interface CreateTaskInput {
   status: TaskStatus;
   priority?: TaskPriority;
   dueDate?: string;
+  assigneeUserId?: string;
   assigneeName?: string;
 }
 
 export type UpdateTaskPatch = Partial<
-  Pick<TaskItem, "title" | "description" | "status" | "priority" | "dueDate" | "assigneeName">
+  Pick<
+    TaskItem,
+    "title" | "description" | "status" | "priority" | "dueDate" | "assigneeUserId" | "assigneeName"
+  >
 >;
 
 export function buildInitialTabs(): WorkbenchTab[] {
@@ -125,6 +130,7 @@ export interface WorkbenchStoreState {
   streamingBySecretary: Record<string, StreamingDraftState>;
   errorBySecretary: Record<string, string | null>;
   draftsByAgentChat: Record<string, ComposerValue>;
+  activeAgentSessionByTarget: Record<string, string>;
   streamingByAgentChat: Record<string, StreamingDraftState>;
   errorByAgentChat: Record<string, string | null>;
   secretaryModelByWorkspace: Record<string, SecretaryModelOverride | null>;
@@ -173,6 +179,10 @@ export interface WorkbenchStoreState {
       aiReplyMode?: RoomAiReplyMode;
     }
   ) => Promise<{ ok: boolean; error?: string }>;
+  updateMyRoomPreferences: (
+    roomId: string,
+    patch: { localWorkingDirectory: string | null }
+  ) => Promise<{ ok: boolean; localWorkingDirectory?: string | null; error?: string }>;
   deleteRoom: (roomId: string) => Promise<{ ok: boolean; error?: string }>;
   addRoomMember: (
     roomId: string,
@@ -217,6 +227,7 @@ export interface WorkbenchStoreState {
     threadId: string,
     content: string
   ) => Promise<{ ok: boolean; error?: string }>;
+  deleteRoomThread: (roomId: string, threadId: string) => Promise<boolean>;
   createTask: (input: CreateTaskInput) => Promise<TaskItem | null>;
   updateTask: (taskId: string, patch: UpdateTaskPatch) => Promise<void>;
   deleteTask: (taskId: string) => Promise<void>;
@@ -226,10 +237,18 @@ export interface WorkbenchStoreState {
     position: "before" | "after"
   ) => Promise<void>;
   addTaskComment: (taskId: string, content: string) => Promise<TaskComment | null>;
-  startTaskSession: (task: TaskItem) => Promise<void>;
+  startTaskSession: (
+    task: TaskItem,
+    options?: { agentId?: string | null; runtimeId?: string | null }
+  ) => Promise<void>;
   createAndOpenTaskSession: (
     task: TaskItem,
-    options?: { title?: string; autoTransitionStatus?: boolean }
+    options?: {
+      title?: string;
+      autoTransitionStatus?: boolean;
+      agentId?: string | null;
+      runtimeId?: string | null;
+    }
   ) => Promise<TaskSession | null>;
   sendTaskSessionMessage: (
     sessionId: string,
@@ -237,6 +256,7 @@ export interface WorkbenchStoreState {
     attachmentFileIds?: string[]
   ) => Promise<void>;
   abortTaskSessionStreaming: (sessionId: string) => void;
+  deleteTaskSession: (sessionId: string) => Promise<boolean>;
   addTaskAsset: (
     taskId: string,
     input: {
@@ -267,7 +287,11 @@ export interface WorkbenchStoreState {
   reapCloudSandboxes: (
     workspaceId: string
   ) => Promise<{ ok: boolean; released?: number; reconciled?: number; error?: string }>;
-  updateTaskSessionRuntime: (sessionId: string, runtimeId: string | null) => Promise<void>;
+  updateTaskSessionRuntime: (
+    sessionId: string,
+    runtimeId: string | null,
+    options?: { agentId?: string | null; agentName?: string }
+  ) => Promise<void>;
   sendSecretaryMessage: (
     workspaceId: string,
     content: string,
@@ -303,14 +327,33 @@ export interface WorkbenchStoreState {
     agentId: string
   ) => Promise<{ ok: boolean; agent?: CustomAgentItem; error?: string }>;
   deleteCustomAgent: (agentId: string) => Promise<void>;
+  setActiveAgentSession: (targetKey: string, sessionId: string) => void;
+  createAgentChatSession: (
+    workspaceId: string,
+    targetKey: string,
+    options?:
+      | string
+      | {
+          title?: string;
+          workingDirectory?: string | null;
+          forceNew?: boolean;
+        }
+  ) => Promise<AgentChatSession | null>;
+  updateAgentChatSessionWorkingDirectory: (
+    sessionId: string,
+    targetKey: string,
+    workingDirectory: string | null
+  ) => Promise<{ ok: boolean; session?: AgentChatSession; error?: string }>;
   sendAgentChatMessage: (
     workspaceId: string,
     targetKey: string,
     content: string,
-    attachmentFileIds?: string[]
+    attachmentFileIds?: string[],
+    sessionId?: string
   ) => Promise<void>;
-  abortAgentChatStreaming: (workspaceId: string, targetKey: string) => void;
-  resetAgentChat: (workspaceId: string, targetKey: string) => Promise<void>;
+  abortAgentChatStreaming: (workspaceId: string, targetKey: string, sessionId?: string) => void;
+  deleteAgentChatSession: (targetKey: string, sessionId: string) => Promise<boolean>;
+  resetAgentChat: (workspaceId: string, targetKey: string, sessionId?: string) => Promise<void>;
   refreshProviders: (workspaceId?: string) => Promise<void>;
   createModelProvider: (
     input: CreateModelProviderInput
@@ -350,7 +393,7 @@ export interface WorkbenchStoreState {
   openRoomThread: (roomId: string, threadId: string) => void;
   openRoomThreadTab: (roomId: string, threadId: string) => void;
   jumpToRoomMessage: (roomId: string, messageId: string) => void;
-  openAgentTab: (targetKind: AgentChatTargetKind, targetId: string) => void;
+  openAgentTab: (targetKind: AgentChatTargetKind, targetId: string, sessionId?: string) => void;
   openBoardTab: () => void;
   openFilesTab: () => void;
   refreshFiles: (workspaceId?: string) => Promise<void>;

@@ -40,6 +40,7 @@ export interface RunJwtClaims {
   runId: string;
   scopeType: ExecutionSurface;
   scopeId: string;
+  roomId?: string;
   role: WorkspaceRole;
   enabledConnectorIds?: string[];
 }
@@ -99,6 +100,7 @@ export async function signRunJwt(input: RunJwtClaims): Promise<string> {
     run: input.runId,
     scopeType: input.scopeType,
     scopeId: input.scopeId,
+    ...(input.roomId ? { roomId: input.roomId } : {}),
     role: input.role,
     ...(input.enabledConnectorIds !== undefined ? { tools: input.enabledConnectorIds } : {}),
   })
@@ -125,6 +127,7 @@ export async function verifyRunJwt(token: string): Promise<RunJwtClaims | null> 
       run?: unknown;
       scopeType?: unknown;
       scopeId?: unknown;
+      roomId?: unknown;
       role?: unknown;
       tools?: unknown;
     };
@@ -145,12 +148,15 @@ export async function verifyRunJwt(token: string): Promise<RunJwtClaims | null> 
     const enabledConnectorIds = Array.isArray(rec.tools)
       ? rec.tools.filter((item): item is string => typeof item === "string")
       : undefined;
+    const roomId =
+      typeof rec.roomId === "string" && rec.roomId.trim() ? rec.roomId.trim() : undefined;
     return {
       userId: rec.sub,
       workspaceId: rec.ws,
       runId: rec.run,
       scopeType: rec.scopeType as ExecutionSurface,
       scopeId: rec.scopeId,
+      roomId,
       role,
       enabledConnectorIds,
     };

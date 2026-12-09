@@ -39,6 +39,7 @@ export async function POST(request: Request): Promise<NextResponse> {
       runId: run.id,
       scopeType: run.scopeType,
       scopeId: run.scopeId,
+      ...(run.roomId ? { roomId: run.roomId } : {}),
       role,
       enabledConnectorIds: run.enabledConnectorIds,
     });

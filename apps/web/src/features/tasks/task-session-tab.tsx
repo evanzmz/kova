@@ -1,17 +1,14 @@
 "use client";
 
-import { getLocalCliBrandHint } from "@kova/protocol";
-
 import {
   ArrowLeftIcon,
   BookmarkCheckIcon,
   BookmarkPlusIcon,
+  BotIcon,
   CalendarIcon,
   ChevronDownIcon,
   ChevronRightIcon,
-  CloudIcon,
   FolderOpenIcon,
-  LaptopIcon,
   PlayIcon,
   PlusIcon,
   SparklesIcon,
@@ -45,6 +42,7 @@ import {
   TASK_COLUMNS,
   TASK_STATUS_LABEL,
   type ChatMessageItem,
+  type CustomAgentItem,
   type PiRuntimeInfo,
   type RuntimeMachineItem,
   type SettingsSection,
@@ -54,6 +52,12 @@ import {
 } from "@/types/workbench";
 import { ProductBrandIcon } from "@/components/shared/brand-icons";
 import { MarkdownContent } from "@/components/shared/markdown-content";
+import {
+  buildTaskExecutorOptions,
+  getTaskExecutorValueFromSession,
+  parseTaskExecutorValue,
+} from "./task-agent-options";
+import { TaskExecutorSelect } from "./task-executor-select";
 import { TaskPriorityTooltipIcon } from "./task-priority-badge";
 import { TaskStatusIcon } from "./task-status-icon";
 import { formatDatePillLabel, formatMessageTime, getDayKey } from "@/lib/time-utils";
@@ -61,6 +65,8 @@ import { formatDatePillLabel, formatMessageTime, getDayKey } from "@/lib/time-ut
 interface TaskSessionTabProps {
   task: TaskItem;
   session: TaskSession;
+  currentUserId?: string;
+  customAgents?: CustomAgentItem[];
   streaming: StreamingDraftState | null;
   errorBanner: string | null;
   commandNotice: { tone: "info" | "error"; text: string } | null;
@@ -74,7 +80,11 @@ interface TaskSessionTabProps {
   onDraftChange: (value: ComposerValue) => void;
   onBackToTask: () => void;
   onUpdateTask: (patch: UpdateTaskPatch) => Promise<void>;
-  onChangeRuntime: (runtimeId: string | null) => Promise<void>;
+  onChangeExecutor: (executor: {
+    runtimeId: string | null;
+    agentId: string | null;
+    agentName: string;
+  }) => Promise<void>;
   onSelectModelAndThinking: (patch: {
     providerId: string | null;
     modelId: string | null;
@@ -111,6 +121,8 @@ const STARTER_PROMPTS = [
 export function TaskSessionTab({
   task,
   session,
+  currentUserId,
+  customAgents = [],
   streaming,
   errorBanner,
   commandNotice,
@@ -124,7 +136,7 @@ export function TaskSessionTab({
   onDraftChange,
   onBackToTask,
   onUpdateTask,
-  onChangeRuntime,
+  onChangeExecutor,
   onSelectModelAndThinking,
   onToggleConnector,
   onRunPiCommand,
@@ -144,65 +156,41 @@ export function TaskSessionTab({
   const messages = session.messages ?? [];
   const assetsCount = (task.assets ?? []).length;
 
-  const runtimeOptions = useMemo(() => {
-    const ownerId = session.createdByUserId;
-    const cloudHarness =
-      runtimeMachines.find(
-        (m) =>
-          m.kind === "cloud-sandbox" && (!ownerId || !m.ownerUserId || m.ownerUserId === ownerId)
-      ) ?? runtimeMachines.find((m) => m.kind === "cloud-sandbox");
-    const cloudState =
-      cloudHarness?.sandboxState ?? (cloudHarness?.status === "online" ? "running" : "standby");
-    const options: Array<{
-      value: string;
-      label: string;
-      subLabel: string;
-      kind: "cloud" | "local";
-      brandHint: string | null;
-      online: boolean;
-    }> = [
-      {
-        value: "__cloud__",
-        label: "云端 Harness",
-        subLabel:
-          cloudState === "running"
-            ? "运行中"
-            : cloudState === "starting"
-              ? "启动中"
-              : "待命 · 自动拉起",
-        kind: "cloud",
-        brandHint: null,
-        online: cloudState === "running",
-      },
-    ];
+  const runtimeOptions = useMemo(
+    () =>
+      buildTaskExecutorOptions({
+        customAgents,
+        runtimeMachines,
+        currentUserId,
+        ownerUserId: session.createdByUserId,
+      }),
+    [customAgents, runtimeMachines, currentUserId, session.createdByUserId]
+  );
 
-    for (const machine of runtimeMachines) {
-      if (machine.kind !== "local") continue;
-      for (const rt of machine.runtimes) {
-        options.push({
-          value: rt.id,
-          label: `${rt.displayName} (${machine.name})`,
-          subLabel: machine.status === "online" ? "本地在线" : "本地离线",
-          kind: "local",
-          brandHint: getLocalCliBrandHint(rt.provider),
-          online: machine.status === "online",
-        });
-      }
-    }
-    return options;
-  }, [runtimeMachines, session.createdByUserId]);
-
-  const selectedRuntimeValue = useMemo(() => {
-    if (!session.runtimeId) return "__cloud__";
-    return runtimeOptions.some((o) => o.value === session.runtimeId)
-      ? session.runtimeId
-      : "__cloud__";
-  }, [session.runtimeId, runtimeOptions]);
+  const selectedRuntimeValue = useMemo(
+    () => getTaskExecutorValueFromSession(session, runtimeOptions),
+    [session, runtimeOptions]
+  );
 
   const activeRuntimeOption =
     runtimeOptions.find((o) => o.value === selectedRuntimeValue) ?? runtimeOptions[0];
   const brandHint =
     activeRuntimeOption?.brandHint ?? session.modelLabel ?? piInfo?.provider ?? piInfo?.model;
+
+  const agentAvatar =
+    activeRuntimeOption?.kind === "local" ? (
+      <span className="flex size-7 items-center justify-center rounded-full border bg-background">
+        <ProductBrandIcon hint={activeRuntimeOption.brandHint} className="size-4" />
+      </span>
+    ) : activeRuntimeOption?.kind === "custom" ? (
+      <span className="flex size-7 items-center justify-center rounded-full bg-violet-600 text-xs font-semibold text-white">
+        {activeRuntimeOption.avatarText?.slice(0, 1) || (
+          <BotIcon aria-hidden="true" className="size-3.5" />
+        )}
+      </span>
+    ) : (
+      <KovaAvatar className="size-7" />
+    );
 
   const layoutKey = `${session.id}:${messages.length}:${streaming?.content.length ?? 0}:${streaming?.toolCalls.length ?? 0}`;
   const scroll = useChatScroll({
@@ -284,67 +272,18 @@ export function TaskSessionTab({
             <span>{session.title}</span>
           </h1>
 
-          <Select
-            disabled={isBusy}
+          <TaskExecutorSelect
+            options={runtimeOptions}
             value={selectedRuntimeValue}
+            disabled={isBusy}
+            ariaLabel="选择执行智能体"
+            title="由人类负责人切换执行任务的智能体（云端 Kova、自定义智能体或本地 CLI）"
+            triggerClassName="hidden w-[204px] sm:inline-flex"
             onValueChange={(value) => {
-              if (!value) return;
-              void onChangeRuntime(value === "__cloud__" ? null : value);
+              const executor = parseTaskExecutorValue(value, runtimeOptions);
+              void onChangeExecutor(executor);
             }}
-          >
-            <SelectTrigger
-              size="sm"
-              aria-label="选择执行运行时"
-              title="切换云端默认或已连接的本地 AI CLI"
-              className="hidden h-7 w-[196px] min-w-0 border-border/70 bg-background text-xs shadow-none sm:inline-flex"
-            >
-              <span className="flex min-w-0 items-center gap-1.5">
-                {activeRuntimeOption?.kind === "cloud" ? (
-                  <CloudIcon aria-hidden="true" className="size-3.5 shrink-0 text-foreground/80" />
-                ) : (
-                  <ProductBrandIcon hint={activeRuntimeOption?.brandHint} className="size-3.5" />
-                )}
-                <span className="truncate">{activeRuntimeOption?.label}</span>
-              </span>
-            </SelectTrigger>
-            <SelectPopup className="w-[260px]">
-              {runtimeOptions.map((opt) => (
-                <SelectItem key={opt.value} value={opt.value}>
-                  <span className="flex w-full items-center gap-2">
-                    {opt.kind === "cloud" ? (
-                      <CloudIcon
-                        aria-hidden="true"
-                        className="size-3.5 shrink-0 text-foreground/80"
-                      />
-                    ) : (
-                      <ProductBrandIcon hint={opt.brandHint} className="size-3.5 shrink-0" />
-                    )}
-                    <span className="min-w-0 flex-1 truncate">{opt.label}</span>
-                    {opt.kind === "cloud" ? (
-                      <span
-                        className={cn(
-                          "inline-flex shrink-0 items-center gap-1 text-[10px]",
-                          opt.online ? "text-emerald-600" : "text-muted-foreground"
-                        )}
-                      >
-                        {opt.subLabel}
-                      </span>
-                    ) : (
-                      <span
-                        className={cn(
-                          "inline-flex shrink-0 items-center gap-1 text-[10px]",
-                          opt.online ? "text-emerald-600" : "text-muted-foreground"
-                        )}
-                      >
-                        <LaptopIcon aria-hidden="true" className="size-3" />
-                        {opt.online ? "在线" : "离线"}
-                      </span>
-                    )}
-                  </span>
-                </SelectItem>
-              ))}
-            </SelectPopup>
-          </Select>
+          />
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5">
@@ -528,7 +467,7 @@ export function TaskSessionTab({
                         </span>
                       ) : undefined
                     }
-                    avatar={!isOutgoing ? <KovaAvatar className="size-7" /> : undefined}
+                    avatar={!isOutgoing ? agentAvatar : undefined}
                     footer={
                       !isOutgoing ? (
                         <div className="mt-1 flex items-center gap-2.5 text-[11px] text-muted-foreground">
@@ -610,7 +549,7 @@ export function TaskSessionTab({
                       )}
                     </span>
                   }
-                  avatar={<KovaAvatar className="size-7" />}
+                  avatar={agentAvatar}
                 >
                   <div className="min-w-0 space-y-2">
                     <ChatExecutionTrace

@@ -1,5 +1,9 @@
 import { applyContextBudget, DEFAULT_PROMPT_BUDGET_TOKENS, estimateTokens } from "../budgeter";
-import { buildMcpToolGuidance, formatAttachmentsContextBlock } from "../mcp-guide";
+import {
+  buildMcpToolGuidance,
+  formatAttachmentsContextBlock,
+  formatWorkingDirectoryContract,
+} from "../mcp-guide";
 import type { CompiledContext, ContextBlock, RoomTeamTaskContextInput } from "../types";
 
 /**
@@ -13,6 +17,11 @@ export function compileRoomTeamTaskContext(input: RoomTeamTaskContextInput): Com
     ? input.enabledConnectorIds.filter((id) => id !== "team-captain")
     : input.enabledConnectorIds;
   const toolGuide = buildMcpToolGuidance("room_team_task", sanitizedConnectors);
+  const cwdContract = formatWorkingDirectoryContract({
+    workingDirectory: input.workingDirectory,
+    isLocalRuntime: input.isLocalRuntime,
+    roomId: input.roomId,
+  });
 
   const systemPrompt = [
     `你是「${input.agentName}」(@${input.agentHandle})，正在 Kova 群聊「${input.roomName}」的 Agent Team「${input.threadTitle}」中作为协作队员，独立执行子任务 T${input.taskSeq}「${input.taskTitle}」。`,
@@ -20,6 +29,7 @@ export function compileRoomTeamTaskContext(input: RoomTeamTaskContextInput): Com
     input.isLocalRuntime
       ? `运行环境：本地桥接 CLI${input.localMachineName ? `（宿主机：${input.localMachineName}）` : ""}，可直接读写本机项目代码并执行命令。`
       : "运行环境：云端 Harness 沙箱，可读写工作区共享文件与交付产物。",
+    cwdContract,
     input.roomDescription?.trim() ? `所属群聊定位：${input.roomDescription.trim()}` : null,
     input.roomAnnouncement?.trim() ? `群公告：${input.roomAnnouncement.trim()}` : null,
     input.customSystemPrompt?.trim() ? `专属指令：\n${input.customSystemPrompt.trim()}` : null,

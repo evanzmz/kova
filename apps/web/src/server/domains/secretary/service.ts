@@ -9,6 +9,7 @@ import {
 import { createSseResponse } from "@/server/infra/sse";
 import { getDefaultMembers, readWorkbenchStore } from "@/server/domains/workbench/service";
 import { deleteAgentSessionSnapshot, runAgent } from "@/server/agent";
+import { resolveTargetExecutionWorkingDirectory } from "@/server/agent/working-directory";
 import {
   assertAttachableWorkspaceFiles,
   resolveAndBindMessageAttachments,
@@ -179,9 +180,17 @@ export async function createSecretaryMessageStreamResponse(params: {
 
   const effectiveConnectors =
     params.enabledConnectorIds ?? getDefaultConnectorIdsForSurface("secretary");
+  const resolvedDir = await resolveTargetExecutionWorkingDirectory({
+    workspaceId,
+    userId,
+    surface: "secretary",
+    scopeId: workspaceId,
+    runtimeId: params.runtimeId ?? null,
+  });
 
   const compiledContext = compileSecretaryContext({
     index,
+    workingDirectory: resolvedDir.workingDirectory,
     userContent: content || "请查看并分析我随消息上传的附件。",
     attachments: attachments.length > 0 ? attachments : undefined,
     enabledConnectorIds: effectiveConnectors,
@@ -199,6 +208,7 @@ export async function createSecretaryMessageStreamResponse(params: {
           surface: "secretary",
           scopeKey,
           scopeId: workspaceId,
+          workingDirectory: resolvedDir.workingDirectory,
           runtimeId: params.runtimeId ?? null,
           agentIdentity: {
             id: "member-agent-kova",

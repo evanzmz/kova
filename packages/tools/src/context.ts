@@ -28,11 +28,21 @@ export function buildKovaToolContextFromEnv(env: NodeJS.ProcessEnv = process.env
     workspaceId: readOptionalEnv("KOVA_WORKSPACE_ID", env),
     scopeType: readOptionalEnv("KOVA_SCOPE_TYPE", env),
     scopeId: readOptionalEnv("KOVA_SCOPE_ID", env),
+    roomId: readOptionalEnv("KOVA_ROOM_ID", env),
     taskId: readOptionalEnv("KOVA_TASK_ID", env),
     enabledConnectorIds: parseEnabledConnectorIdsFromEnv(env),
     userVolumeDir: readOptionalEnv("KOVA_USER_VOLUME_DIR", env) || "/kova/user",
     workspaceVolumeDir: readOptionalEnv("KOVA_WORKSPACE_VOLUME_DIR", env) || "/kova/workspace",
   };
+}
+
+export function resolveActiveRoomId(ctx: KovaToolContext): string | undefined {
+  const explicit = ctx.roomId?.trim();
+  if (explicit) return explicit;
+  if (ctx.scopeType === "room" && ctx.scopeId?.trim()) {
+    return ctx.scopeId.trim();
+  }
+  return undefined;
 }
 
 export function isTeamCaptainContext(ctx: KovaToolContext): boolean {

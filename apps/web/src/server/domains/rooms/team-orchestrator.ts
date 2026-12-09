@@ -1,5 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { runAgent } from "@/server/agent";
+import { resolveTargetExecutionWorkingDirectory } from "@/server/agent/working-directory";
+import { sandboxRoomWorkDir } from "@kova/storage";
 import {
   summarizeTeamTaskDeliverable,
   extractQuickThreadTitle,
@@ -373,6 +375,7 @@ export async function dispatchTeamCaptainTurn(params: {
   let handedOff = false;
   try {
     const effectiveConnectors = buildCaptainConnectors(params.enabledConnectorIds);
+    const captainDir = thread.workingDirectory || sandboxRoomWorkDir(room.id);
     const compiled = compileRoomThreadContext({
       roomId: room.id,
       roomName: room.name,
@@ -386,6 +389,7 @@ export async function dispatchTeamCaptainTurn(params: {
       agentName: KOVA_CAPTAIN_MEMBER.name,
       agentHandle: KOVA_CAPTAIN_MEMBER.handle,
       agentRole: KOVA_CAPTAIN_MEMBER.role,
+      workingDirectory: captainDir,
       userContent: params.promptContent,
       roomBackgroundMessages: params.roomBackgroundMessages,
       attachments: params.attachments,
@@ -398,6 +402,8 @@ export async function dispatchTeamCaptainTurn(params: {
         surface: "room_thread",
         scopeKey: thread.scopeKey,
         scopeId: thread.id,
+        roomId: room.id,
+        workingDirectory: captainDir,
         triggerMessageId: thread.triggerMessageId,
         runtimeId: null,
         agentIdentity: {
@@ -512,6 +518,7 @@ export async function spawnRoomTeamThreadAndDispatch(params: {
     avatarText: KOVA_CAPTAIN_MEMBER.avatarText,
     avatarTone: KOVA_CAPTAIN_MEMBER.avatarTone,
     runtimeId: null,
+    workingDirectory: sandboxRoomWorkDir(room.id),
     routingEngine: params.routingEngine,
     routingReason: params.routingReason,
     teamMembers: teamRoster,
@@ -693,6 +700,14 @@ async function dispatchTeamTaskExecution(params: {
     });
 
     const workerConnectors = buildWorkerConnectors(null);
+    const workerDir = await resolveTargetExecutionWorkingDirectory({
+      workspaceId: room.workspaceId,
+      userId: thread.createdByUserId,
+      surface: "room_team_task",
+      scopeId: queuedTask.id,
+      roomId: room.id,
+      runtimeId: profile.runtimeId,
+    });
     const compiled = compileRoomTeamTaskContext({
       roomId: room.id,
       roomName: room.name,
@@ -711,6 +726,7 @@ async function dispatchTeamTaskExecution(params: {
       customSystemPrompt: profile.customSystemPrompt,
       isLocalRuntime: profile.isLocalRuntime,
       localMachineName: profile.localMachineName,
+      workingDirectory: workerDir.workingDirectory,
       originalUserGoal: params.originalGoal,
       upstreamDeliverables,
       userContent: isFirstTurn
@@ -725,6 +741,8 @@ async function dispatchTeamTaskExecution(params: {
         surface: "room_team_task",
         scopeKey: queuedTask.scopeKey,
         scopeId: queuedTask.id,
+        roomId: room.id,
+        workingDirectory: workerDir.workingDirectory,
         runtimeId: profile.runtimeId,
         agentIdentity: {
           id: profile.member.id,

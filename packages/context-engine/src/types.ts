@@ -60,6 +60,7 @@ export interface RoomContextInput {
   customSystemPrompt?: string;
   isLocalRuntime?: boolean;
   localMachineName?: string;
+  workingDirectory?: string;
   userContent: string;
   mentions?: string[];
   /** Unseen/recent room messages since the last agent turn (oldest -> newest). */
@@ -85,6 +86,7 @@ export interface RoomThreadContextInput {
   customSystemPrompt?: string;
   isLocalRuntime?: boolean;
   localMachineName?: string;
+  workingDirectory?: string;
   userContent: string;
   roomBackgroundMessages?: ContextMessageItem[];
   attachments?: MessageAttachment[];
@@ -120,6 +122,7 @@ export interface RoomTeamTaskContextInput {
   customSystemPrompt?: string;
   isLocalRuntime?: boolean;
   localMachineName?: string;
+  workingDirectory?: string;
   originalUserGoal: string;
   upstreamDeliverables?: RoomTeamTaskDependencyDeliverable[];
   userContent: string;
@@ -149,7 +152,12 @@ export interface TaskSessionContextInput {
   sessionId: string;
   isFirstTurn: boolean;
   userContent: string;
+  agentName?: string;
+  agentHandle?: string;
+  agentRole?: string;
+  customSystemPrompt?: string;
   recentComments?: ContextTaskCommentItem[];
+  workingDirectory?: string;
   attachments?: MessageAttachment[];
   enabledConnectorIds?: string[] | null;
   budget?: ContextBudgetPolicy;
@@ -174,6 +182,7 @@ export interface SecretaryWorkspaceIndex {
 
 export interface SecretaryContextInput {
   index: SecretaryWorkspaceIndex;
+  workingDirectory?: string;
   userContent: string;
   attachments?: MessageAttachment[];
   enabledConnectorIds?: string[] | null;
@@ -190,6 +199,7 @@ export interface AgentChatContextInput {
   customSystemPrompt?: string;
   isLocalRuntime?: boolean;
   localMachineName?: string;
+  workingDirectory?: string;
   userContent: string;
   attachments?: MessageAttachment[];
   enabledConnectorIds?: string[] | null;

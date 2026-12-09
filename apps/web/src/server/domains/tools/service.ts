@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, ilike, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, ilike, isNull, or, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
   roomMessages,
@@ -34,6 +34,7 @@ import {
   normalizeStorageKey,
   resolveTenantFileKey,
   workspaceArtifactsPrefix,
+  workspaceRoomRootPrefix,
   workspaceUploadsPrefix,
 } from "@kova/storage";
 
@@ -405,8 +406,12 @@ export async function getInternalTaskDetail(
       .from(taskSessions)
       .where(
         userId
-          ? and(eq(taskSessions.taskId, row.id), eq(taskSessions.createdByUserId, userId))
-          : eq(taskSessions.taskId, row.id)
+          ? and(
+              eq(taskSessions.taskId, row.id),
+              eq(taskSessions.createdByUserId, userId),
+              isNull(taskSessions.deletedAt)
+            )
+          : and(eq(taskSessions.taskId, row.id), isNull(taskSessions.deletedAt))
       )
       .orderBy(desc(taskSessions.updatedAt)),
   ]);
@@ -582,17 +587,26 @@ export async function addInternalTaskComment(
   return result;
 }
 
-export type InternalFileScope = "personal" | "workspace" | "uploads" | "artifacts";
+export type InternalFileScope = "personal" | "workspace" | "room" | "uploads" | "artifacts";
 
 function resolveInternalStorageKey(
   workspaceId: string,
   userId: string,
   scope: InternalFileScope,
   relativePath = "",
-  allowEmpty = false
+  allowEmpty = false,
+  roomId?: string
 ): string {
   if (scope === "personal" || scope === "workspace") {
     return resolveTenantFileKey({ workspaceId, userId }, scope, relativePath, allowEmpty);
+  }
+  if (scope === "room") {
+    if (!roomId?.trim()) {
+      throw new InternalToolError("当前上下文缺少群聊 roomId，无法访问 room 目录", 400);
+    }
+    const basePrefix = workspaceRoomRootPrefix(workspaceId, roomId.trim());
+    const cleanRel = normalizeStorageKey(relativePath, allowEmpty);
+    return cleanRel ? `${basePrefix}/${cleanRel}` : basePrefix;
   }
   const basePrefix =
     scope === "uploads"
@@ -605,6 +619,7 @@ function resolveInternalStorageKey(
 export async function listInternalStorageFiles(params: {
   workspaceId: string;
   userId?: string;
+  roomId?: string;
   scope: InternalFileScope;
   path?: string;
 }) {
@@ -616,7 +631,8 @@ export async function listInternalStorageFiles(params: {
     userId,
     params.scope,
     params.path ?? "",
-    true
+    true,
+    params.roomId
   );
   const entries = await storage.listDir(key);
   return {
@@ -630,6 +646,7 @@ export async function listInternalStorageFiles(params: {
 export async function readInternalStorageFile(params: {
   workspaceId: string;
   userId?: string;
+  roomId?: string;
   scope: InternalFileScope;
   path: string;
 }) {
@@ -640,7 +657,8 @@ export async function readInternalStorageFile(params: {
     userId,
     params.scope,
     params.path,
-    false
+    false,
+    params.roomId
   );
   const text = await storage.readText(key);
   if (text === null) {
@@ -656,6 +674,7 @@ export async function readInternalStorageFile(params: {
 export async function writeInternalStorageFile(params: {
   workspaceId: string;
   userId?: string;
+  roomId?: string;
   scope: Exclude<InternalFileScope, "uploads">;
   path: string;
   content: string;
@@ -668,7 +687,8 @@ export async function writeInternalStorageFile(params: {
     userId,
     params.scope,
     params.path,
-    false
+    false,
+    params.roomId
   );
   await storage.writeFile(key, params.content);
   return {

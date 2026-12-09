@@ -2,12 +2,13 @@ import { existsSync } from "node:fs";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { callControlPlaneJson } from "../client.js";
+import { resolveActiveRoomId } from "../context.js";
 import type { KovaToolContext, KovaToolDefinition } from "../types.js";
 
-type VolumeScope = "personal" | "workspace" | "uploads" | "artifacts";
+type VolumeScope = "personal" | "workspace" | "uploads" | "artifacts" | "room";
 
 function parseScope(raw: unknown): VolumeScope {
-  if (raw === "personal" || raw === "uploads" || raw === "artifacts") {
+  if (raw === "personal" || raw === "uploads" || raw === "artifacts" || raw === "room") {
     return raw;
   }
   return "workspace";
@@ -17,6 +18,13 @@ function getScopeVolumeRoot(ctx: KovaToolContext, scope: VolumeScope): string {
   if (scope === "personal") return path.join(ctx.userVolumeDir, "files");
   if (scope === "uploads") return path.join(ctx.workspaceVolumeDir, "uploads");
   if (scope === "artifacts") return path.join(ctx.workspaceVolumeDir, "artifacts");
+  if (scope === "room") {
+    const roomId = resolveActiveRoomId(ctx);
+    if (!roomId) {
+      throw new Error("当前执行上下文不属于具体群聊，请改用 workspace 或 personal 目录");
+    }
+    return path.join(ctx.workspaceVolumeDir, "rooms", roomId);
+  }
   return path.join(ctx.workspaceVolumeDir, "files");
 }
 
@@ -41,7 +49,7 @@ export const BUILTIN_VOLUME_TOOLS: readonly KovaToolDefinition[] = [
   {
     name: "kova_list_volume_files",
     description:
-      "列出当前租户隔离存储中的文件（personal=个人文件，workspace=工作区共享文件，uploads=用户上传附件，artifacts=Agent 交付产物）",
+      "列出当前租户隔离存储中的文件（personal=个人文件，workspace=工作区共享文件，room=当前群聊共享目录，uploads=用户上传附件，artifacts=Agent 交付产物）",
     category: "builtin",
     connectorId: "workspace-files",
     inputSchema: {
@@ -49,7 +57,7 @@ export const BUILTIN_VOLUME_TOOLS: readonly KovaToolDefinition[] = [
       properties: {
         scope: {
           type: "string",
-          enum: ["personal", "workspace", "uploads", "artifacts"],
+          enum: ["personal", "workspace", "room", "uploads", "artifacts"],
           description: "目标目录范围",
         },
         path: {
@@ -62,6 +70,13 @@ export const BUILTIN_VOLUME_TOOLS: readonly KovaToolDefinition[] = [
     async execute(args, ctx) {
       const scope = parseScope(args.scope);
       const rel = typeof args.path === "string" ? args.path.trim() : "";
+
+      if (scope === "room" && !resolveActiveRoomId(ctx)) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: "当前会话不属于具体群聊，无法访问 room 目录" }],
+        };
+      }
 
       // In local laptop bridge mode without `/kova/*` volume mounts, fall back to control-plane API
       if (!hasLocalVolumeMount(ctx, scope) && ctx.serverUrl && (ctx.runToken || ctx.runtimeToken)) {
@@ -99,7 +114,7 @@ export const BUILTIN_VOLUME_TOOLS: readonly KovaToolDefinition[] = [
   },
   {
     name: "kova_read_volume_file",
-    description: "读取租户隔离存储中的文本文件、上传附件或交付产物",
+    description: "读取租户隔离存储中的文本文件、群聊共享文件、上传附件或交付产物",
     category: "builtin",
     connectorId: "workspace-files",
     inputSchema: {
@@ -107,7 +122,7 @@ export const BUILTIN_VOLUME_TOOLS: readonly KovaToolDefinition[] = [
       properties: {
         scope: {
           type: "string",
-          enum: ["personal", "workspace", "uploads", "artifacts"],
+          enum: ["personal", "workspace", "room", "uploads", "artifacts"],
           description: "目标目录范围",
         },
         path: {
@@ -122,6 +137,12 @@ export const BUILTIN_VOLUME_TOOLS: readonly KovaToolDefinition[] = [
       const rel = typeof args.path === "string" ? args.path.trim() : "";
       if (!rel) {
         return { isError: true, content: [{ type: "text", text: "缺少 path 参数" }] };
+      }
+      if (scope === "room" && !resolveActiveRoomId(ctx)) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: "当前会话不属于具体群聊，无法访问 room 目录" }],
+        };
       }
 
       if (!hasLocalVolumeMount(ctx, scope) && ctx.serverUrl && (ctx.runToken || ctx.runtimeToken)) {
@@ -141,7 +162,7 @@ export const BUILTIN_VOLUME_TOOLS: readonly KovaToolDefinition[] = [
   {
     name: "kova_write_volume_file",
     description:
-      "将文本内容写入租户隔离存储目录（personal=个人私有文件，workspace=工作区共享文件，artifacts=Agent 交付产物）",
+      "将文本内容写入租户隔离存储目录（personal=个人私有文件，workspace=工作区共享文件，room=当前群聊共享目录，artifacts=Agent 交付产物）",
     category: "builtin",
     connectorId: "workspace-files",
     inputSchema: {
@@ -149,7 +170,7 @@ export const BUILTIN_VOLUME_TOOLS: readonly KovaToolDefinition[] = [
       properties: {
         scope: {
           type: "string",
-          enum: ["personal", "workspace", "artifacts"],
+          enum: ["personal", "workspace", "room", "artifacts"],
           description: "目标写入范围",
         },
         path: {
@@ -169,7 +190,10 @@ export const BUILTIN_VOLUME_TOOLS: readonly KovaToolDefinition[] = [
         return {
           isError: true,
           content: [
-            { type: "text", text: "uploads 目录仅用于用户上传，请写入 workspace 或 artifacts" },
+            {
+              type: "text",
+              text: "uploads 目录仅用于用户上传，请写入 room、workspace 或 artifacts",
+            },
           ],
         };
       }
@@ -177,6 +201,12 @@ export const BUILTIN_VOLUME_TOOLS: readonly KovaToolDefinition[] = [
       const content = typeof args.content === "string" ? args.content : "";
       if (!rel) {
         return { isError: true, content: [{ type: "text", text: "缺少 path 参数" }] };
+      }
+      if (scope === "room" && !resolveActiveRoomId(ctx)) {
+        return {
+          isError: true,
+          content: [{ type: "text", text: "当前会话不属于具体群聊，无法写入 room 目录" }],
+        };
       }
 
       if (!hasLocalVolumeMount(ctx, scope) && ctx.serverUrl && (ctx.runToken || ctx.runtimeToken)) {

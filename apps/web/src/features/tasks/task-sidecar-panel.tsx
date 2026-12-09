@@ -12,6 +12,15 @@ import {
 } from "lucide-react";
 import { type ReactElement, useState } from "react";
 import { ProductBrandIcon } from "@/components/shared/brand-icons";
+import {
+  AlertDialog,
+  AlertDialogClose,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogPopup,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@/components/ui/collapsible";
 import { RadioGroupPrimitive, RadioPrimitive } from "@/components/ui/radio-group";
@@ -34,6 +43,7 @@ interface TaskSidecarPanelProps {
   piInfo: PiRuntimeInfo | null;
   onOpenSession: (sessionId: string) => void;
   onCreateSession?: () => void;
+  onDeleteSession?: (sessionId: string) => Promise<boolean>;
   creatingSession?: boolean;
   onOpenAddAsset: () => void;
   onPreviewAsset: (asset: TaskAsset) => void;
@@ -50,6 +60,7 @@ export function TaskSidecarPanel({
   piInfo,
   onOpenSession,
   onCreateSession,
+  onDeleteSession,
   creatingSession = false,
   onOpenAddAsset,
   onPreviewAsset,
@@ -59,6 +70,8 @@ export function TaskSidecarPanel({
   const [sidecarFilter, setSidecarFilter] = useState<SidecarFilter>("all");
   const [sessionsOpen, setSessionsOpen] = useState(true);
   const [assetsOpen, setAssetsOpen] = useState(true);
+  const [pendingDeleteSession, setPendingDeleteSession] = useState<TaskSession | null>(null);
+  const [deletingSession, setDeletingSession] = useState(false);
 
   const showSessions = sidecarFilter === "all" || sidecarFilter === "sessions";
   const showAssets = sidecarFilter === "all" || sidecarFilter === "assets";
@@ -166,11 +179,18 @@ export function TaskSidecarPanel({
                       const shortModel = session.modelLabel?.split("/").pop();
 
                       return (
-                        <button
+                        <div
                           key={session.id}
-                          type="button"
+                          role="button"
+                          tabIndex={0}
                           onClick={() => onOpenSession(session.id)}
-                          className="group w-full rounded-xl border border-border/80 bg-card p-3 text-left shadow-[0_1px_2px_rgba(0,0,0,0.02)] transition-all hover:border-foreground/25 hover:shadow-xs"
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              onOpenSession(session.id);
+                            }
+                          }}
+                          className="group cursor-pointer rounded-xl border border-border/80 bg-card p-3 text-left shadow-[0_1px_2px_rgba(0,0,0,0.02)] transition-all hover:border-foreground/25 hover:shadow-xs"
                         >
                           <div className="flex items-center justify-between gap-2">
                             <div className="flex min-w-0 items-center gap-1.5">
@@ -191,10 +211,28 @@ export function TaskSidecarPanel({
                                 </span>
                               )}
                             </div>
-                            <ArrowUpRightIcon
-                              aria-hidden="true"
-                              className="size-3.5 shrink-0 text-muted-foreground/60 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-foreground"
-                            />
+                            <div className="flex shrink-0 items-center gap-0.5">
+                              {onDeleteSession && (
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon-xs"
+                                  aria-label={`删除会话 ${session.title}`}
+                                  title="删除会话"
+                                  className="size-5 text-muted-foreground opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 hover:text-destructive"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setPendingDeleteSession(session);
+                                  }}
+                                >
+                                  <Trash2Icon aria-hidden="true" className="size-3" />
+                                </Button>
+                              )}
+                              <ArrowUpRightIcon
+                                aria-hidden="true"
+                                className="size-3.5 shrink-0 text-muted-foreground/60 transition-transform group-hover:translate-x-0.5 group-hover:-translate-y-0.5 group-hover:text-foreground"
+                              />
+                            </div>
                           </div>
 
                           <p className="mt-1.5 line-clamp-2 text-[11.5px] leading-relaxed text-muted-foreground">
@@ -205,6 +243,11 @@ export function TaskSidecarPanel({
 
                           <div className="mt-2 flex items-center justify-between gap-2 text-[10.5px] text-muted-foreground">
                             <div className="flex min-w-0 items-center gap-1.5">
+                              {session.agentName && (
+                                <span className="shrink-0 rounded bg-muted px-1.5 py-px text-[10px] font-medium text-foreground/80">
+                                  {session.agentName}
+                                </span>
+                              )}
                               <span>{session.messages.length} 条消息</span>
                               {shortModel && (
                                 <>
@@ -217,7 +260,7 @@ export function TaskSidecarPanel({
                               {formatRelativeUpdate(session.updatedAt).replace(/^更新于\s*/, "")}
                             </span>
                           </div>
-                        </button>
+                        </div>
                       );
                     })}
                   </div>
@@ -362,6 +405,53 @@ export function TaskSidecarPanel({
           </Collapsible>
         )}
       </div>
+
+      <AlertDialog
+        open={Boolean(pendingDeleteSession)}
+        onOpenChange={(open) => {
+          if (!open && !deletingSession) setPendingDeleteSession(null);
+        }}
+      >
+        <AlertDialogPopup>
+          {pendingDeleteSession && (
+            <>
+              <AlertDialogHeader>
+                <AlertDialogTitle>确认删除「{pendingDeleteSession.title}」</AlertDialogTitle>
+                <AlertDialogDescription>
+                  删除后将从当前任务详情与左侧「最近会话」中移除，该会话沉淀到任务的「产出资产」仍会保留；记录采用软删除。
+                  {streamingByTaskSession[pendingDeleteSession.id]
+                    ? " 当前会话正在运行中，删除将同时中止这次生成。"
+                    : ""}
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogClose
+                  render={<Button type="button" variant="ghost" disabled={deletingSession} />}
+                >
+                  取消
+                </AlertDialogClose>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  disabled={deletingSession}
+                  onClick={async () => {
+                    if (!pendingDeleteSession || !onDeleteSession || deletingSession) return;
+                    setDeletingSession(true);
+                    try {
+                      await onDeleteSession(pendingDeleteSession.id);
+                      setPendingDeleteSession(null);
+                    } finally {
+                      setDeletingSession(false);
+                    }
+                  }}
+                >
+                  {deletingSession ? "删除中..." : "确认删除"}
+                </Button>
+              </AlertDialogFooter>
+            </>
+          )}
+        </AlertDialogPopup>
+      </AlertDialog>
     </aside>
   );
 }

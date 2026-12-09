@@ -9,6 +9,7 @@ export interface HarnessSessionRecord {
   scopeType: ExecutionSurface;
   workspaceId: string;
   externalSessionId: string;
+  workingDirectory?: string;
   lastModelLabel?: string;
   updatedAt: string;
 }
@@ -31,6 +32,7 @@ export async function getHarnessSessionRecord(
     scopeType: row.scopeType as HarnessSessionRecord["scopeType"],
     workspaceId: row.workspaceId,
     externalSessionId: row.externalSessionId,
+    workingDirectory: row.workingDirectory ?? undefined,
     lastModelLabel: row.lastModelLabel ?? undefined,
     updatedAt: toIso(row.updatedAt),
   };
@@ -39,10 +41,35 @@ export async function getHarnessSessionRecord(
 export async function getOrCreateHarnessSessionId(
   scopeKey: string,
   scopeType: ExecutionSurface,
-  workspaceId: string
+  workspaceId: string,
+  workingDirectory?: string
 ): Promise<string> {
   const existing = await getHarnessSessionRecord(scopeKey);
   if (existing) {
+    if (
+      workingDirectory &&
+      existing.workingDirectory &&
+      existing.workingDirectory !== workingDirectory
+    ) {
+      // Directory changed on an existing scope: mint a fresh CLI session pointer so resume never mismatches cwd
+      const sanitizedScope = scopeKey.replace(/[^a-zA-Z0-9._-]+/g, "-").slice(0, 48);
+      const nextSessionId = `kova-${sanitizedScope}-${randomUUID().slice(0, 8)}`;
+      await db
+        .update(harnessSessions)
+        .set({
+          externalSessionId: nextSessionId,
+          workingDirectory,
+          updatedAt: new Date(),
+        })
+        .where(eq(harnessSessions.scopeKey, scopeKey));
+      return nextSessionId;
+    }
+    if (workingDirectory && !existing.workingDirectory) {
+      await db
+        .update(harnessSessions)
+        .set({ workingDirectory, updatedAt: new Date() })
+        .where(eq(harnessSessions.scopeKey, scopeKey));
+    }
     return existing.externalSessionId;
   }
 
@@ -57,6 +84,7 @@ export async function getOrCreateHarnessSessionId(
       scopeType,
       workspaceId,
       externalSessionId,
+      workingDirectory: workingDirectory ?? null,
       updatedAt: now,
     })
     .onConflictDoNothing();
@@ -65,10 +93,39 @@ export async function getOrCreateHarnessSessionId(
   return reloaded?.externalSessionId ?? externalSessionId;
 }
 
+/**
+ * Resolves the stored external CLI session ID for non-Pi drivers (`codex`, `claude`, `agy`, etc.).
+ * Automatically invalidates and clears the stale session pointer if the effective `cwd` changed,
+ * preventing CLI resume errors against a different project folder.
+ */
+export async function resolveOrInvalidateCliSessionForCwd(
+  scopeKey: string,
+  workingDirectory?: string
+): Promise<string | undefined> {
+  const existing = await getHarnessSessionRecord(scopeKey);
+  if (!existing) return undefined;
+  if (
+    workingDirectory &&
+    existing.workingDirectory &&
+    existing.workingDirectory !== workingDirectory
+  ) {
+    await db.delete(harnessSessions).where(eq(harnessSessions.scopeKey, scopeKey));
+    return undefined;
+  }
+  if (workingDirectory && !existing.workingDirectory) {
+    await db
+      .update(harnessSessions)
+      .set({ workingDirectory, updatedAt: new Date() })
+      .where(eq(harnessSessions.scopeKey, scopeKey));
+  }
+  return existing.externalSessionId;
+}
+
 export async function updateHarnessSessionMeta(
   scopeKey: string,
   patch: {
     externalSessionId?: string;
+    workingDirectory?: string;
     lastModelLabel?: string;
     scopeType?: ExecutionSurface;
     workspaceId?: string;
@@ -77,6 +134,7 @@ export async function updateHarnessSessionMeta(
   const now = new Date();
   const trimmedSessionId = patch.externalSessionId?.trim();
   const trimmedModelLabel = patch.lastModelLabel?.trim();
+  const trimmedWorkingDir = patch.workingDirectory?.trim();
 
   const existing = await getHarnessSessionRecord(scopeKey);
   if (!existing) {
@@ -88,6 +146,7 @@ export async function updateHarnessSessionMeta(
           scopeType: patch.scopeType,
           workspaceId: patch.workspaceId,
           externalSessionId: trimmedSessionId,
+          workingDirectory: trimmedWorkingDir ?? null,
           lastModelLabel: trimmedModelLabel ?? null,
           updatedAt: now,
         })
@@ -101,6 +160,9 @@ export async function updateHarnessSessionMeta(
   };
   if (trimmedSessionId) {
     updates.externalSessionId = trimmedSessionId;
+  }
+  if (trimmedWorkingDir) {
+    updates.workingDirectory = trimmedWorkingDir;
   }
   if (trimmedModelLabel) {
     updates.lastModelLabel = trimmedModelLabel;

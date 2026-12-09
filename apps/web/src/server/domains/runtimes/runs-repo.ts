@@ -15,6 +15,7 @@ import {
   releaseAgentRunLock,
 } from "@/server/infra/realtime";
 import { mapRoomTeamTaskRow, mapRoomThreadRow } from "@/server/domains/rooms/threads-repo";
+import { getAgentChatSessionMeta } from "@/server/domains/agents/repo";
 import type { AgentRunExecutionConfig, ExecutionSurface, ThinkingLevel } from "@kova/protocol";
 import type { RuntimeProvider } from "@/types/workbench";
 
@@ -28,7 +29,9 @@ export interface AgentRunRecord {
   binaryPath?: string;
   scopeType: ExecutionSurface;
   scopeId: string;
+  roomId?: string;
   taskId?: string;
+  cwd?: string;
   triggerMessageId?: string;
   status: "queued" | "claimed" | "running" | "completed" | "failed" | "cancelled";
   prompt: string;
@@ -62,7 +65,9 @@ export async function enqueueAgentRun(input: {
   runtimeId: string;
   scopeType: ExecutionSurface;
   scopeId: string;
+  roomId?: string;
   taskId?: string;
+  cwd?: string;
   triggerMessageId?: string;
   prompt: string;
   executionConfig?: AgentRunExecutionConfig | null;
@@ -71,6 +76,8 @@ export async function enqueueAgentRun(input: {
   const id = `run-${randomUUID().slice(0, 10)}`;
   const executionConfig = input.executionConfig
     ? {
+        ...(input.executionConfig.cwd ? { cwd: input.executionConfig.cwd } : {}),
+        ...(input.executionConfig.roomId ? { roomId: input.executionConfig.roomId } : {}),
         ...(input.executionConfig.systemPrompt
           ? { systemPrompt: input.executionConfig.systemPrompt }
           : {}),
@@ -174,7 +181,9 @@ export async function claimNextAgentRunForMachine(
     binaryPath: rt?.binaryPath ?? undefined,
     scopeType: row.scope_type as ExecutionSurface,
     scopeId: row.scope_id,
+    roomId: cfg?.roomId,
     taskId: row.task_id ?? undefined,
+    cwd: cfg?.cwd,
     status: "running",
     prompt: row.prompt,
     systemPrompt: cfg?.systemPrompt,
@@ -209,7 +218,9 @@ export async function getAgentRunById(runId: string): Promise<AgentRunRecord | n
     binaryPath: rt?.binaryPath ?? undefined,
     scopeType: row.scopeType as ExecutionSurface,
     scopeId: row.scopeId,
+    roomId: cfg?.roomId,
     taskId: row.taskId ?? undefined,
+    cwd: cfg?.cwd,
     triggerMessageId: row.triggerMessageId ?? undefined,
     status: row.status as AgentRunRecord["status"],
     prompt: row.prompt,
@@ -279,12 +290,15 @@ export async function findActiveRunForScope(
 
 export async function updateTaskSessionRuntime(
   sessionId: string,
-  runtimeId: string | null
+  runtimeId: string | null,
+  executor?: { agentId?: string | null; agentName?: string }
 ): Promise<void> {
   await db
     .update(taskSessions)
     .set({
       runtimeId: runtimeId || null,
+      ...(executor?.agentId !== undefined ? { agentId: executor.agentId || null } : {}),
+      ...(executor?.agentName !== undefined ? { agentName: executor.agentName } : {}),
       externalSessionId: null,
       updatedAt: new Date(),
     })
@@ -459,11 +473,13 @@ async function reapSingleAgentRunRow(
       error: reason,
     });
   } else if (row.scopeType === "agent_chat") {
+    const sessionMeta = await getAgentChatSessionMeta(row.scopeId);
     await publishWorkbenchEvent({
       type: "agent_chat_stream_end",
       workspaceId: row.workspaceId,
       userId: row.userId ?? undefined,
-      targetKey: row.scopeId,
+      targetKey: sessionMeta?.targetKey ?? row.scopeId,
+      sessionId: sessionMeta?.id,
       error: reason,
     });
   } else {

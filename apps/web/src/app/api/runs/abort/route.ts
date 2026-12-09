@@ -81,15 +81,19 @@ export async function POST(request: Request): Promise<NextResponse> {
       activeRun = await findActiveRunForScope("secretary", workspaceId, ctx.user.id);
     } else if (scopeKey.startsWith("agent-chat:")) {
       // Supported formats:
-      // - "agent-chat:<workspaceId>:<targetKey>" (client shorthand)
-      // - "agent-chat:<workspaceId>:<userId>:<targetKey>" (canonical)
+      // - "agent-chat:<workspaceId>:<sessionIdOrTargetKey>" (client shorthand)
+      // - "agent-chat:<workspaceId>:<userId>:<sessionIdOrTargetKey>" (canonical)
       const rest = scopeKey.slice("agent-chat:".length);
       const firstColon = rest.indexOf(":");
       const workspaceId = firstColon > 0 ? rest.slice(0, firstColon).trim() : "";
       const remainder = firstColon > 0 ? rest.slice(firstColon + 1) : "";
-      let targetKey = "";
-      if (remainder.startsWith("custom:") || remainder.startsWith("runtime:")) {
-        targetKey = remainder;
+      let scopeId = "";
+      if (
+        remainder.startsWith("acs-") ||
+        remainder.startsWith("custom:") ||
+        remainder.startsWith("runtime:")
+      ) {
+        scopeId = remainder;
       } else {
         const secondColon = remainder.indexOf(":");
         if (secondColon > 0) {
@@ -97,15 +101,15 @@ export async function POST(request: Request): Promise<NextResponse> {
           if (targetUserId && targetUserId !== ctx.user.id) {
             return NextResponse.json({ error: "无权中止他人的智能体对话" }, { status: 403 });
           }
-          targetKey = remainder.slice(secondColon + 1);
+          scopeId = remainder.slice(secondColon + 1);
         }
       }
-      if (!workspaceId || !targetKey) {
+      if (!workspaceId || !scopeId) {
         return NextResponse.json({ error: "无效的 agent-chat scopeKey" }, { status: 400 });
       }
       requireWorkspaceAccess(ctx, workspaceId);
-      normalizedScopeKey = makeAgentChatScopeKey(workspaceId, ctx.user.id, targetKey);
-      activeRun = await findActiveRunForScope("agent_chat", targetKey, ctx.user.id);
+      normalizedScopeKey = makeAgentChatScopeKey(workspaceId, ctx.user.id, scopeId);
+      activeRun = await findActiveRunForScope("agent_chat", scopeId, ctx.user.id);
     } else {
       return NextResponse.json({ error: "不支持的 scopeKey 类型" }, { status: 400 });
     }

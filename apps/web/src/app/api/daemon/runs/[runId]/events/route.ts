@@ -9,7 +9,8 @@ import {
   updateRoomTeamTaskRecord,
   updateRoomThreadRecord,
 } from "@/server/domains/rooms/threads-repo";
-import { addTaskAssetRecord } from "@/server/domains/tasks/repo";
+import { getAgentChatSessionMeta } from "@/server/domains/agents/repo";
+import { addTaskAssetRecord, getTaskSessionOwnerInfo } from "@/server/domains/tasks/repo";
 import {
   extractTextDelta,
   extractThinkingDelta,
@@ -43,6 +44,24 @@ export async function POST(
     if (events.length > 0) {
       void touchCloudSandboxActivity(run.machineId);
       void touchAgentRunEventActivity(run.id);
+    }
+
+    const agentChatSessionMeta =
+      run.scopeType === "agent_chat" ? await getAgentChatSessionMeta(run.scopeId) : null;
+    const isAgentChatLegacyScope =
+      run.scopeType === "agent_chat" &&
+      (run.scopeId.startsWith("custom:") || run.scopeId.startsWith("runtime:"));
+    if (run.scopeType === "agent_chat" && !agentChatSessionMeta && !isAgentChatLegacyScope) {
+      return NextResponse.json({ ok: true, skippedDeleted: true });
+    }
+    const agentChatTargetKey = agentChatSessionMeta?.targetKey ?? run.scopeId;
+    const agentChatSessionId = agentChatSessionMeta?.id;
+
+    if (run.scopeType === "task_session") {
+      const activeTaskSession = await getTaskSessionOwnerInfo(run.scopeId);
+      if (!activeTaskSession) {
+        return NextResponse.json({ ok: true, skippedDeleted: true });
+      }
     }
 
     for (const rawEvent of events) {
@@ -192,7 +211,8 @@ export async function POST(
         const teamTask = await getRoomTeamTaskRecord(run.scopeId);
         if (!teamTask) continue;
         const parentThread = await getRoomThreadRecord(teamTask.threadId);
-        const threadOwnerId = parentThread?.createdByUserId ?? run.userId;
+        if (!parentThread) continue;
+        const threadOwnerId = parentThread.createdByUserId ?? run.userId;
         if (normalized.type === "agent_start") {
           await publishWorkbenchEvent({
             type: "room_team_task_stream_start",
@@ -341,7 +361,8 @@ export async function POST(
             type: "agent_chat_stream_start",
             workspaceId: run.workspaceId,
             userId: run.userId,
-            targetKey: run.scopeId,
+            targetKey: agentChatTargetKey,
+            sessionId: agentChatSessionId,
             agentName: normalized.agentName,
             agentHandle: normalized.agentHandle,
             modelLabel: normalized.modelLabel,
@@ -354,7 +375,8 @@ export async function POST(
             type: "agent_chat_stream_delta",
             workspaceId: run.workspaceId,
             userId: run.userId,
-            targetKey: run.scopeId,
+            targetKey: agentChatTargetKey,
+            sessionId: agentChatSessionId,
             text: delta,
           });
           continue;
@@ -365,7 +387,8 @@ export async function POST(
             type: "agent_chat_stream_thinking",
             workspaceId: run.workspaceId,
             userId: run.userId,
-            targetKey: run.scopeId,
+            targetKey: agentChatTargetKey,
+            sessionId: agentChatSessionId,
             text: thinkingDelta,
           });
           continue;
@@ -376,7 +399,8 @@ export async function POST(
             type: "agent_chat_stream_tool",
             workspaceId: run.workspaceId,
             userId: run.userId,
-            targetKey: run.scopeId,
+            targetKey: agentChatTargetKey,
+            sessionId: agentChatSessionId,
             trace,
           });
         }

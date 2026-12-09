@@ -68,7 +68,14 @@ export async function POST(request: Request): Promise<NextResponse> {
     );
     return NextResponse.json({ task }, { status: 201 });
   } catch (error) {
-    const status = error instanceof InternalToolError ? error.statusCode : 500;
+    const status =
+      error instanceof InternalToolError
+        ? error.statusCode
+        : error instanceof Error &&
+            "statusCode" in error &&
+            typeof (error as { statusCode?: unknown }).statusCode === "number"
+          ? (error as { statusCode: number }).statusCode
+          : 500;
     const message = error instanceof Error ? error.message : "创建任务失败";
     return NextResponse.json({ error: message }, { status });
   }

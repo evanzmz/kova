@@ -1,5 +1,13 @@
 import { enqueueAgentRun, getAgentRuntimeWithMachine } from "@/server/domains/runtimes";
-import { getHarnessSessionRecord, getOrCreateHarnessSessionId } from "@/server/agent/sessions-repo";
+import {
+  getOrCreateHarnessSessionId,
+  resolveOrInvalidateCliSessionForCwd,
+  updateHarnessSessionMeta,
+} from "@/server/agent/sessions-repo";
+import {
+  initRoomCloudDirectory,
+  resolveExecutionWorkingDirectory,
+} from "@/server/agent/working-directory";
 import {
   resolveWorkspacePiExecutionConfig,
   syncWorkspaceProvidersToPiAgentVolume,
@@ -29,6 +37,8 @@ export interface ResolvedLocalRuntimeTarget {
     name: string;
     kind: "local";
     status: string;
+    ownerUserId?: string;
+    visibility?: "private" | "shared";
   };
 }
 
@@ -72,6 +82,8 @@ export async function resolveLocalRuntimeTarget(
       name: loaded.machine.name,
       kind: "local",
       status: loaded.machine.status,
+      ownerUserId: loaded.machine.ownerUserId,
+      visibility: loaded.machine.visibility,
     },
   };
 }
@@ -92,6 +104,18 @@ export async function dispatchLocalBridgeAgent(
     );
   }
 
+  const effectiveWorkingDirectory = await resolveExecutionWorkingDirectory({
+    mode: "local_bridge",
+    workspaceId: request.tenant.workspaceId,
+    userId: request.tenant.userId,
+    surface: request.surface,
+    scopeId: request.scopeId,
+    roomId: request.roomId,
+    taskId: request.taskId,
+    explicitWorkingDirectory: request.workingDirectory,
+    localMachine: target.machine,
+  });
+
   // Isolate local CLI session pointers per runtime so local agy/codex/claude/pi never collide
   // with Cloud Kova's `kova-...` session pointer or with each other in the same room/thread.
   const harnessSessionKey = makeLocalRuntimeSessionKey(request.scopeKey, target.runtime.id);
@@ -101,9 +125,10 @@ export async function dispatchLocalBridgeAgent(
       ? await getOrCreateHarnessSessionId(
           harnessSessionKey,
           request.surface,
-          request.tenant.workspaceId
+          request.tenant.workspaceId,
+          effectiveWorkingDirectory
         )
-      : (await getHarnessSessionRecord(harnessSessionKey))?.externalSessionId);
+      : await resolveOrInvalidateCliSessionForCwd(harnessSessionKey, effectiveWorkingDirectory));
 
   // Non-Pi CLIs (agy / codex / claude) only accept CLI-minted session IDs on resume,
   // never Kova's synthetic `kova-...` IDs.
@@ -119,6 +144,8 @@ export async function dispatchLocalBridgeAgent(
   });
 
   const executionConfig: AgentRunExecutionConfig = {
+    cwd: effectiveWorkingDirectory,
+    ...(request.roomId ? { roomId: request.roomId } : {}),
     ...(request.context.systemPrompt ? { systemPrompt: request.context.systemPrompt } : {}),
     ...(request.thinkingLevel ? { thinkingLevel: request.thinkingLevel } : {}),
     enabledConnectorIds: effectiveConnectorIds,
@@ -186,6 +213,7 @@ export async function dispatchLocalBridgeAgent(
     agentHandle: target.runtime.provider,
     modelLabel,
     externalSessionId,
+    workingDirectory: effectiveWorkingDirectory,
   };
 }
 
@@ -238,13 +266,38 @@ export async function dispatchCloudSandboxAgent(
     );
   }
 
+  const effectiveWorkingDirectory = await resolveExecutionWorkingDirectory({
+    mode: "cloud_sandbox",
+    workspaceId: request.tenant.workspaceId,
+    userId: request.tenant.userId,
+    surface: request.surface,
+    scopeId: request.scopeId,
+    roomId: request.roomId,
+    taskId: request.taskId,
+    explicitWorkingDirectory: request.workingDirectory,
+  });
+
+  if (request.roomId) {
+    await initRoomCloudDirectory(request.tenant.workspaceId, request.roomId);
+  }
+
   const externalSessionId =
     request.externalSessionId?.trim() ||
     (await getOrCreateHarnessSessionId(
       request.scopeKey,
       request.surface,
-      request.tenant.workspaceId
+      request.tenant.workspaceId,
+      effectiveWorkingDirectory
     ));
+
+  if (request.externalSessionId?.trim()) {
+    await updateHarnessSessionMeta(request.scopeKey, {
+      externalSessionId: request.externalSessionId.trim(),
+      workingDirectory: effectiveWorkingDirectory,
+      scopeType: request.surface,
+      workspaceId: request.tenant.workspaceId,
+    });
+  }
 
   const effectiveConnectorIds = await filterEffectiveConnectorIdsForWorkspace({
     workspaceId: request.tenant.workspaceId,
@@ -253,6 +306,8 @@ export async function dispatchCloudSandboxAgent(
   });
 
   const executionConfig: AgentRunExecutionConfig = {
+    cwd: effectiveWorkingDirectory,
+    ...(request.roomId ? { roomId: request.roomId } : {}),
     ...(request.context.systemPrompt ? { systemPrompt: request.context.systemPrompt } : {}),
     ...(resolvedPiConfig.selectedModel
       ? {
@@ -316,5 +371,6 @@ export async function dispatchCloudSandboxAgent(
     agentHandle: request.agentIdentity.handle,
     modelLabel,
     externalSessionId,
+    workingDirectory: effectiveWorkingDirectory,
   };
 }

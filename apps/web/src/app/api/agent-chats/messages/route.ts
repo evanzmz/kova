@@ -10,6 +10,7 @@ export async function POST(request: Request): Promise<Response> {
     const body = (await request.json()) as {
       workspaceId?: string;
       targetKey?: string;
+      sessionId?: string;
       content?: string;
       attachmentFileIds?: string[];
       modelOverride?: SecretaryModelOverride | null;
@@ -27,6 +28,7 @@ export async function POST(request: Request): Promise<Response> {
       workspaceId,
       user: ctx.user,
       targetKey: body.targetKey ?? "",
+      sessionId: body.sessionId,
       content: body.content ?? "",
       attachmentFileIds: body.attachmentFileIds,
       modelOverride: body.modelOverride ?? null,

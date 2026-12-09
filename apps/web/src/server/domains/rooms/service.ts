@@ -4,6 +4,10 @@ import { desc, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { roomMessages } from "@/db/schema";
 import { deleteAgentSessionSnapshot, runAgent } from "@/server/agent";
+import {
+  resolveTargetExecutionWorkingDirectory,
+  sanitizeCustomWorkingDirectoryInput,
+} from "@/server/agent/working-directory";
 import { getAgentRecord } from "@/server/domains/agents/repo";
 import { isMachineAccessibleToUser } from "@/server/domains/auth/guard";
 import { AuthError, isUserRoomMember } from "@/server/domains/auth/session";
@@ -29,6 +33,7 @@ import {
   getRoomRecord,
   markRoomReadRecord,
   resetRoomHistory,
+  setRoomUserLocalWorkingDirectoryRecord,
   updateRoomRecord,
 } from "@/server/domains/rooms/repo";
 import { getAgentRuntimeWithMachine } from "@/server/domains/runtimes";
@@ -107,6 +112,28 @@ export async function updateRoomSettings(
   }
   await publishWorkbenchEvent({ type: "room_updated", room: updated });
   return updated;
+}
+
+export async function updateMyRoomPreferences(params: {
+  room: Room;
+  userId: string;
+  localWorkingDirectory?: string | null;
+}): Promise<{ localWorkingDirectory: string | null }> {
+  const sanitized = sanitizeCustomWorkingDirectoryInput(params.localWorkingDirectory);
+  const saved = await setRoomUserLocalWorkingDirectoryRecord(
+    params.room.id,
+    params.room.workspaceId,
+    params.userId,
+    sanitized
+  );
+  await publishWorkbenchEvent({
+    type: "room_user_preference_updated",
+    workspaceId: params.room.workspaceId,
+    roomId: params.room.id,
+    userId: params.userId,
+    localWorkingDirectory: saved,
+  });
+  return { localWorkingDirectory: saved };
 }
 
 export async function deleteWorkspaceRoom(roomId: string): Promise<{ workspaceId: string }> {
@@ -566,6 +593,14 @@ export async function createRoomMessageStreamResponse(params: {
       const unseenRoomMessages = await collectUnseenRoomMessages(room.id, messageId);
       const effectiveConnectors =
         params.enabledConnectorIds ?? getDefaultConnectorIdsForSurface("room");
+      const resolvedDir = await resolveTargetExecutionWorkingDirectory({
+        workspaceId: room.workspaceId,
+        userId,
+        surface: "room",
+        scopeId: room.id,
+        roomId: room.id,
+        runtimeId: primaryProfile.runtimeId,
+      });
 
       const compiledContext = compileRoomContext({
         roomId: room.id,
@@ -578,6 +613,7 @@ export async function createRoomMessageStreamResponse(params: {
         customSystemPrompt: primaryProfile.customSystemPrompt,
         isLocalRuntime: primaryProfile.isLocalRuntime,
         localMachineName: primaryProfile.localMachineName,
+        workingDirectory: resolvedDir.workingDirectory,
         userContent: `${replyTo ? `[回复 ${replyTo.senderName}: "${replyTo.content}"]\n` : ""}[${sender.name}]: ${content || "请查看并分析我随消息上传的附件。"}`,
         mentions,
         recentMessages: unseenRoomMessages,
@@ -591,6 +627,8 @@ export async function createRoomMessageStreamResponse(params: {
           surface: "room",
           scopeKey,
           scopeId: room.id,
+          roomId: room.id,
+          workingDirectory: resolvedDir.workingDirectory,
           triggerMessageId: messageId,
           runtimeId: primaryProfile.runtimeId,
           agentIdentity: {
@@ -751,6 +789,14 @@ export async function dispatchQueuedRoomFollowUp(roomId: string): Promise<void> 
     const unseenRoomMessages = await collectUnseenRoomMessages(room.id);
     const effectiveConnectors =
       latest.enabledConnectorIds ?? getDefaultConnectorIdsForSurface("room");
+    const resolvedDir = await resolveTargetExecutionWorkingDirectory({
+      workspaceId: room.workspaceId,
+      userId: latest.userId,
+      surface: "room",
+      scopeId: room.id,
+      roomId: room.id,
+      runtimeId: profile.runtimeId,
+    });
 
     const compiledContext = compileRoomContext({
       roomId: room.id,
@@ -763,6 +809,7 @@ export async function dispatchQueuedRoomFollowUp(roomId: string): Promise<void> 
       customSystemPrompt: profile.customSystemPrompt,
       isLocalRuntime: profile.isLocalRuntime,
       localMachineName: profile.localMachineName,
+      workingDirectory: resolvedDir.workingDirectory,
       userContent: combinedPrompt,
       mentions: mergedMentions,
       recentMessages: unseenRoomMessages,
@@ -776,6 +823,8 @@ export async function dispatchQueuedRoomFollowUp(roomId: string): Promise<void> 
         surface: "room",
         scopeKey,
         scopeId: room.id,
+        roomId: room.id,
+        workingDirectory: resolvedDir.workingDirectory,
         runtimeId: profile.runtimeId,
         agentIdentity: {
           id: profile.member.id,

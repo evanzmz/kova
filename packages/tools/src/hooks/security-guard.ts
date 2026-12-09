@@ -1,5 +1,5 @@
 import path from "node:path";
-import { isTeamCaptainContext, isTeamWorkerContext } from "../context.js";
+import { isTeamCaptainContext, isTeamWorkerContext, resolveActiveRoomId } from "../context.js";
 import type { PiExtensionAPI, PiToolCallEventResult } from "../pi-types.js";
 import type { KovaToolContext } from "../types.js";
 
@@ -36,13 +36,13 @@ function extractTargetRoomIdFromPath(rawPath: string, workspaceVolumeDir: string
 function isDisallowedRoomDirectoryPath(rawPath: string, ctx: KovaToolContext): boolean {
   const targetRoomId = extractTargetRoomIdFromPath(rawPath, ctx.workspaceVolumeDir);
   if (!targetRoomId) return false;
-  const activeRoomId = ctx.scopeType === "room" ? ctx.scopeId?.trim() : "";
+  const activeRoomId = resolveActiveRoomId(ctx);
   return !activeRoomId || targetRoomId !== activeRoomId;
 }
 
 function commandTouchesDisallowedRoomDir(command: string, ctx: KovaToolContext): boolean {
   const matches = command.matchAll(/\/rooms\/([a-zA-Z0-9._-]+)/g);
-  const activeRoomId = ctx.scopeType === "room" ? ctx.scopeId?.trim() : "";
+  const activeRoomId = resolveActiveRoomId(ctx);
   let foundSpecific = false;
   for (const m of matches) {
     foundSpecific = true;

@@ -8,6 +8,8 @@ import {
 } from "./types";
 
 export const DEFAULT_LOCAL_USER_ID = "user-me";
+export const SANDBOX_USER_VOLUME_DIR = "/kova/user";
+export const SANDBOX_WORKSPACE_VOLUME_DIR = "/kova/workspace";
 
 const SAFE_SEGMENT_RE = /^[a-zA-Z0-9._-]{1,128}$/;
 
@@ -105,6 +107,54 @@ export function workspaceRoomUploadsPrefix(workspaceId: string, roomId: string):
 
 export function workspaceRoomArtifactsPrefix(workspaceId: string, roomId: string): string {
   return `${workspaceRoomRootPrefix(workspaceId, roomId)}/artifacts`;
+}
+
+/**
+ * Canonical Cloud Harness Sandbox working directories mounted inside persistent volumes
+ * (`/kova/workspace` and `/kova/user`) so workspace/room files survive container restarts.
+ */
+export function sandboxRoomWorkDir(roomId: string): string {
+  return `${SANDBOX_WORKSPACE_VOLUME_DIR}/rooms/${sanitizeTenantSegment(roomId, "roomId")}`;
+}
+
+export function sandboxAgentChatWorkDir(workspaceId: string, sessionId: string): string {
+  return `${SANDBOX_USER_VOLUME_DIR}/workspaces/${sanitizeTenantSegment(workspaceId, "workspaceId")}/agent-chats/${sanitizeTenantSegment(sessionId, "sessionId")}`;
+}
+
+export function sandboxTaskWorkDir(taskId: string): string {
+  return `${SANDBOX_WORKSPACE_VOLUME_DIR}/tasks/${sanitizeTenantSegment(taskId, "taskId")}`;
+}
+
+export function sandboxSecretaryWorkDir(workspaceId: string): string {
+  return `${SANDBOX_USER_VOLUME_DIR}/workspaces/${sanitizeTenantSegment(workspaceId, "workspaceId")}/secretary`;
+}
+
+/**
+ * Managed local runtime fallback directories (`~/.kova/workspaces/...`) partitioned by workspace
+ * and conversation/room/task scope when the user does not bind a custom local repository path.
+ */
+export function localManagedAgentChatDir(workspaceId: string, sessionId: string): string {
+  return `~/.kova/workspaces/${sanitizeTenantSegment(workspaceId, "workspaceId")}/agent-chats/${sanitizeTenantSegment(sessionId, "sessionId")}`;
+}
+
+export function localManagedRoomDir(workspaceId: string, roomId: string): string {
+  return `~/.kova/workspaces/${sanitizeTenantSegment(workspaceId, "workspaceId")}/rooms/${sanitizeTenantSegment(roomId, "roomId")}`;
+}
+
+export function localManagedRoomThreadDir(
+  workspaceId: string,
+  roomId: string,
+  threadId: string
+): string {
+  return `${localManagedRoomDir(workspaceId, roomId)}/threads/${sanitizeTenantSegment(threadId, "threadId")}`;
+}
+
+export function localManagedTaskDir(workspaceId: string, taskId: string): string {
+  return `~/.kova/workspaces/${sanitizeTenantSegment(workspaceId, "workspaceId")}/tasks/${sanitizeTenantSegment(taskId, "taskId")}`;
+}
+
+export function localManagedSecretaryDir(workspaceId: string): string {
+  return `~/.kova/workspaces/${sanitizeTenantSegment(workspaceId, "workspaceId")}/secretary`;
 }
 
 /**
@@ -287,4 +337,20 @@ export async function ensureTenantDirectories(
   ]);
 
   initializedTenantKeys.add(cacheKey);
+}
+
+/**
+ * Initializes the shared cloud storage directories (`rooms/{roomId}`, `uploads`, `artifacts`)
+ * whenever a workspace group chat room is created.
+ */
+export async function ensureRoomStorageDirectories(
+  storage: StorageAdapter,
+  workspaceId: string,
+  roomId: string
+): Promise<void> {
+  await Promise.all([
+    storage.ensureDir(workspaceRoomRootPrefix(workspaceId, roomId)),
+    storage.ensureDir(workspaceRoomUploadsPrefix(workspaceId, roomId)),
+    storage.ensureDir(workspaceRoomArtifactsPrefix(workspaceId, roomId)),
+  ]);
 }

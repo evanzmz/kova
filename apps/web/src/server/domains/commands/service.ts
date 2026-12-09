@@ -5,6 +5,7 @@ import {
   requireTaskSessionOwner,
   requireWorkspaceMember,
 } from "@/server/domains/auth/session";
+import { getAgentChatSessionMeta } from "@/server/domains/agents/repo";
 import { resolveAccessibleAgentChatTarget } from "@/server/domains/agents/service";
 import { getRoomRecord } from "@/server/domains/rooms/repo";
 import { getRoomTeamTaskRecord, getRoomThreadRecord } from "@/server/domains/rooms/threads-repo";
@@ -62,11 +63,23 @@ async function resolveScopeMetadata(
     const workspaceId = (workspaceIdHint || "").trim();
     if (!workspaceId) throw new Error("缺少工作区 ID");
     await requireWorkspaceMember(userId, workspaceId);
-    await resolveAccessibleAgentChatTarget(workspaceId, scopeId, userId);
+    if (scopeId.startsWith("custom:") || scopeId.startsWith("runtime:")) {
+      await resolveAccessibleAgentChatTarget(workspaceId, scopeId, userId);
+      return {
+        scopeKey: makeAgentChatScopeKey(workspaceId, userId, scopeId),
+        workspaceId,
+        resolvedScopeId: scopeId,
+      };
+    }
+    const sessionMeta = await getAgentChatSessionMeta(scopeId);
+    if (!sessionMeta || sessionMeta.workspaceId !== workspaceId || sessionMeta.userId !== userId) {
+      throw new Error("智能体会话不存在或无权访问");
+    }
+    await resolveAccessibleAgentChatTarget(workspaceId, sessionMeta.targetKey, userId);
     return {
-      scopeKey: makeAgentChatScopeKey(workspaceId, userId, scopeId),
+      scopeKey: makeAgentChatScopeKey(workspaceId, userId, sessionMeta.id),
       workspaceId,
-      resolvedScopeId: scopeId,
+      resolvedScopeId: sessionMeta.id,
     };
   }
 

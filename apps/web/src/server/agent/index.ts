@@ -144,7 +144,9 @@ async function countMessagesForSurface(
             .where(
               and(
                 eq(agentChatMessages.workspaceId, workspaceId),
-                eq(agentChatMessages.targetKey, scopeId)
+                scopeId.startsWith("custom:") || scopeId.startsWith("runtime:")
+                  ? eq(agentChatMessages.targetKey, scopeId)
+                  : eq(agentChatMessages.sessionId, scopeId)
               )
             )
         : surface === "room"

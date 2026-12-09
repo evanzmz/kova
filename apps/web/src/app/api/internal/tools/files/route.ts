@@ -9,7 +9,21 @@ import {
 } from "@/server/domains/tools/service";
 import { StoragePathEscapeError } from "@kova/storage";
 
-const VALID_SCOPES = new Set<InternalFileScope>(["personal", "workspace", "uploads", "artifacts"]);
+const VALID_SCOPES = new Set<InternalFileScope>([
+  "personal",
+  "workspace",
+  "room",
+  "uploads",
+  "artifacts",
+]);
+
+function resolveVerifiedRoomId(auth: {
+  roomId?: string;
+  scopeType?: string;
+  scopeId?: string;
+}): string | undefined {
+  return auth.roomId?.trim() || (auth.scopeType === "room" ? auth.scopeId?.trim() : undefined);
+}
 
 function parseScope(raw: string | null | undefined): InternalFileScope {
   if (raw && VALID_SCOPES.has(raw as InternalFileScope)) {
@@ -34,6 +48,8 @@ export async function GET(request: Request): Promise<NextResponse> {
     const relPath = url.searchParams.get("path") ?? "";
     const action = url.searchParams.get("action") === "read" ? "read" : "list";
 
+    const roomId = resolveVerifiedRoomId(auth);
+
     if (action === "read") {
       if (!relPath.trim()) {
         return NextResponse.json({ error: "缺少 path 参数" }, { status: 400 });
@@ -41,6 +57,7 @@ export async function GET(request: Request): Promise<NextResponse> {
       const file = await readInternalStorageFile({
         workspaceId: auth.workspaceId,
         userId: auth.userId,
+        roomId,
         scope,
         path: relPath,
       });
@@ -50,6 +67,7 @@ export async function GET(request: Request): Promise<NextResponse> {
     const listing = await listInternalStorageFiles({
       workspaceId: auth.workspaceId,
       userId: auth.userId,
+      roomId,
       scope,
       path: relPath,
     });
@@ -99,6 +117,7 @@ export async function POST(request: Request): Promise<NextResponse> {
     const saved = await writeInternalStorageFile({
       workspaceId: auth.workspaceId,
       userId: auth.userId,
+      roomId: resolveVerifiedRoomId(auth),
       scope,
       path: body.path,
       content: body.content,

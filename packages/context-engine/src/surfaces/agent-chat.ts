@@ -1,5 +1,9 @@
 import { applyContextBudget, DEFAULT_PROMPT_BUDGET_TOKENS, estimateTokens } from "../budgeter";
-import { buildMcpToolGuidance, formatAttachmentsContextBlock } from "../mcp-guide";
+import {
+  buildMcpToolGuidance,
+  formatAttachmentsContextBlock,
+  formatWorkingDirectoryContract,
+} from "../mcp-guide";
 import type { AgentChatContextInput, CompiledContext, ContextBlock } from "../types";
 
 /**
@@ -7,6 +11,10 @@ import type { AgentChatContextInput, CompiledContext, ContextBlock } from "../ty
  */
 export function compileAgentChatContext(input: AgentChatContextInput): CompiledContext {
   const toolGuide = buildMcpToolGuidance("agent_chat", input.enabledConnectorIds);
+  const cwdContract = formatWorkingDirectoryContract({
+    workingDirectory: input.workingDirectory,
+    isLocalRuntime: input.isLocalRuntime,
+  });
 
   const identityLines: string[] = [
     `你是「${input.agentName}」(@${input.agentHandle})，正在工作区「${input.workspaceName}」(workspaceId: ${input.workspaceId}) 中与用户进行一对一直连对话。`,
@@ -20,6 +28,10 @@ export function compileAgentChatContext(input: AgentChatContextInput): CompiledC
     identityLines.push(
       `运行环境：本地桥接 CLI${input.localMachineName ? `（宿主机：${input.localMachineName}）` : ""}，你可以直接操作本机工作目录，也可按需调用 Kova MCP 工具访问工作区任务与群聊。`
     );
+  }
+
+  if (cwdContract) {
+    identityLines.push(cwdContract);
   }
 
   if (input.customSystemPrompt?.trim()) {

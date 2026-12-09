@@ -70,6 +70,9 @@ export function TaskBoardPanel({
   const allTaskSessions = useWorkbenchStore((s) => s.store?.taskSessions);
   const currentUser = useWorkbenchStore((s) => s.currentUser);
   const activeWorkspaceId = useWorkbenchStore((s) => s.activeWorkspaceId);
+  const workspaceMembers = useWorkbenchStore(
+    (s) => s.store?.membersByWorkspace?.[activeWorkspaceId] ?? []
+  );
   const rolesByWorkspace = useWorkbenchStore((s) => s.store?.rolesByWorkspace);
   const currentRole = rolesByWorkspace?.[activeWorkspaceId] ?? "member";
   const canEditTask = (task: TaskItem): boolean =>
@@ -317,6 +320,8 @@ export function TaskBoardPanel({
         status={createStatus}
         onStatusChange={setCreateStatus}
         defaultAssigneeName={defaultAssigneeName}
+        currentUserId={currentUser?.id}
+        workspaceMembers={workspaceMembers}
         rooms={workspaceRooms}
         defaultRoomId={effectiveScope === "room" ? activeRoomId : ""}
         onCreateTask={createTask}

@@ -31,6 +31,7 @@ export interface DaemonAuthResult {
   runId?: string;
   scopeType?: ExecutionSurface;
   scopeId?: string;
+  roomId?: string;
   role?: WorkspaceRole;
   enabledConnectorIds?: string[];
 }
@@ -108,6 +109,7 @@ export async function authenticateDaemonRequest(
       runId: runClaims.runId,
       scopeType: runClaims.scopeType,
       scopeId: runClaims.scopeId,
+      roomId: runClaims.roomId,
       role: liveRole,
       enabledConnectorIds: runClaims.enabledConnectorIds,
     };

@@ -3,17 +3,27 @@ import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { rooms, workspaces } from "@/db/schema";
 import { deleteAgentSessionSnapshot, runAgent } from "@/server/agent";
+import {
+  resolveTargetExecutionWorkingDirectory,
+  sanitizeCustomWorkingDirectoryInput,
+} from "@/server/agent/working-directory";
 import { isMachineAccessibleToUser } from "@/server/domains/auth/guard";
 import { AuthError, authErrorResponse } from "@/server/domains/auth/session";
 import {
   assertAttachableWorkspaceFiles,
   resolveAndBindMessageAttachments,
 } from "@/server/domains/files/service";
-import { getAgentRuntimeWithMachine } from "@/server/domains/runtimes";
+import {
+  findActiveRunForScope,
+  finishAgentRun,
+  getAgentRuntimeWithMachine,
+} from "@/server/domains/runtimes";
 import { getDefaultMembers } from "@/server/domains/workbench/service";
 import {
   acquireAgentRunLock,
   makeAgentChatScopeKey,
+  publishAbortSignal,
+  publishDaemonEvent,
   publishWorkbenchEvent,
   releaseAgentRunLock,
   updateAgentRunSnapshot,
@@ -28,14 +38,24 @@ import {
   type WorkspaceRole,
 } from "@kova/protocol";
 import { DEFAULT_LOCAL_USER_ID } from "@kova/storage";
-import type { CustomAgentItem, Room, SecretaryModelOverride } from "@/types/workbench";
+import type {
+  AgentChatSession,
+  CustomAgentItem,
+  Room,
+  SecretaryModelOverride,
+} from "@/types/workbench";
 import {
   appendAgentChatMessage,
   createCustomAgentRecord,
+  createOrReuseEmptyAgentChatSession,
   deleteCustomAgentRecord,
+  ensureAgentChatSessionForMessage,
+  getAgentChatSessionMeta,
   getAgentRecord,
   listCustomAgents,
   resetAgentChatConversation,
+  softDeleteAgentChatSessionRecord,
+  updateAgentChatSessionWorkingDirectoryRecord,
   updateCustomAgentRecord,
   updateCustomAgentShareState,
 } from "./repo";
@@ -342,14 +362,130 @@ export async function resolveAccessibleAgentChatTarget(
   };
 }
 
+export async function createAgentChatSessionThread(params: {
+  workspaceId: string;
+  userId?: string;
+  targetKey: string;
+  title?: string;
+  workingDirectory?: string | null;
+  forceNew?: boolean;
+}): Promise<{ session: AgentChatSession; created: boolean }> {
+  const userId = params.userId?.trim() || DEFAULT_LOCAL_USER_ID;
+  await resolveAccessibleAgentChatTarget(params.workspaceId, params.targetKey, userId);
+
+  const sanitizedDir =
+    params.workingDirectory !== undefined
+      ? sanitizeCustomWorkingDirectoryInput(params.workingDirectory)
+      : undefined;
+
+  const result = await createOrReuseEmptyAgentChatSession({
+    workspaceId: params.workspaceId,
+    userId,
+    targetKey: params.targetKey,
+    title: params.title,
+    workingDirectory: sanitizedDir,
+    forceNew: params.forceNew,
+  });
+
+  await publishWorkbenchEvent({
+    type: result.created ? "agent_chat_session_created" : "agent_chat_session_updated",
+    workspaceId: params.workspaceId,
+    userId,
+    session: result.session,
+  });
+
+  return result;
+}
+
+export async function updateAgentChatSessionDirectory(params: {
+  workspaceId: string;
+  userId?: string;
+  sessionId: string;
+  workingDirectory: string | null;
+}): Promise<AgentChatSession> {
+  const userId = params.userId?.trim() || DEFAULT_LOCAL_USER_ID;
+  const sanitized = sanitizeCustomWorkingDirectoryInput(params.workingDirectory);
+  const updated = await updateAgentChatSessionWorkingDirectoryRecord({
+    sessionId: params.sessionId,
+    workspaceId: params.workspaceId,
+    userId,
+    workingDirectory: sanitized,
+    requireEmpty: true,
+  });
+  if (!updated) {
+    throw new AuthError("智能体会话不存在或无权访问", 404);
+  }
+  if (updated.conflict) {
+    throw new AuthError("当前会话已开始对话，工作目录已锁定；请新建会话切换目录", 409);
+  }
+
+  await publishWorkbenchEvent({
+    type: "agent_chat_session_updated",
+    workspaceId: params.workspaceId,
+    userId,
+    session: updated.session,
+  });
+
+  return updated.session;
+}
+
+export async function softDeleteAgentChatSessionThread(params: {
+  sessionId: string;
+  userId: string;
+}): Promise<{ deleted: boolean; targetKey?: string }> {
+  const sessionMeta = await getAgentChatSessionMeta(params.sessionId);
+  if (!sessionMeta) {
+    return { deleted: false };
+  }
+  if (sessionMeta.userId !== params.userId) {
+    throw new AuthError("仅会话所属用户可删除该对话记录", 403);
+  }
+
+  const scopeKey = makeAgentChatScopeKey(sessionMeta.workspaceId, params.userId, sessionMeta.id);
+  const activeRun = await findActiveRunForScope("agent_chat", sessionMeta.id, params.userId);
+  if (activeRun) {
+    await finishAgentRun(activeRun.id, { status: "cancelled", error: "会话已被删除" });
+    await publishDaemonEvent(activeRun.machineId, {
+      type: "run_abort",
+      runId: activeRun.id,
+      scopeKey,
+    }).catch(() => {});
+  }
+  await publishAbortSignal(scopeKey).catch(() => {});
+  await releaseAgentRunLock(scopeKey).catch(() => {});
+
+  const res = await softDeleteAgentChatSessionRecord(sessionMeta.id);
+  if (res.deleted) {
+    await publishWorkbenchEvent({
+      type: "agent_chat_session_deleted",
+      workspaceId: sessionMeta.workspaceId,
+      userId: params.userId,
+      targetKey: sessionMeta.targetKey,
+      sessionId: sessionMeta.id,
+    });
+  }
+  return { deleted: res.deleted, targetKey: sessionMeta.targetKey };
+}
+
 export async function resetAgentChatThread(params: {
   workspaceId: string;
   userId?: string;
   targetKey: string;
+  sessionId?: string;
 }): Promise<void> {
   const userId = params.userId?.trim() || DEFAULT_LOCAL_USER_ID;
   await resolveAccessibleAgentChatTarget(params.workspaceId, params.targetKey, userId);
-  await resetAgentChatConversation(params.workspaceId, userId, params.targetKey);
+  const resolvedSessionId = await resetAgentChatConversation(
+    params.workspaceId,
+    userId,
+    params.targetKey,
+    params.sessionId
+  );
+  if (resolvedSessionId) {
+    await deleteAgentSessionSnapshot({
+      scopeKey: makeAgentChatScopeKey(params.workspaceId, userId, resolvedSessionId),
+    });
+  }
   await deleteAgentSessionSnapshot({
     scopeKey: makeAgentChatScopeKey(params.workspaceId, userId, params.targetKey),
   });
@@ -358,6 +494,7 @@ export async function resetAgentChatThread(params: {
     workspaceId: params.workspaceId,
     userId,
     targetKey: params.targetKey,
+    sessionId: resolvedSessionId ?? undefined,
   });
 }
 
@@ -366,6 +503,7 @@ export async function createAgentChatMessageStreamResponse(params: {
   user?: AuthUser;
   userId?: string;
   targetKey: string;
+  sessionId?: string;
   content: string;
   attachmentFileIds?: string[];
   modelOverride?: SecretaryModelOverride | null;
@@ -427,14 +565,63 @@ export async function createAgentChatMessageStreamResponse(params: {
     fileIds: attachmentFileIds,
   });
 
-  const scopeKey = makeAgentChatScopeKey(workspaceId, userId, targetKey);
+  let ensuredSession: {
+    session: AgentChatSession;
+    created: boolean;
+    updatedTitle: boolean;
+  };
+  try {
+    ensuredSession = await ensureAgentChatSessionForMessage({
+      workspaceId,
+      userId,
+      targetKey,
+      sessionId: params.sessionId,
+      initialContent: content || "请查看并分析我随消息上传的附件。",
+    });
+  } catch (error) {
+    return Response.json(
+      { error: error instanceof Error ? error.message : "会话不存在" },
+      { status: 404 }
+    );
+  }
+
+  let chatSession = ensuredSession.session;
+  const hadExistingMessages = chatSession.messages.length > 0;
+  let effectiveWorkingDirectory = chatSession.workingDirectory;
+  let lockedDirectoryNow = false;
+
+  if (!effectiveWorkingDirectory) {
+    const resolvedDir = await resolveTargetExecutionWorkingDirectory({
+      workspaceId,
+      userId,
+      surface: "agent_chat",
+      scopeId: chatSession.id,
+      runtimeId,
+    });
+    effectiveWorkingDirectory = resolvedDir.workingDirectory;
+    if (!hadExistingMessages) {
+      const updated = await updateAgentChatSessionWorkingDirectoryRecord({
+        sessionId: chatSession.id,
+        workspaceId,
+        userId,
+        workingDirectory: effectiveWorkingDirectory,
+      });
+      if (updated) {
+        chatSession = updated.session;
+        lockedDirectoryNow = true;
+      }
+    }
+  }
+
+  const scopeKey = makeAgentChatScopeKey(workspaceId, userId, chatSession.id);
   const runId = randomUUID();
   const startedAt = new Date().toISOString();
 
   const acquired = await acquireAgentRunLock(scopeKey, runId, {
     scopeKey,
     scopeType: "agent_chat",
-    targetId: targetKey,
+    targetId: chatSession.id,
+    ownerUserId: userId,
     agentName: agentIdentity.name,
     agentHandle: agentIdentity.handle,
     modelLabel: initialModelLabel,
@@ -455,6 +642,7 @@ export async function createAgentChatMessageStreamResponse(params: {
   });
 
   const userMessage = await appendAgentChatMessage({
+    sessionId: chatSession.id,
     workspaceId,
     userId,
     targetKey,
@@ -475,11 +663,36 @@ export async function createAgentChatMessageStreamResponse(params: {
     });
   }
 
+  if (ensuredSession.created) {
+    await publishWorkbenchEvent({
+      type: "agent_chat_session_created",
+      workspaceId,
+      userId,
+      session: {
+        ...chatSession,
+        messages: [userMessage],
+        updatedAt: userMessage.createdAt,
+      },
+    });
+  } else if (ensuredSession.updatedTitle || lockedDirectoryNow) {
+    await publishWorkbenchEvent({
+      type: "agent_chat_session_updated",
+      workspaceId,
+      userId,
+      session: {
+        ...chatSession,
+        messages: [...chatSession.messages, userMessage],
+        updatedAt: userMessage.createdAt,
+      },
+    });
+  }
+
   await publishWorkbenchEvent({
     type: "agent_chat_message_added",
     workspaceId,
     userId,
     targetKey,
+    sessionId: chatSession.id,
     message: userMessage,
   });
 
@@ -496,6 +709,7 @@ export async function createAgentChatMessageStreamResponse(params: {
     customSystemPrompt,
     isLocalRuntime,
     localMachineName,
+    workingDirectory: effectiveWorkingDirectory,
     userContent: content || "请查看并分析我随消息上传的附件。",
     attachments: attachments.length > 0 ? attachments : undefined,
     enabledConnectorIds: effectiveConnectors,
@@ -505,14 +719,21 @@ export async function createAgentChatMessageStreamResponse(params: {
     let handedOffToBridge = false;
 
     try {
-      send("user_message", { message: userMessage });
+      send("session", {
+        session: {
+          ...chatSession,
+          updatedAt: userMessage.createdAt,
+        },
+      });
+      send("user_message", { message: userMessage, sessionId: chatSession.id });
 
       const result = await runAgent(
         {
           tenant: { workspaceId, userId },
           surface: "agent_chat",
           scopeKey,
-          scopeId: targetKey,
+          scopeId: chatSession.id,
+          workingDirectory: effectiveWorkingDirectory,
           runtimeId,
           agentIdentity,
           context: {
@@ -527,6 +748,7 @@ export async function createAgentChatMessageStreamResponse(params: {
         (event) => {
           if (event.type === "agent_start") {
             send("stream_start", {
+              sessionId: chatSession.id,
               agentName: event.agentName,
               agentHandle: event.agentHandle,
               modelLabel: event.modelLabel,
@@ -534,7 +756,8 @@ export async function createAgentChatMessageStreamResponse(params: {
             void updateAgentRunSnapshot(scopeKey, {
               scopeKey,
               scopeType: "agent_chat",
-              targetId: targetKey,
+              targetId: chatSession.id,
+              ownerUserId: userId,
               agentName: event.agentName,
               agentHandle: event.agentHandle,
               modelLabel: event.modelLabel,
@@ -545,6 +768,7 @@ export async function createAgentChatMessageStreamResponse(params: {
               workspaceId,
               userId,
               targetKey,
+              sessionId: chatSession.id,
               agentName: event.agentName,
               agentHandle: event.agentHandle,
               modelLabel: event.modelLabel,
@@ -556,6 +780,7 @@ export async function createAgentChatMessageStreamResponse(params: {
       handedOffToBridge = true;
       send("queued", {
         runId: result.runId,
+        sessionId: chatSession.id,
         mode: result.mode,
         machineId: result.machineId,
         runtimeId: result.runtimeId,
@@ -565,12 +790,13 @@ export async function createAgentChatMessageStreamResponse(params: {
       });
     } catch (error) {
       const message = error instanceof Error ? error.message : `${agentIdentity.name} 调度执行失败`;
-      send("error", { message });
+      send("error", { message, sessionId: chatSession.id });
       await publishWorkbenchEvent({
         type: "agent_chat_stream_end",
         workspaceId,
         userId,
         targetKey,
+        sessionId: chatSession.id,
         error: message,
       });
     } finally {

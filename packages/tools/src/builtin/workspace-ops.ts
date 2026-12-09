@@ -197,7 +197,8 @@ export const BUILTIN_WORKSPACE_TOOLS: readonly KovaToolDefinition[] = [
   },
   {
     name: "kova_create_task",
-    description: "在当前工作区看板上创建一个新任务并实时同步给所有在线协作者",
+    description:
+      "在当前工作区看板上创建一个新任务并实时同步给所有在线协作者。注意：任务只能分派给工作区内的真人成员，禁止分派给任何 AI Agent（由人类负责人自行决定使用哪个 Agent 执行）。",
     category: "builtin",
     connectorId: "workspace-ops",
     inputSchema: {
@@ -227,7 +228,8 @@ export const BUILTIN_WORKSPACE_TOOLS: readonly KovaToolDefinition[] = [
         },
         assigneeName: {
           type: "string",
-          description: "负责人名称（可选）",
+          description:
+            "真人负责人姓名或 handle（只能是当前工作区内的真人成员，禁止传入 AI Agent；可省略，默认当前发起人）",
         },
         roomId: {
           type: "string",
@@ -261,7 +263,7 @@ export const BUILTIN_WORKSPACE_TOOLS: readonly KovaToolDefinition[] = [
   {
     name: "kova_update_task",
     description:
-      "更新看板任务的标题、描述、状态、优先级、截止日期或负责人（支持传入任务 ID 或编号如 MZ-1）",
+      "更新看板任务的标题、描述、状态、优先级、截止日期或负责人（支持传入任务 ID 或编号如 MZ-1；负责人只能改为工作区真人成员）",
     category: "builtin",
     connectorId: "workspace-ops",
     inputSchema: {
@@ -284,7 +286,10 @@ export const BUILTIN_WORKSPACE_TOOLS: readonly KovaToolDefinition[] = [
           description: "新优先级（可选）",
         },
         dueDate: { type: "string", description: "新截止日期（传空字符串可清除）" },
-        assigneeName: { type: "string", description: "新负责人名称（可选）" },
+        assigneeName: {
+          type: "string",
+          description: "新真人负责人名称或 handle（仅限工作区真人成员，不可设为 AI Agent；可选）",
+        },
       },
     },
     async execute(args, ctx) {

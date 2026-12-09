@@ -20,7 +20,6 @@ import {
 import { type FormEvent, type KeyboardEvent, type ReactElement, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { MarkdownContent } from "@/components/shared/markdown-content";
-import { Input } from "@/components/ui/input";
 import {
   Select,
   SelectItem,
@@ -42,6 +41,9 @@ import {
   type TaskStatus,
 } from "@/types/workbench";
 import { TaskAddAssetDialog, TaskAssetPreviewDialog } from "./task-asset-dialogs";
+import { buildTaskExecutorOptions, parseTaskExecutorValue } from "./task-agent-options";
+import { TaskAssigneeSelect } from "./task-assignee-select";
+import { TaskExecutorSelect } from "./task-executor-select";
 import { TaskPriorityIcon, TaskPriorityTooltipIcon } from "./task-priority-badge";
 import { TaskSidecarPanel } from "./task-sidecar-panel";
 import { TaskStatusIcon, TaskStatusTooltipIcon } from "./task-status-icon";
@@ -69,6 +71,15 @@ export function TaskDetailTab({
 }: TaskDetailTabProps): ReactElement {
   const currentUser = useWorkbenchStore((s) => s.currentUser);
   const rolesByWorkspace = useWorkbenchStore((s) => s.store?.rolesByWorkspace);
+  const workspaceMembers = useWorkbenchStore(
+    (s) => s.store?.membersByWorkspace?.[task.workspaceId] ?? []
+  );
+  const customAgents = useWorkbenchStore((s) =>
+    (s.store?.agents ?? []).filter((a) => a.workspaceId === task.workspaceId)
+  );
+  const runtimeMachines = useWorkbenchStore((s) =>
+    (s.store?.runtimeMachines ?? []).filter((m) => m.workspaceId === task.workspaceId)
+  );
   const currentRole = rolesByWorkspace?.[task.workspaceId] ?? "member";
   const canEditCurrentTask = canEditTask(currentRole, task, currentUser);
   const canDeleteCurrentTask = canDeleteTask(currentRole, task, currentUser?.id);
@@ -85,11 +96,12 @@ export function TaskDetailTab({
   const addTaskComment = useWorkbenchStore((s) => s.addTaskComment);
   const addTaskAsset = useWorkbenchStore((s) => s.addTaskAsset);
   const deleteTaskAsset = useWorkbenchStore((s) => s.deleteTaskAsset);
+  const deleteTaskSession = useWorkbenchStore((s) => s.deleteTaskSession);
   const sendTaskToChat = useWorkbenchStore((s) => s.sendTaskToChat);
 
   const [title, setTitle] = useState(task.title);
   const [description, setDescription] = useState(task.description ?? "");
-  const [assignee, setAssignee] = useState(task.assigneeName);
+  const [selectedExecutorValue, setSelectedExecutorValue] = useState("__cloud__");
   const [saving, setSaving] = useState(false);
   const [savedHint, setSavedHint] = useState(false);
 
@@ -100,6 +112,20 @@ export function TaskDetailTab({
 
   const [addAssetOpen, setAddAssetOpen] = useState(false);
   const [previewAsset, setPreviewAsset] = useState<TaskAsset | null>(null);
+
+  const executorOptions = useMemo(
+    () =>
+      buildTaskExecutorOptions({
+        customAgents,
+        runtimeMachines,
+        currentUserId: currentUser?.id,
+      }),
+    [customAgents, runtimeMachines, currentUser?.id]
+  );
+
+  const effectiveExecutorValue = executorOptions.some((o) => o.value === selectedExecutorValue)
+    ? selectedExecutorValue
+    : "__cloud__";
 
   const priority = task.priority ?? "medium";
   const activities = task.activities ?? [];
@@ -137,9 +163,7 @@ export function TaskDetailTab({
     );
 
   const isContentDirty =
-    title.trim() !== task.title ||
-    description.trim() !== (task.description ?? "") ||
-    assignee.trim() !== task.assigneeName;
+    title.trim() !== task.title || description.trim() !== (task.description ?? "");
 
   const handleSaveContent = async (): Promise<void> => {
     if (!canEditCurrentTask || !title.trim() || saving) return;
@@ -148,7 +172,6 @@ export function TaskDetailTab({
       await updateTask(task.id, {
         title: title.trim(),
         description,
-        assigneeName: assignee.trim() || task.assigneeName,
       });
       setSavedHint(true);
       setTimeout(() => setSavedHint(false), 1800);
@@ -161,7 +184,11 @@ export function TaskDetailTab({
     if (executingTask) return;
     setExecutingTask(true);
     try {
-      await startTaskSession(task);
+      const executor = parseTaskExecutorValue(effectiveExecutorValue, executorOptions);
+      await startTaskSession(task, {
+        agentId: executor.agentId,
+        runtimeId: executor.runtimeId,
+      });
     } finally {
       setExecutingTask(false);
     }
@@ -171,7 +198,11 @@ export function TaskDetailTab({
     if (executingTask) return;
     setExecutingTask(true);
     try {
-      await createAndOpenTaskSession(task);
+      const executor = parseTaskExecutorValue(effectiveExecutorValue, executorOptions);
+      await createAndOpenTaskSession(task, {
+        agentId: executor.agentId,
+        runtimeId: executor.runtimeId,
+      });
     } finally {
       setExecutingTask(false);
     }
@@ -241,6 +272,16 @@ export function TaskDetailTab({
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
+          {(task.status === "todo" || task.status === "in_progress") && (
+            <TaskExecutorSelect
+              options={executorOptions}
+              value={effectiveExecutorValue}
+              disabled={executingTask}
+              triggerClassName="hidden w-[184px] sm:inline-flex"
+              onValueChange={setSelectedExecutorValue}
+            />
+          )}
+
           {task.status === "todo" && (
             <Button
               type="button"
@@ -405,30 +446,26 @@ export function TaskDetailTab({
 
                 <div className="space-y-1">
                   <span className="block text-[11px] font-medium text-muted-foreground">
-                    负责人
+                    负责人（真人）
                   </span>
-                  <div className="flex items-center gap-1.5">
-                    <span className="flex size-5 shrink-0 items-center justify-center rounded-full bg-muted text-[11px] font-medium text-muted-foreground">
-                      {task.assigneeInitial}
-                    </span>
-                    <Input
-                      size="sm"
-                      value={assignee}
-                      disabled={!canEditCurrentTask}
-                      onChange={(e) => setAssignee(e.target.value)}
-                      onBlur={() => {
-                        if (
-                          canEditCurrentTask &&
-                          assignee.trim() &&
-                          assignee.trim() !== task.assigneeName
-                        ) {
-                          void handleSaveContent();
-                        }
-                      }}
-                      aria-label="负责人"
-                      className="h-7 flex-1 bg-background text-xs"
-                    />
-                  </div>
+                  <TaskAssigneeSelect
+                    members={workspaceMembers}
+                    valueUserId={task.assigneeUserId}
+                    fallbackName={task.assigneeName}
+                    fallbackInitial={task.assigneeInitial}
+                    disabled={!canEditCurrentTask}
+                    ariaLabel="负责人（真人）"
+                    triggerSize="sm"
+                    triggerClassName="h-7 w-full bg-background text-xs"
+                    onSelectMember={(member) => {
+                      if (canEditCurrentTask) {
+                        void updateTask(task.id, {
+                          assigneeUserId: member.userId,
+                          assigneeName: member.name,
+                        });
+                      }
+                    }}
+                  />
                 </div>
 
                 <div className="space-y-1">
@@ -637,6 +674,7 @@ export function TaskDetailTab({
           piInfo={piInfo}
           onOpenSession={(sessionId) => openTaskSessionTab(task, sessionId)}
           onCreateSession={() => void handleNewSession()}
+          onDeleteSession={deleteTaskSession}
           creatingSession={executingTask}
           onOpenAddAsset={() => setAddAssetOpen(true)}
           onPreviewAsset={setPreviewAsset}

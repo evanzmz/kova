@@ -7,8 +7,10 @@ import {
   roomReadStates,
   rooms,
   roomThreads,
+  roomUserPreferences,
   workspaces,
 } from "@/db/schema";
+import { initRoomCloudDirectory } from "@/server/agent/working-directory";
 import { makeRoomScopeKey } from "@/server/infra/realtime";
 import { isUserRoomMember } from "@/server/domains/auth/session";
 import {
@@ -80,6 +82,8 @@ export async function createRoomRecord(input: {
     createdAt: now,
     updatedAt: now,
   });
+
+  void initRoomCloudDirectory(ws.id, id);
 
   const nowIso = now.toISOString();
   return {
@@ -330,6 +334,32 @@ export async function listRoomReadStatesForUser(
     map[row.roomId] = toIso(row.lastReadAt);
   }
   return map;
+}
+
+export async function setRoomUserLocalWorkingDirectoryRecord(
+  roomId: string,
+  workspaceId: string,
+  userId: string,
+  localWorkingDirectory: string | null
+): Promise<string | null> {
+  const now = new Date();
+  await db
+    .insert(roomUserPreferences)
+    .values({
+      roomId,
+      userId,
+      workspaceId,
+      localWorkingDirectory,
+      updatedAt: now,
+    })
+    .onConflictDoUpdate({
+      target: [roomUserPreferences.roomId, roomUserPreferences.userId],
+      set: {
+        localWorkingDirectory,
+        updatedAt: now,
+      },
+    });
+  return localWorkingDirectory;
 }
 
 export async function resetRoomHistory(roomId: string): Promise<void> {

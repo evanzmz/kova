@@ -5,7 +5,9 @@ import {
   CheckCircle2Icon,
   CircleIcon,
   CrownIcon,
+  FolderIcon,
   Loader2Icon,
+  LockIcon,
   Maximize2Icon,
   Share2Icon,
   SquareIcon,
@@ -177,6 +179,16 @@ export function RoomThreadPanel({
                 定位原消息
               </button>
             </div>
+            {thread.workingDirectory && (
+              <div
+                className="mt-0.5 inline-flex max-w-full items-center gap-1 rounded bg-muted/60 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
+                title={`已锁定工作目录：${thread.workingDirectory}`}
+              >
+                <LockIcon aria-hidden="true" className="size-2.5 shrink-0" />
+                <FolderIcon aria-hidden="true" className="size-2.5 shrink-0" />
+                <span className="truncate">{thread.workingDirectory}</span>
+              </div>
+            )}
           </div>
         </div>
 

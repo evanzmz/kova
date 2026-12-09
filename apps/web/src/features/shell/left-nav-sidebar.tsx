@@ -14,11 +14,21 @@ import {
   LogOutIcon,
   PlusIcon,
   SettingsIcon,
+  Trash2Icon,
   UsersIcon,
 } from "lucide-react";
 import { type FormEvent, type ReactElement, useMemo, useState } from "react";
 import { KovaAvatar } from "@/components/shared/kova-mascot";
 import { UserAvatar } from "@/components/shared/user-avatar";
+import {
+  AlertDialog,
+  AlertDialogClose,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogPopup,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { Checkbox } from "@/components/ui/checkbox";
 import { CheckboxGroup } from "@/components/ui/checkbox-group";
@@ -50,6 +60,7 @@ import { CreateAgentDialog } from "@/features/agents/create-agent-dialog";
 import { cn } from "@/lib/utils";
 import { getLocalCliBrandHint, type AuthUser, type WorkspaceMemberItem } from "@kova/protocol";
 import type {
+  AgentChatSession,
   AgentChatTargetKind,
   CustomAgentItem,
   PiRuntimeInfo,
@@ -123,6 +134,24 @@ type RecentSessionEntry =
       updatedAt: string;
       isStreaming: boolean;
       isFailed: boolean;
+    }
+  | {
+      kind: "agent_chat";
+      id: string;
+      targetKind: AgentChatTargetKind;
+      targetId: string;
+      targetKey: string;
+      sessionId: string;
+      tabId: string;
+      title: string;
+      sourceDetail: string;
+      tooltip: string;
+      updatedAt: string;
+      brandHint: string | null;
+      avatarText?: string;
+      avatarTone?: CustomAgentItem["avatarTone"];
+      isStreaming: boolean;
+      isFailed: false;
     };
 
 function resolveRuntimeBrandHint(
@@ -143,6 +172,8 @@ interface LeftNavSidebarProps {
   rooms: Room[];
   threadsByRoom: Record<string, RoomThreadItem[]>;
   customAgents: CustomAgentItem[];
+  agentChatSessions: AgentChatSession[];
+  activeAgentSessionByTarget?: Record<string, string>;
   taskSessions: TaskSession[];
   tasksById: Record<string, TaskItem>;
   runtimeMachines: RuntimeMachineItem[];
@@ -154,6 +185,7 @@ interface LeftNavSidebarProps {
   streamingRoomIds: ReadonlySet<string>;
   streamingRoomThreadIds: ReadonlySet<string>;
   streamingTaskSessionIds: ReadonlySet<string>;
+  streamingAgentSessionIds: ReadonlySet<string>;
   streamingAgentChatKeys: ReadonlySet<string>;
   secretaryStreaming: boolean;
   piInfo: PiRuntimeInfo | null;
@@ -165,8 +197,11 @@ interface LeftNavSidebarProps {
   onOpenFilesTab: () => void;
   onOpenRoomTab: (roomId: string) => void;
   onOpenRoomThread: (roomId: string, threadId: string) => void;
-  onOpenAgentTab: (targetKind: AgentChatTargetKind, targetId: string) => void;
+  onOpenAgentTab: (targetKind: AgentChatTargetKind, targetId: string, sessionId?: string) => void;
   onOpenTaskSessionTab: (task: TaskItem, sessionId: string) => void;
+  onDeleteTaskSession: (sessionId: string) => Promise<boolean>;
+  onDeleteRoomThread: (roomId: string, threadId: string) => Promise<boolean>;
+  onDeleteAgentChatSession: (targetKey: string, sessionId: string) => Promise<boolean>;
   onCreateRoom: (input: {
     name: string;
     description?: string;
@@ -190,6 +225,8 @@ export function LeftNavSidebar({
   rooms,
   threadsByRoom,
   customAgents,
+  agentChatSessions,
+  activeAgentSessionByTarget = {},
   taskSessions,
   tasksById,
   runtimeMachines,
@@ -201,6 +238,7 @@ export function LeftNavSidebar({
   streamingRoomIds,
   streamingRoomThreadIds,
   streamingTaskSessionIds,
+  streamingAgentSessionIds,
   streamingAgentChatKeys,
   secretaryStreaming,
   piInfo,
@@ -214,6 +252,9 @@ export function LeftNavSidebar({
   onOpenRoomThread,
   onOpenAgentTab,
   onOpenTaskSessionTab,
+  onDeleteTaskSession,
+  onDeleteRoomThread,
+  onDeleteAgentChatSession,
   onCreateRoom,
   onCreateCustomAgent,
   onLogout,
@@ -235,6 +276,8 @@ export function LeftNavSidebar({
   );
 
   const [agentDialogOpen, setAgentDialogOpen] = useState(false);
+  const [pendingDeleteEntry, setPendingDeleteEntry] = useState<RecentSessionEntry | null>(null);
+  const [deletingRecent, setDeletingRecent] = useState(false);
 
   const [roomsOpen, setRoomsOpen] = useState(true);
   const [agentsOpen, setAgentsOpen] = useState(true);
@@ -297,6 +340,75 @@ export function LeftNavSidebar({
       }
     }
 
+    // 3. Direct 1-on-1 Agent Chat sessions (custom agents & local bridged CLI runtimes)
+    for (const session of agentChatSessions) {
+      if (currentUser && session.userId && session.userId !== currentUser.id) {
+        continue;
+      }
+      const isRuntimeTarget = session.targetKey.startsWith("runtime:");
+      const targetKind: AgentChatTargetKind = isRuntimeTarget ? "runtime" : "custom";
+      const targetId = isRuntimeTarget
+        ? session.targetKey.slice("runtime:".length)
+        : session.targetKey.startsWith("custom:")
+          ? session.targetKey.slice("custom:".length)
+          : session.targetKey;
+
+      let agentName = targetId;
+      let sourceDetail = isRuntimeTarget ? "本地智能体" : "自定义智能体";
+      let brandHint: string | null = null;
+      let avatarText: string | undefined;
+      let avatarTone: CustomAgentItem["avatarTone"] | undefined;
+
+      if (isRuntimeTarget) {
+        let foundRuntimeName: string | undefined;
+        let foundMachineName: string | undefined;
+        for (const machine of runtimeMachines) {
+          const rt = machine.runtimes.find((r) => r.id === targetId);
+          if (rt) {
+            foundRuntimeName = rt.displayName;
+            foundMachineName = machine.name;
+            brandHint = resolveRuntimeBrandHint(rt.provider, piInfo);
+            break;
+          }
+        }
+        agentName = foundRuntimeName ?? "本地智能体";
+        sourceDetail = foundMachineName ? `${agentName} · ${foundMachineName}` : agentName;
+      } else {
+        const customAgent = customAgents.find((a) => a.id === targetId);
+        agentName = customAgent?.name ?? "自定义智能体";
+        sourceDetail = customAgent?.role?.trim()
+          ? `${agentName} · ${customAgent.role.trim()}`
+          : agentName;
+        avatarText = customAgent?.avatarText ?? agentName.slice(0, 1);
+        avatarTone = customAgent?.avatarTone;
+      }
+
+      const lastMsg = session.messages[session.messages.length - 1];
+      const updatedAt = lastMsg?.createdAt ?? session.updatedAt;
+      const isStreaming =
+        streamingAgentSessionIds.has(session.id) ||
+        streamingAgentSessionIds.has(`pending:${session.targetKey}`);
+
+      list.push({
+        kind: "agent_chat",
+        id: `ac:${session.id}`,
+        targetKind,
+        targetId,
+        targetKey: session.targetKey,
+        sessionId: session.id,
+        tabId: `agent:${targetKind}:${targetId}`,
+        title: session.title,
+        sourceDetail,
+        tooltip: `智能体 · ${sourceDetail} · ${session.title}`,
+        updatedAt,
+        brandHint,
+        avatarText,
+        avatarTone,
+        isStreaming,
+        isFailed: false,
+      });
+    }
+
     return list
       .sort((a, b) => {
         if (a.isStreaming !== b.isStreaming) return a.isStreaming ? -1 : 1;
@@ -309,8 +421,13 @@ export function LeftNavSidebar({
     tasksById,
     rooms,
     threadsByRoom,
+    agentChatSessions,
+    customAgents,
+    runtimeMachines,
+    piInfo,
     streamingTaskSessionIds,
     streamingRoomThreadIds,
+    streamingAgentSessionIds,
   ]);
 
   const sidebarAgents = useMemo<SidebarAgentEntry[]>(() => {
@@ -788,97 +905,146 @@ export function LeftNavSidebar({
               ) : (
                 <nav aria-label="最近会话列表" className="space-y-0.5">
                   {visibleRecentEntries.map((entry) => {
+                    const activeAgentSessionId =
+                      entry.kind === "agent_chat"
+                        ? (activeAgentSessionByTarget[entry.targetKey] ??
+                          agentChatSessions.find((s) => s.targetKey === entry.targetKey)?.id)
+                        : undefined;
                     const isActive =
                       entry.kind === "task"
                         ? activeTabId === entry.tabId
-                        : activeTabId === `room-thread:${entry.threadId}` ||
-                          (activeTabId === `room:${entry.roomId}` &&
-                            activeRoomThreadId === entry.threadId);
+                        : entry.kind === "agent_chat"
+                          ? activeTabId === entry.tabId && activeAgentSessionId === entry.sessionId
+                          : activeTabId === `room-thread:${entry.threadId}` ||
+                            (activeTabId === `room:${entry.roomId}` &&
+                              activeRoomThreadId === entry.threadId);
                     return (
-                      <button
+                      <div
                         key={entry.id}
-                        type="button"
-                        title={entry.tooltip}
-                        onClick={() => {
-                          if (entry.kind === "task") {
-                            onOpenTaskSessionTab(entry.task, entry.sessionId);
-                          } else {
-                            onOpenRoomThread(entry.roomId, entry.threadId);
-                          }
-                        }}
                         className={cn(
-                          "flex w-full items-start gap-2.5 rounded-lg px-2 py-1.5 text-left transition-colors",
+                          "group/recent relative flex items-start rounded-lg transition-colors",
                           isActive
                             ? "bg-background text-foreground shadow-2xs ring-1 ring-border/70 dark:bg-accent dark:ring-border/60"
                             : "text-foreground/80 hover:bg-accent/65 hover:text-foreground"
                         )}
                       >
-                        <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center">
-                          {entry.kind === "task" ? (
-                            <ClipboardCheckIcon
-                              aria-hidden="true"
-                              className="size-3.5 text-emerald-600 dark:text-emerald-400"
-                            />
-                          ) : entry.threadKind === "team" ? (
-                            <UsersIcon
-                              aria-hidden="true"
-                              className="size-3.5 text-violet-600 dark:text-violet-400"
-                            />
-                          ) : (
-                            <HashIcon
-                              aria-hidden="true"
-                              className="size-3.5 text-violet-600 dark:text-violet-400"
-                            />
-                          )}
-                        </span>
-                        <span className="min-w-0 flex-1">
-                          <span className="flex items-center gap-1.5">
-                            <span
-                              className={cn(
-                                "min-w-0 flex-1 truncate text-xs",
-                                isActive
-                                  ? "font-medium text-foreground"
-                                  : "font-medium text-foreground/85"
-                              )}
-                            >
-                              {entry.title}
-                            </span>
-                            {entry.isStreaming ? (
-                              <span
-                                className={cn(
-                                  "size-1.5 shrink-0 animate-pulse rounded-full",
-                                  entry.kind === "task" ? "bg-emerald-500" : "bg-violet-500"
-                                )}
-                                title="运行中"
+                        <button
+                          type="button"
+                          title={entry.tooltip}
+                          onClick={() => {
+                            if (entry.kind === "task") {
+                              onOpenTaskSessionTab(entry.task, entry.sessionId);
+                            } else if (entry.kind === "agent_chat") {
+                              onOpenAgentTab(entry.targetKind, entry.targetId, entry.sessionId);
+                            } else {
+                              onOpenRoomThread(entry.roomId, entry.threadId);
+                            }
+                          }}
+                          className="flex min-w-0 flex-1 items-start gap-2.5 px-2 py-1.5 text-left"
+                        >
+                          <span className="mt-0.5 flex size-5 shrink-0 items-center justify-center">
+                            {entry.kind === "task" ? (
+                              <ClipboardCheckIcon
+                                aria-hidden="true"
+                                className="size-3.5 text-emerald-600 dark:text-emerald-400"
                               />
-                            ) : entry.isFailed ? (
-                              <span
-                                className="size-1.5 shrink-0 rounded-full bg-destructive"
-                                title="执行失败或需处理"
+                            ) : entry.kind === "agent_chat" ? (
+                              entry.targetKind === "runtime" ? (
+                                <ProductBrandIcon hint={entry.brandHint} className="size-3.5" />
+                              ) : (
+                                <span
+                                  className={cn(
+                                    "flex size-4 items-center justify-center rounded text-[9px] font-semibold",
+                                    getAgentToneDotClass(entry.avatarTone)
+                                  )}
+                                >
+                                  {(entry.avatarText ?? "A").slice(0, 1)}
+                                </span>
+                              )
+                            ) : entry.threadKind === "team" ? (
+                              <UsersIcon
+                                aria-hidden="true"
+                                className="size-3.5 text-violet-600 dark:text-violet-400"
                               />
                             ) : (
-                              <span className="shrink-0 text-[10px] text-muted-foreground tabular-nums">
-                                {formatRelativeUpdate(entry.updatedAt)
-                                  .replace(/^更新于\s*/, "")
-                                  .replace("前", "")}
-                              </span>
+                              <HashIcon
+                                aria-hidden="true"
+                                className="size-3.5 text-violet-600 dark:text-violet-400"
+                              />
                             )}
                           </span>
-                          <span className="mt-0.5 flex items-center gap-1 text-[10.5px] text-muted-foreground">
-                            <span
-                              className={cn(
-                                "shrink-0 rounded px-1 py-px text-[9.5px] font-medium",
-                                entry.kind === "task"
-                                  ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
-                                  : "bg-violet-500/12 text-violet-700 dark:text-violet-300"
+                          <span className="min-w-0 flex-1">
+                            <span className="flex items-center gap-1.5">
+                              <span
+                                className={cn(
+                                  "min-w-0 flex-1 truncate text-xs",
+                                  isActive
+                                    ? "font-medium text-foreground"
+                                    : "font-medium text-foreground/85"
+                                )}
+                              >
+                                {entry.title}
+                              </span>
+                              {entry.isStreaming ? (
+                                <span
+                                  className={cn(
+                                    "size-1.5 shrink-0 animate-pulse rounded-full transition-opacity group-hover/recent:opacity-0",
+                                    entry.kind === "task"
+                                      ? "bg-emerald-500"
+                                      : entry.kind === "agent_chat"
+                                        ? "bg-sky-500"
+                                        : "bg-violet-500"
+                                  )}
+                                  title="运行中"
+                                />
+                              ) : entry.isFailed ? (
+                                <span
+                                  className="size-1.5 shrink-0 rounded-full bg-destructive transition-opacity group-hover/recent:opacity-0"
+                                  title="执行失败或需处理"
+                                />
+                              ) : (
+                                <span className="shrink-0 text-[10px] text-muted-foreground tabular-nums transition-opacity group-hover/recent:opacity-0">
+                                  {formatRelativeUpdate(entry.updatedAt)
+                                    .replace(/^更新于\s*/, "")
+                                    .replace("前", "")}
+                                </span>
                               )}
-                            >
-                              {entry.kind === "task" ? "任务" : "群聊"}
                             </span>
-                            <span className="min-w-0 flex-1 truncate">{entry.sourceDetail}</span>
+                            <span className="mt-0.5 flex items-center gap-1 text-[10.5px] text-muted-foreground">
+                              <span
+                                className={cn(
+                                  "shrink-0 rounded px-1 py-px text-[9.5px] font-medium",
+                                  entry.kind === "task"
+                                    ? "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
+                                    : entry.kind === "agent_chat"
+                                      ? "bg-sky-500/12 text-sky-700 dark:text-sky-300"
+                                      : "bg-violet-500/12 text-violet-700 dark:text-violet-300"
+                                )}
+                              >
+                                {entry.kind === "task"
+                                  ? "任务"
+                                  : entry.kind === "agent_chat"
+                                    ? "智能体"
+                                    : "群聊"}
+                              </span>
+                              <span className="min-w-0 flex-1 truncate">{entry.sourceDetail}</span>
+                            </span>
                           </span>
-                        </span>
-                      </button>
+                        </button>
+
+                        <button
+                          type="button"
+                          aria-label={`删除会话 ${entry.title}`}
+                          title="删除最近会话"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setPendingDeleteEntry(entry);
+                          }}
+                          className="absolute top-1.5 right-1.5 flex size-5 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity group-focus-within/recent:opacity-100 group-hover/recent:opacity-100 hover:bg-destructive/10 hover:text-destructive focus-visible:opacity-100"
+                        >
+                          <Trash2Icon aria-hidden="true" className="size-3" />
+                        </button>
+                      </div>
                     );
                   })}
 
@@ -1131,6 +1297,70 @@ export function LeftNavSidebar({
         onOpenChange={setAgentDialogOpen}
         onCreateAgent={onCreateCustomAgent}
       />
+
+      {/* Recent Session Soft-Delete Confirmation */}
+      <AlertDialog
+        open={Boolean(pendingDeleteEntry)}
+        onOpenChange={(open) => {
+          if (!open && !deletingRecent) setPendingDeleteEntry(null);
+        }}
+      >
+        <AlertDialogPopup>
+          {pendingDeleteEntry && (
+            <>
+              <AlertDialogHeader>
+                <AlertDialogTitle>确认删除会话「{pendingDeleteEntry.title}」</AlertDialogTitle>
+                <AlertDialogDescription>
+                  {pendingDeleteEntry.kind === "room_thread"
+                    ? "删除后将从「最近会话」及对应群聊的二级会话导轨与侧栏中移除（已分享到群聊的公开总结消息会保留）；该操作采用软删除。"
+                    : pendingDeleteEntry.kind === "task"
+                      ? "删除后将从「最近会话」及任务详情「我的会话」列表中移除（已沉淀到任务中的产出资产会保留）；该操作采用软删除。"
+                      : "删除后将从「最近会话」及该智能体的历史会话列表中移除；该操作采用软删除。"}
+                  {pendingDeleteEntry.isStreaming
+                    ? " 当前会话正在运行中，删除将同时中止这次执行。"
+                    : ""}
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogClose
+                  render={<Button type="button" variant="ghost" disabled={deletingRecent} />}
+                >
+                  取消
+                </AlertDialogClose>
+                <Button
+                  type="button"
+                  variant="destructive"
+                  disabled={deletingRecent}
+                  onClick={async () => {
+                    if (!pendingDeleteEntry || deletingRecent) return;
+                    setDeletingRecent(true);
+                    try {
+                      if (pendingDeleteEntry.kind === "task") {
+                        await onDeleteTaskSession(pendingDeleteEntry.sessionId);
+                      } else if (pendingDeleteEntry.kind === "room_thread") {
+                        await onDeleteRoomThread(
+                          pendingDeleteEntry.roomId,
+                          pendingDeleteEntry.threadId
+                        );
+                      } else {
+                        await onDeleteAgentChatSession(
+                          pendingDeleteEntry.targetKey,
+                          pendingDeleteEntry.sessionId
+                        );
+                      }
+                      setPendingDeleteEntry(null);
+                    } finally {
+                      setDeletingRecent(false);
+                    }
+                  }}
+                >
+                  {deletingRecent ? "删除中..." : "确认删除"}
+                </Button>
+              </AlertDialogFooter>
+            </>
+          )}
+        </AlertDialogPopup>
+      </AlertDialog>
     </aside>
   );
 }

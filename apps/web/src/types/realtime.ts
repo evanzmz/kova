@@ -1,6 +1,7 @@
 import type { WorkspaceFileItem } from "@kova/protocol";
 import type {
   AgentChatMessageItem,
+  AgentChatSession,
   ChatMessageItem,
   CustomAgentItem,
   Room,
@@ -41,6 +42,13 @@ export type WorkbenchRealtimeEvent =
   | { type: "room_created"; room: Room }
   | { type: "room_updated"; room: Room }
   | { type: "room_deleted"; workspaceId: string; roomId: string }
+  | {
+      type: "room_user_preference_updated";
+      workspaceId: string;
+      roomId: string;
+      userId: string;
+      localWorkingDirectory: string | null;
+    }
   | { type: "room_reset"; roomId: string }
   | { type: "room_message_added"; roomId: string; message: ChatMessageItem }
   | { type: "room_message_deleted"; roomId: string; messageId: string }
@@ -57,6 +65,7 @@ export type WorkbenchRealtimeEvent =
   | { type: "room_stream_end"; roomId: string; error?: string }
   | { type: "room_thread_created"; roomId: string; thread: RoomThreadItem }
   | { type: "room_thread_updated"; roomId: string; thread: RoomThreadItem }
+  | { type: "room_thread_deleted"; roomId: string; threadId: string }
   | {
       type: "room_thread_message_added";
       roomId: string;
@@ -180,6 +189,13 @@ export type WorkbenchRealtimeEvent =
   | { type: "task_session_stream_thinking"; userId?: string; sessionId: string; text: string }
   | { type: "task_session_stream_tool"; userId?: string; sessionId: string; trace: ToolCallTrace }
   | { type: "task_session_stream_end"; userId?: string; sessionId: string; error?: string }
+  | {
+      type: "task_session_deleted";
+      workspaceId: string;
+      userId?: string;
+      taskId: string;
+      sessionId: string;
+    }
   | { type: "task_asset_added"; task: TaskItem; asset: TaskAsset }
   | { type: "task_asset_deleted"; task: TaskItem; assetId: string }
   | {
@@ -221,12 +237,38 @@ export type WorkbenchRealtimeEvent =
   | { type: "agent_created"; agent: CustomAgentItem }
   | { type: "agent_updated"; agent: CustomAgentItem }
   | { type: "agent_deleted"; workspaceId: string; agentId: string }
-  | { type: "agent_chat_reset"; workspaceId: string; userId?: string; targetKey: string }
+  | {
+      type: "agent_chat_session_created";
+      workspaceId: string;
+      userId?: string;
+      session: AgentChatSession;
+    }
+  | {
+      type: "agent_chat_session_updated";
+      workspaceId: string;
+      userId?: string;
+      session: AgentChatSession;
+    }
+  | {
+      type: "agent_chat_session_deleted";
+      workspaceId: string;
+      userId?: string;
+      targetKey: string;
+      sessionId: string;
+    }
+  | {
+      type: "agent_chat_reset";
+      workspaceId: string;
+      userId?: string;
+      targetKey: string;
+      sessionId?: string;
+    }
   | {
       type: "agent_chat_message_added";
       workspaceId: string;
       userId?: string;
       targetKey: string;
+      sessionId?: string;
       message: AgentChatMessageItem;
     }
   | {
@@ -234,6 +276,7 @@ export type WorkbenchRealtimeEvent =
       workspaceId: string;
       userId?: string;
       targetKey: string;
+      sessionId?: string;
       agentName: string;
       agentHandle: string;
       modelLabel?: string;
@@ -243,6 +286,7 @@ export type WorkbenchRealtimeEvent =
       workspaceId: string;
       userId?: string;
       targetKey: string;
+      sessionId?: string;
       text: string;
     }
   | {
@@ -250,6 +294,7 @@ export type WorkbenchRealtimeEvent =
       workspaceId: string;
       userId?: string;
       targetKey: string;
+      sessionId?: string;
       text: string;
     }
   | {
@@ -257,6 +302,7 @@ export type WorkbenchRealtimeEvent =
       workspaceId: string;
       userId?: string;
       targetKey: string;
+      sessionId?: string;
       trace: ToolCallTrace;
     }
   | {
@@ -264,10 +310,8 @@ export type WorkbenchRealtimeEvent =
       workspaceId: string;
       userId?: string;
       targetKey: string;
+      sessionId?: string;
       error?: string;
     };
 
-export type DaemonStreamEvent =
-  | { type: "connected"; machineId: string; ts: string }
-  | { type: "run_available"; runId: string; runtimeId: string }
-  | { type: "run_abort"; runId: string; scopeKey: string };
+export type { DaemonStreamEvent } from "@kova/protocol";

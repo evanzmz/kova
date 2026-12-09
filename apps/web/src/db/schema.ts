@@ -4,6 +4,7 @@ import {
   integer,
   jsonb,
   pgTable,
+  primaryKey,
   text,
   timestamp,
   uniqueIndex,
@@ -216,6 +217,7 @@ export const roomThreads = pgTable(
     avatarText: text("avatar_text"),
     avatarTone: text("avatar_tone"),
     runtimeId: text("runtime_id"),
+    workingDirectory: text("working_directory"),
     routingEngine: text("routing_engine"),
     routingReason: text("routing_reason"),
     scopeKey: text("scope_key").notNull().unique(),
@@ -231,6 +233,7 @@ export const roomThreads = pgTable(
     error: text("error"),
     startedAt: timestamp("started_at", { withTimezone: true }).defaultNow().notNull(),
     finishedAt: timestamp("finished_at", { withTimezone: true }),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
@@ -265,6 +268,7 @@ export const roomTeamTasks = pgTable(
     avatarText: text("avatar_text"),
     avatarTone: text("avatar_tone"),
     runtimeId: text("runtime_id"),
+    workingDirectory: text("working_directory"),
     scopeKey: text("scope_key").notNull().unique(),
     status: text("status").notNull().default("pending"), // "pending" | "queued" | "running" | "completed" | "failed" | "blocked" | "cancelled"
     statusSummary: text("status_summary"),
@@ -274,6 +278,7 @@ export const roomTeamTasks = pgTable(
     error: text("error"),
     startedAt: timestamp("started_at", { withTimezone: true }),
     finishedAt: timestamp("finished_at", { withTimezone: true }),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
@@ -317,6 +322,25 @@ export const roomReadStates = pgTable(
     lastReadAt: timestamp("last_read_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [uniqueIndex("room_read_states_room_user_idx").on(table.roomId, table.userId)]
+);
+
+export const roomUserPreferences = pgTable(
+  "room_user_preferences",
+  {
+    roomId: text("room_id")
+      .notNull()
+      .references(() => rooms.id, { onDelete: "cascade" }),
+    userId: text("user_id").notNull(),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    localWorkingDirectory: text("local_working_directory"),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.roomId, table.userId] }),
+    index("room_user_preferences_ws_user_idx").on(table.workspaceId, table.userId),
+  ]
 );
 
 export const tasks = pgTable(
@@ -390,10 +414,13 @@ export const taskSessions = pgTable(
       .references(() => workspaces.id, { onDelete: "cascade" }),
     createdByUserId: text("created_by_user_id"),
     title: text("title").notNull(),
+    agentId: text("agent_id"),
     agentName: text("agent_name").notNull().default("Kova"),
     modelLabel: text("model_label"),
     runtimeId: text("runtime_id"),
+    workingDirectory: text("working_directory"),
     externalSessionId: text("external_session_id"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
@@ -460,6 +487,7 @@ export const harnessSessions = pgTable(
       .notNull()
       .references(() => workspaces.id, { onDelete: "cascade" }),
     externalSessionId: text("external_session_id").notNull(),
+    workingDirectory: text("working_directory"),
     lastModelLabel: text("last_model_label"),
     updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
   },
@@ -659,6 +687,35 @@ export const secretaryMessages = pgTable(
 );
 
 /**
+ * Direct 1-on-1 chat sessions with either a user-created custom agent (`custom:<agentId>`)
+ * or a connected local CLI runtime (`runtime:<runtimeId>`), isolated per `(workspaceId, userId)`.
+ */
+export const agentChatSessions = pgTable(
+  "agent_chat_sessions",
+  {
+    id: text("id").primaryKey(),
+    workspaceId: text("workspace_id")
+      .notNull()
+      .references(() => workspaces.id, { onDelete: "cascade" }),
+    userId: text("user_id").notNull().default("user-me"),
+    targetKey: text("target_key").notNull(),
+    title: text("title").notNull(),
+    workingDirectory: text("working_directory"),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+  },
+  (table) => [
+    index("agent_chat_sessions_ws_user_target_updated_idx").on(
+      table.workspaceId,
+      table.userId,
+      table.targetKey,
+      table.updatedAt
+    ),
+  ]
+);
+
+/**
  * Direct 1-on-1 chat messages with either a user-created custom agent (`custom:<agentId>`)
  * or a connected local CLI runtime (`runtime:<runtimeId>`), isolated per `(workspaceId, userId)`.
  */
@@ -666,6 +723,7 @@ export const agentChatMessages = pgTable(
   "agent_chat_messages",
   {
     id: text("id").primaryKey(),
+    sessionId: text("session_id").references(() => agentChatSessions.id, { onDelete: "cascade" }),
     workspaceId: text("workspace_id")
       .notNull()
       .references(() => workspaces.id, { onDelete: "cascade" }),
@@ -683,6 +741,7 @@ export const agentChatMessages = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
   },
   (table) => [
+    index("agent_chat_messages_session_created_idx").on(table.sessionId, table.createdAt),
     index("agent_chat_messages_ws_user_target_idx").on(
       table.workspaceId,
       table.userId,

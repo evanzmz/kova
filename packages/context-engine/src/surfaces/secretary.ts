@@ -1,5 +1,9 @@
 import { applyContextBudget, DEFAULT_PROMPT_BUDGET_TOKENS, estimateTokens } from "../budgeter";
-import { buildMcpToolGuidance, formatAttachmentsContextBlock } from "../mcp-guide";
+import {
+  buildMcpToolGuidance,
+  formatAttachmentsContextBlock,
+  formatWorkingDirectoryContract,
+} from "../mcp-guide";
 import type { CompiledContext, ContextBlock, SecretaryContextInput } from "../types";
 
 /**
@@ -8,6 +12,9 @@ import type { CompiledContext, ContextBlock, SecretaryContextInput } from "../ty
 export function compileSecretaryContext(input: SecretaryContextInput): CompiledContext {
   const { index } = input;
   const toolGuide = buildMcpToolGuidance("secretary", input.enabledConnectorIds);
+  const cwdContract = formatWorkingDirectoryContract({
+    workingDirectory: input.workingDirectory,
+  });
 
   const systemPrompt = [
     `你是「kova」——当前工作区「${index.workspaceName}」(workspaceId: ${index.workspaceId}) 的 Super Agent（超级智能体），统筹代码研发、任务推进、信息检索、文件产物与跨频道协作。`,
@@ -16,8 +23,11 @@ export function compileSecretaryContext(input: SecretaryContextInput): CompiledC
     "2. 事实优先、按需拉取：涉及具体群聊动态、任务状态或工作区文件时，先用 Kova 内置工具核实真实数据再判断与执行，绝不编造；闲聊或自我介绍类问题直接作答，无需无谓调用工具。",
     "3. 结果闭环：执行写操作（新建/更新任务、评论、写入文件、发送频道消息等）后，简洁汇报实际结果、任务编号或产物路径。",
     "4. 表达克制：结论先行、结构清晰，避免套话，在需要决策时给出明确的下一步选项。",
+    cwdContract,
     toolGuide,
-  ].join("\n");
+  ]
+    .filter(Boolean)
+    .join("\n");
 
   const roomPreview =
     index.roomNames.length > 0

@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
-import { and, asc, eq, inArray, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { db } from "@/db";
 import {
+  agentRuntimes,
+  agents,
   harnessSessions,
   taskActivities,
   taskAssets,
@@ -58,43 +60,153 @@ export async function getTaskWorkspaceId(taskId: string): Promise<string | null>
   return row?.workspaceId ?? null;
 }
 
-async function resolveWorkspaceAssigneeUserId(
-  workspaceId: string,
-  assigneeName: string,
-  explicitUserId?: string | null
-): Promise<string | null> {
-  if (explicitUserId?.trim()) {
-    const [member] = await db
-      .select({ userId: workspaceMembers.userId })
-      .from(workspaceMembers)
-      .where(
-        and(
-          eq(workspaceMembers.workspaceId, workspaceId),
-          eq(workspaceMembers.userId, explicitUserId.trim())
-        )
-      )
-      .limit(1);
-    if (member) return member.userId;
+export class TaskValidationError extends Error {
+  readonly statusCode = 400;
+
+  constructor(message: string) {
+    super(message);
+    this.name = "TaskValidationError";
+  }
+}
+
+interface ResolvedHumanAssignee {
+  userId: string;
+  name: string;
+  initial: string;
+}
+
+const KNOWN_AGENT_ALIASES = new Set([
+  "kova",
+  "云端 harness",
+  "云端默认 kova",
+  "harness",
+  "agent",
+  "ai",
+  "codex",
+  "claude",
+  "claude code",
+  "pi",
+]);
+
+async function isAgentAssigneeLabel(workspaceId: string, rawLabel: string): Promise<boolean> {
+  const clean = rawLabel.trim().toLowerCase().replace(/^@/, "");
+  if (!clean) return false;
+  if (KNOWN_AGENT_ALIASES.has(clean)) return true;
+
+  const [wsAgents, wsRuntimes] = await Promise.all([
+    db
+      .select({ id: agents.id, name: agents.name, handle: agents.handle })
+      .from(agents)
+      .where(eq(agents.workspaceId, workspaceId)),
+    db
+      .select({
+        id: agentRuntimes.id,
+        displayName: agentRuntimes.displayName,
+        provider: agentRuntimes.provider,
+      })
+      .from(agentRuntimes)
+      .where(eq(agentRuntimes.workspaceId, workspaceId)),
+  ]);
+
+  if (
+    wsAgents.some(
+      (a) =>
+        a.id.toLowerCase() === clean ||
+        a.name.trim().toLowerCase() === clean ||
+        a.handle.trim().toLowerCase() === clean
+    )
+  ) {
+    return true;
   }
 
-  const normalized = assigneeName.trim().toLowerCase();
-  if (!normalized) return null;
+  return wsRuntimes.some(
+    (rt) =>
+      rt.id.toLowerCase() === clean ||
+      rt.displayName.trim().toLowerCase() === clean ||
+      rt.provider.trim().toLowerCase() === clean
+  );
+}
 
+/**
+ * Enforces that a task assignee MUST be a real human member of `workspaceId`.
+ * Rejects AI agents, local runtimes, and unknown/external names with HTTP 400.
+ */
+async function resolveHumanWorkspaceAssignee(
+  workspaceId: string,
+  input: {
+    assigneeUserId?: string | null;
+    assigneeName?: string | null;
+    fallbackUserId?: string | null;
+  }
+): Promise<ResolvedHumanAssignee> {
   const memberUsers = await db
     .select({
       userId: workspaceMembers.userId,
       name: users.name,
       handle: users.handle,
+      avatarText: users.avatarText,
     })
     .from(workspaceMembers)
     .innerJoin(users, eq(workspaceMembers.userId, users.id))
     .where(eq(workspaceMembers.workspaceId, workspaceId));
 
-  const matched = memberUsers.find(
-    (m) =>
-      m.name.trim().toLowerCase() === normalized || m.handle.trim().toLowerCase() === normalized
-  );
-  return matched?.userId ?? null;
+  const toResolved = (member: (typeof memberUsers)[number]): ResolvedHumanAssignee => {
+    const cleanName = member.name.trim() || member.handle.trim() || "成员";
+    const initial = member.avatarText?.trim() || cleanName.charAt(0).toUpperCase() || "U";
+    return {
+      userId: member.userId,
+      name: cleanName,
+      initial,
+    };
+  };
+
+  const explicitUserId = input.assigneeUserId?.trim();
+  const rawName = input.assigneeName?.trim() ?? "";
+
+  if (explicitUserId) {
+    const matched = memberUsers.find((m) => m.userId === explicitUserId);
+    if (!matched) {
+      throw new TaskValidationError(
+        "任务只能分派给当前工作区内的真人成员，不能分派给 AI Agent 或非工作区成员"
+      );
+    }
+    return toResolved(matched);
+  }
+
+  if (rawName) {
+    const normalized = rawName.toLowerCase();
+    const normalizedHandle = normalized.replace(/^@/, "");
+    const matched = memberUsers.find(
+      (m) =>
+        m.name.trim().toLowerCase() === normalized ||
+        m.handle.trim().toLowerCase() === normalizedHandle
+    );
+    if (!matched) {
+      if (await isAgentAssigneeLabel(workspaceId, rawName)) {
+        throw new TaskValidationError(
+          `任务只能分派给工作区内的真人成员，不能分派给 AI Agent（「${rawName}」）；应由人类负责人自主选择由哪个 Agent 执行。`
+        );
+      }
+      throw new TaskValidationError(
+        `任务只能分派给当前工作区内的真人成员（未找到成员「${rawName}」）`
+      );
+    }
+    return toResolved(matched);
+  }
+
+  const fallbackId = input.fallbackUserId?.trim();
+  if (fallbackId) {
+    const fallbackMember = memberUsers.find((m) => m.userId === fallbackId);
+    if (fallbackMember) {
+      return toResolved(fallbackMember);
+    }
+  }
+
+  if (memberUsers.length > 0 && !fallbackId) {
+    return toResolved(memberUsers[0]);
+  }
+
+  throw new TaskValidationError("任务负责人必须是当前工作区内的真人成员");
 }
 
 export async function getTaskMeta(taskId: string): Promise<{
@@ -140,7 +252,7 @@ export async function getTaskAssetMeta(
 
   let sessionOwnerUserId: string | null = null;
   if (asset.sessionId) {
-    const info = await getTaskSessionOwnerInfo(asset.sessionId);
+    const info = await getTaskSessionOwnerInfo(asset.sessionId, { includeDeleted: true });
     sessionOwnerUserId = info?.createdByUserId ?? null;
   }
 
@@ -162,7 +274,8 @@ export async function getTaskSessionWorkspaceId(sessionId: string): Promise<stri
 }
 
 export async function getTaskSessionOwnerInfo(
-  sessionId: string
+  sessionId: string,
+  options?: { includeDeleted?: boolean }
 ): Promise<{ workspaceId: string; taskId: string; createdByUserId: string | null } | null> {
   const [row] = await db
     .select({
@@ -171,7 +284,11 @@ export async function getTaskSessionOwnerInfo(
       createdByUserId: taskSessions.createdByUserId,
     })
     .from(taskSessions)
-    .where(eq(taskSessions.id, sessionId))
+    .where(
+      options?.includeDeleted
+        ? eq(taskSessions.id, sessionId)
+        : and(eq(taskSessions.id, sessionId), isNull(taskSessions.deletedAt))
+    )
     .limit(1);
   if (!row) return null;
   if (row.createdByUserId) {
@@ -278,13 +395,14 @@ export async function createTaskRecord(input: {
 }): Promise<TaskItem> {
   const now = new Date();
   const actor = resolveActor(input.actor);
-  const assigneeName = input.assigneeName?.trim() || actor.name;
-  const assigneeInitial = assigneeName.charAt(0).toUpperCase() || "U";
-  const resolvedAssigneeUserId = await resolveWorkspaceAssigneeUserId(
-    input.workspaceId,
-    assigneeName,
-    input.assigneeUserId ?? (!input.assigneeName?.trim() ? input.createdByUserId : undefined)
-  );
+  const resolvedAssignee = await resolveHumanWorkspaceAssignee(input.workspaceId, {
+    assigneeUserId: input.assigneeUserId,
+    assigneeName: input.assigneeName,
+    fallbackUserId: input.createdByUserId,
+  });
+  const assigneeName = resolvedAssignee.name;
+  const assigneeInitial = resolvedAssignee.initial;
+  const resolvedAssigneeUserId = resolvedAssignee.userId;
   const taskId = `task-${randomUUID().slice(0, 8)}`;
   const actId = `act-${randomUUID().slice(0, 8)}`;
 
@@ -391,7 +509,11 @@ export async function updateTaskRecord(
   const actor = resolveActor(actorInput);
 
   const [preExisting] = await db
-    .select({ workspaceId: tasks.workspaceId, assigneeName: tasks.assigneeName })
+    .select({
+      workspaceId: tasks.workspaceId,
+      assigneeUserId: tasks.assigneeUserId,
+      assigneeName: tasks.assigneeName,
+    })
     .from(tasks)
     .where(eq(tasks.id, taskId))
     .limit(1);
@@ -399,17 +521,17 @@ export async function updateTaskRecord(
     throw new Error("Task not found");
   }
 
-  let resolvedAssigneeUserId: string | null | undefined;
-  if (
-    (typeof patch.assigneeName === "string" && patch.assigneeName.trim()) ||
-    patch.assigneeUserId !== undefined
-  ) {
-    const nextName = patch.assigneeName?.trim() || preExisting.assigneeName;
-    resolvedAssigneeUserId = await resolveWorkspaceAssigneeUserId(
-      preExisting.workspaceId,
-      nextName,
-      patch.assigneeUserId
-    );
+  let nextAssignee: ResolvedHumanAssignee | null = null;
+  if (patch.assigneeUserId !== undefined || patch.assigneeName !== undefined) {
+    const rawName = patch.assigneeName?.trim() ?? "";
+    const explicitUserId = patch.assigneeUserId?.trim() ?? "";
+    if (!explicitUserId && !rawName) {
+      throw new TaskValidationError("任务负责人不能为空，必须指定一位工作区真人成员");
+    }
+    nextAssignee = await resolveHumanWorkspaceAssignee(preExisting.workspaceId, {
+      assigneeUserId: explicitUserId || undefined,
+      assigneeName: rawName || undefined,
+    });
   }
 
   await db.transaction(async (tx) => {
@@ -467,32 +589,26 @@ export async function updateTaskRecord(
       }
     }
 
-    if (typeof patch.assigneeName === "string" && patch.assigneeName.trim()) {
-      const nextAssignee = patch.assigneeName.trim();
-      if (nextAssignee !== existing.assigneeName) {
-        updates.assigneeName = nextAssignee;
-        updates.assigneeInitial = nextAssignee.charAt(0).toUpperCase() || "U";
-        updates.assigneeUserId = resolvedAssigneeUserId ?? null;
-        newActivities.push({
-          id: `act-${randomUUID().slice(0, 8)}`,
-          taskId,
-          actorName: actor.name,
-          actorInitial: actor.initial,
-          action: "assignee_changed",
-          summary: `负责人从 ${existing.assigneeName} 改为 ${nextAssignee}`,
-          createdAt: now,
-        });
-      } else if (
-        resolvedAssigneeUserId !== undefined &&
-        resolvedAssigneeUserId !== existing.assigneeUserId
+    if (nextAssignee) {
+      if (
+        nextAssignee.name !== existing.assigneeName ||
+        nextAssignee.userId !== existing.assigneeUserId
       ) {
-        updates.assigneeUserId = resolvedAssigneeUserId;
+        updates.assigneeName = nextAssignee.name;
+        updates.assigneeInitial = nextAssignee.initial;
+        updates.assigneeUserId = nextAssignee.userId;
+        if (nextAssignee.name !== existing.assigneeName) {
+          newActivities.push({
+            id: `act-${randomUUID().slice(0, 8)}`,
+            taskId,
+            actorName: actor.name,
+            actorInitial: actor.initial,
+            action: "assignee_changed",
+            summary: `负责人从 ${existing.assigneeName} 改为 ${nextAssignee.name}`,
+            createdAt: now,
+          });
+        }
       }
-    } else if (
-      resolvedAssigneeUserId !== undefined &&
-      resolvedAssigneeUserId !== existing.assigneeUserId
-    ) {
-      updates.assigneeUserId = resolvedAssigneeUserId;
     }
 
     let contentUpdated = false;
@@ -605,6 +721,8 @@ export async function createTaskSessionRecord(
   options?: {
     title?: string;
     autoTransitionStatus?: boolean;
+    agentId?: string;
+    agentName?: string;
     runtimeId?: string;
     createdByUserId?: string;
     actor?: TaskActor;
@@ -631,6 +749,9 @@ export async function createTaskSessionRecord(
       );
     const sessionNumber = existingSessions.length + 1;
     const title = options?.title?.trim() || `会话 #${sessionNumber}`;
+    const resolvedAgentId = options?.agentId?.trim() || null;
+    const resolvedRuntimeId = options?.runtimeId?.trim() || null;
+    const resolvedAgentName = options?.agentName?.trim() || "Kova";
 
     await tx.insert(taskSessions).values({
       id: sessionId,
@@ -638,8 +759,9 @@ export async function createTaskSessionRecord(
       workspaceId: existingTask.workspaceId,
       createdByUserId,
       title,
-      agentName: "Kova",
-      runtimeId: options?.runtimeId?.trim() || null,
+      agentId: resolvedAgentId,
+      agentName: resolvedAgentName,
+      runtimeId: resolvedRuntimeId,
       createdAt: now,
       updatedAt: now,
     });
@@ -683,8 +805,9 @@ export async function createTaskSessionRecord(
       workspaceId: existingTask.workspaceId,
       createdByUserId: createdByUserId ?? undefined,
       title,
-      agentName: "Kova",
-      runtimeId: options?.runtimeId?.trim() || undefined,
+      agentId: resolvedAgentId ?? undefined,
+      agentName: resolvedAgentName,
+      runtimeId: resolvedRuntimeId ?? undefined,
       messages: [],
       createdAt: now.toISOString(),
       updatedAt: now.toISOString(),
@@ -742,13 +865,30 @@ export async function deleteEmptyTaskSessionRecord(
   });
 }
 
+export async function softDeleteTaskSessionRecord(
+  sessionId: string
+): Promise<{ deleted: boolean; workspaceId?: string; taskId?: string }> {
+  const now = new Date();
+  const [updated] = await db
+    .update(taskSessions)
+    .set({ deletedAt: now, updatedAt: now })
+    .where(and(eq(taskSessions.id, sessionId), isNull(taskSessions.deletedAt)))
+    .returning({
+      id: taskSessions.id,
+      workspaceId: taskSessions.workspaceId,
+      taskId: taskSessions.taskId,
+    });
+  if (!updated) return { deleted: false };
+  return { deleted: true, workspaceId: updated.workspaceId, taskId: updated.taskId };
+}
+
 export async function getTaskSessionWithTask(
   sessionId: string
 ): Promise<{ session: TaskSession; task: TaskItem } | null> {
   const [sessionRow] = await db
     .select()
     .from(taskSessions)
-    .where(eq(taskSessions.id, sessionId))
+    .where(and(eq(taskSessions.id, sessionId), isNull(taskSessions.deletedAt)))
     .limit(1);
   if (!sessionRow) return null;
 
@@ -774,6 +914,7 @@ export async function getTaskSessionWithTask(
       workspaceId: sessionRow.workspaceId,
       createdByUserId: inferredOwner,
       title: sessionRow.title,
+      agentId: sessionRow.agentId ?? undefined,
       agentName: sessionRow.agentName,
       modelLabel: sessionRow.modelLabel ?? undefined,
       runtimeId: sessionRow.runtimeId ?? undefined,
@@ -810,7 +951,7 @@ export async function appendTaskSessionMessage(
   const [sessionRow] = await db
     .select()
     .from(taskSessions)
-    .where(eq(taskSessions.id, sessionId))
+    .where(and(eq(taskSessions.id, sessionId), isNull(taskSessions.deletedAt)))
     .limit(1);
   if (!sessionRow) {
     throw new Error("Task session not found");

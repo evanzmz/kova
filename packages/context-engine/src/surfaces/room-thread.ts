@@ -4,7 +4,11 @@ import {
   DEFAULT_PROMPT_BUDGET_TOKENS,
   estimateTokens,
 } from "../budgeter";
-import { buildMcpToolGuidance, formatAttachmentsContextBlock } from "../mcp-guide";
+import {
+  buildMcpToolGuidance,
+  formatAttachmentsContextBlock,
+  formatWorkingDirectoryContract,
+} from "../mcp-guide";
 import type { CompiledContext, ContextBlock, RoomThreadContextInput } from "../types";
 
 /**
@@ -14,6 +18,11 @@ import type { CompiledContext, ContextBlock, RoomThreadContextInput } from "../t
  */
 export function compileRoomThreadContext(input: RoomThreadContextInput): CompiledContext {
   const toolGuide = buildMcpToolGuidance("room_thread", input.enabledConnectorIds);
+  const cwdContract = formatWorkingDirectoryContract({
+    workingDirectory: input.workingDirectory,
+    isLocalRuntime: input.isLocalRuntime,
+    roomId: input.roomId,
+  });
   const rosterLines =
     input.isTeamCaptain && input.teamRoster && input.teamRoster.length > 0
       ? [
@@ -48,6 +57,7 @@ export function compileRoomThreadContext(input: RoomThreadContextInput): Compile
   const systemPrompt = captainContract
     ? [
         captainContract,
+        cwdContract,
         input.roomDescription?.trim() ? `所属群聊定位：${input.roomDescription.trim()}` : null,
         input.roomAnnouncement?.trim() ? `群公告：${input.roomAnnouncement.trim()}` : null,
         toolGuide,
@@ -62,6 +72,7 @@ export function compileRoomThreadContext(input: RoomThreadContextInput): Compile
         input.isLocalRuntime
           ? `运行环境：本地桥接 CLI${input.localMachineName ? `（宿主机：${input.localMachineName}）` : ""}，可直接操作本机工作目录，也可按需调用 Kova MCP 工具。`
           : null,
+        cwdContract,
         input.roomDescription?.trim() ? `所属群聊定位：${input.roomDescription.trim()}` : null,
         input.roomAnnouncement?.trim() ? `群公告：${input.roomAnnouncement.trim()}` : null,
         input.customSystemPrompt?.trim() ? `专属指令：\n${input.customSystemPrompt.trim()}` : null,

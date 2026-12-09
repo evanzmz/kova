@@ -12,13 +12,14 @@ import {
   workspaceFiles,
   workspaces,
 } from "@/db/schema";
-import { listAllAgentChatMessagesByTarget, listCustomAgents } from "@/server/domains/agents/repo";
+import { listAllAgentChatSessions, listCustomAgents } from "@/server/domains/agents/repo";
 import { isUserRoomMember } from "@/server/domains/auth/session";
 import { mapWorkspaceFileRow } from "@/server/domains/files/repo";
 import { listModelProvidersForViewer } from "@/server/domains/providers/repo";
 import { listWorkspaceDecisionConfigs } from "@/server/domains/providers/decision-repo";
 import { getWorkspacePiRuntimeInfo } from "@/server/domains/providers/service";
 import { isWorkspaceAdminRole, type WorkspaceRole } from "@kova/protocol";
+import { listRoomUserLocalWorkingDirectories } from "@/server/agent/working-directory";
 import { listRoomReadStatesForUser } from "@/server/domains/rooms/repo";
 import {
   listRoomTeamTasksGroupedByThreads,
@@ -92,6 +93,7 @@ function emptyStore(): LocalStoreData {
     runtimeMachines: [],
     runtimeTokens: [],
     agents: [],
+    agentChatSessions: [],
     agentChatMessagesByTarget: {},
     files: [],
     membersByWorkspace: {},
@@ -147,9 +149,10 @@ export async function readWorkbenchStore(options?: {
         userId
           ? and(
               inArray(taskSessions.workspaceId, authorizedWsIds),
+              isNull(taskSessions.deletedAt),
               or(eq(taskSessions.createdByUserId, userId), isNull(taskSessions.createdByUserId))
             )
-          : inArray(taskSessions.workspaceId, authorizedWsIds)
+          : and(inArray(taskSessions.workspaceId, authorizedWsIds), isNull(taskSessions.deletedAt))
       )
       .orderBy(desc(taskSessions.updatedAt)),
     db
@@ -179,7 +182,9 @@ export async function readWorkbenchStore(options?: {
     if (userId && f.storageKey.startsWith("users/") && f.userId !== userId) return false;
     if (f.roomId && allRoomIdSet.has(f.roomId) && !visibleRoomIdSet.has(f.roomId)) return false;
     if (f.taskId && !visibleTaskIdSet.has(f.taskId)) return false;
-    if (f.sessionId && !visibleSessionIdSet.has(f.sessionId)) return false;
+    if (f.sessionId && !visibleSessionIdSet.has(f.sessionId) && (!userId || f.userId !== userId)) {
+      return false;
+    }
     if (
       userId &&
       f.messageId &&
@@ -386,6 +391,7 @@ export async function readWorkbenchStore(options?: {
         workspaceId: row.workspaceId,
         createdByUserId: inferredOwner,
         title: row.title,
+        agentId: row.agentId ?? undefined,
         agentName: row.agentName,
         modelLabel: row.modelLabel ?? undefined,
         runtimeId: row.runtimeId ?? undefined,
@@ -404,8 +410,9 @@ export async function readWorkbenchStore(options?: {
     secretaryMessagesByWorkspace,
     modelProvidersList,
     customAgents,
-    agentChatMessagesByTarget,
+    agentChatSessions,
     roomReadAtByRoom,
+    roomLocalDirMap,
     rawThreadsByRoom,
     decisionConfigByWorkspace,
   ] = await Promise.all([
@@ -421,11 +428,20 @@ export async function readWorkbenchStore(options?: {
       userId,
     }),
     listCustomAgents(authorizedWsIds, { userId, rolesByWorkspace }),
-    listAllAgentChatMessagesByTarget(userId, authorizedWsIds),
+    listAllAgentChatSessions(userId, authorizedWsIds),
     listRoomReadStatesForUser(userId, roomIds),
+    listRoomUserLocalWorkingDirectories(userId, roomIds),
     listRoomThreadsGroupedByRooms(roomIds),
     adminWsIds.length > 0 ? listWorkspaceDecisionConfigs(adminWsIds) : Promise.resolve({}),
   ]);
+
+  const agentChatMessagesByTarget: Record<string, (typeof agentChatSessions)[number]["messages"]> =
+    {};
+  for (const session of agentChatSessions) {
+    if (!agentChatMessagesByTarget[session.targetKey]) {
+      agentChatMessagesByTarget[session.targetKey] = session.messages;
+    }
+  }
 
   const sanitizedMembersByWorkspace = Object.fromEntries(
     Object.entries(membersByWorkspace).map(([wsId, list]) => {
@@ -467,11 +483,18 @@ export async function readWorkbenchStore(options?: {
     })
   );
 
+  const roomsWithPreferences = mappedRooms.map((room) => ({
+    ...room,
+    ...(roomLocalDirMap.get(room.id)
+      ? { myLocalWorkingDirectory: roomLocalDirMap.get(room.id) }
+      : {}),
+  }));
+
   return {
     version: 1,
     taskCounters,
     workspaces: mappedWorkspaces,
-    rooms: mappedRooms,
+    rooms: roomsWithPreferences,
     messagesByRoom,
     threadsByRoom,
     teamTasksByThread,
@@ -485,6 +508,7 @@ export async function readWorkbenchStore(options?: {
     runtimeMachines,
     runtimeTokens,
     agents: customAgents,
+    agentChatSessions,
     agentChatMessagesByTarget,
     files: visibleFileRows.map(mapWorkspaceFileRow),
     membersByWorkspace: sanitizedMembersByWorkspace,

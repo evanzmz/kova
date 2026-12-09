@@ -28,7 +28,9 @@ export interface AgentExecutionRequest {
   surface: ExecutionSurface;
   scopeKey: string;
   scopeId: string;
+  roomId?: string;
   taskId?: string;
+  workingDirectory?: string | null;
   triggerMessageId?: string;
   runtimeId?: string | null;
   externalSessionId?: string | null;
@@ -52,6 +54,7 @@ export interface BridgedAgentExecutionResult {
   agentHandle: string;
   modelLabel?: string;
   externalSessionId?: string;
+  workingDirectory?: string;
 }
 
 export type AgentExecutionResult = BridgedAgentExecutionResult;

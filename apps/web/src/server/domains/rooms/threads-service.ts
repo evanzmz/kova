@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { runAgent } from "@/server/agent";
+import { resolveTargetExecutionWorkingDirectory } from "@/server/agent/working-directory";
 import { AuthError, requireRoomThreadOwner } from "@/server/domains/auth/session";
 import {
   assertAttachableWorkspaceFiles,
@@ -28,15 +29,20 @@ import {
   getRoomThreadInRoom,
   listRoomTeamTasksByThread,
   listRoomThreadMessages,
+  softDeleteRoomThreadRecord,
   updateRoomTeamTaskRecord,
   updateRoomThreadRecord,
 } from "@/server/domains/rooms/threads-repo";
 import {
+  abortEntireTeamThread,
   formatTeamBoardDigestForCaptain,
   KOVA_CAPTAIN_MEMBER,
 } from "@/server/domains/rooms/team-orchestrator";
+import { findActiveRunForScope, finishAgentRun } from "@/server/domains/runtimes";
 import {
   acquireAgentRunLock,
+  publishAbortSignal,
+  publishDaemonEvent,
   publishWorkbenchEvent,
   releaseAgentRunLock,
   updateAgentRunSnapshot,
@@ -92,7 +98,17 @@ export async function spawnRoomThreadAndDispatch(params: {
   signal?: AbortSignal;
 }): Promise<{ thread: RoomThreadItem; cardMessage: ChatMessageItem }> {
   const { room, profile, triggerMessage } = params;
+  const threadId = `rth-${randomUUID().slice(0, 8)}`;
+  const resolvedDir = await resolveTargetExecutionWorkingDirectory({
+    workspaceId: room.workspaceId,
+    userId: params.userId,
+    surface: "room_thread",
+    scopeId: threadId,
+    roomId: room.id,
+    runtimeId: profile.runtimeId,
+  });
   const thread = await createRoomThreadRecord({
+    id: threadId,
     roomId: room.id,
     workspaceId: room.workspaceId,
     kind: "single",
@@ -108,6 +124,7 @@ export async function spawnRoomThreadAndDispatch(params: {
     avatarText: profile.member.avatarText,
     avatarTone: profile.member.avatarTone,
     runtimeId: profile.runtimeId,
+    workingDirectory: resolvedDir.workingDirectory,
     routingEngine: params.routingEngine,
     routingReason: params.routingReason,
     status: "running",
@@ -193,6 +210,7 @@ export async function spawnRoomThreadAndDispatch(params: {
       customSystemPrompt: profile.customSystemPrompt,
       isLocalRuntime: profile.isLocalRuntime,
       localMachineName: profile.localMachineName,
+      workingDirectory: thread.workingDirectory,
       userContent: `[${params.sender.name}]: ${params.content || "请查看并分析我随消息上传的附件。"}`,
       roomBackgroundMessages: params.roomBackgroundMessages,
       attachments: params.attachments.length > 0 ? params.attachments : undefined,
@@ -205,6 +223,8 @@ export async function spawnRoomThreadAndDispatch(params: {
         surface: "room_thread",
         scopeKey: thread.scopeKey,
         scopeId: thread.id,
+        roomId: room.id,
+        workingDirectory: thread.workingDirectory,
         triggerMessageId: triggerMessage.id,
         runtimeId: profile.runtimeId,
         agentIdentity: {
@@ -415,6 +435,17 @@ export async function createRoomThreadMessageStreamResponse(params: {
         promptTurnContent = `${digest}\n\n[用户最新指令 — ${params.user.name}]: ${content || "请查看并分析我随消息上传的附件。"}`;
       }
 
+      const threadResolvedDir = thread.workingDirectory
+        ? { workingDirectory: thread.workingDirectory }
+        : await resolveTargetExecutionWorkingDirectory({
+            workspaceId: room.workspaceId,
+            userId: params.user.id,
+            surface: "room_thread",
+            scopeId: thread.id,
+            roomId: room.id,
+            runtimeId: profile.runtimeId,
+          });
+
       const compiled = compileRoomThreadContext({
         roomId: room.id,
         roomName: room.name,
@@ -431,6 +462,7 @@ export async function createRoomThreadMessageStreamResponse(params: {
         customSystemPrompt: profile.customSystemPrompt,
         isLocalRuntime: profile.isLocalRuntime,
         localMachineName: profile.localMachineName,
+        workingDirectory: threadResolvedDir.workingDirectory,
         userContent: promptTurnContent,
         attachments: attachments.length > 0 ? attachments : undefined,
         enabledConnectorIds: effectiveConnectors,
@@ -442,6 +474,8 @@ export async function createRoomThreadMessageStreamResponse(params: {
           surface: "room_thread",
           scopeKey: thread.scopeKey,
           scopeId: thread.id,
+          roomId: room.id,
+          workingDirectory: threadResolvedDir.workingDirectory,
           triggerMessageId: thread.triggerMessageId,
           runtimeId: profile.runtimeId,
           agentIdentity: {
@@ -682,6 +716,15 @@ export async function createTeamTaskMessageStreamResponse(params: {
         params.enabledConnectorIds ?? getDefaultConnectorIdsForSurface("room_team_task")
       ).filter((id) => id !== TEAM_CAPTAIN_CONNECTOR_ID);
 
+      const workerDir = await resolveTargetExecutionWorkingDirectory({
+        workspaceId: room.workspaceId,
+        userId: params.user.id,
+        surface: "room_team_task",
+        scopeId: task.id,
+        roomId: room.id,
+        runtimeId: profile.runtimeId,
+      });
+
       const compiled = compileRoomTeamTaskContext({
         roomId: room.id,
         roomName: room.name,
@@ -700,6 +743,7 @@ export async function createTeamTaskMessageStreamResponse(params: {
         customSystemPrompt: profile.customSystemPrompt,
         isLocalRuntime: profile.isLocalRuntime,
         localMachineName: profile.localMachineName,
+        workingDirectory: workerDir.workingDirectory,
         originalUserGoal: rawThread.originalGoal || rawThread.title,
         userContent: `[${params.user.name} 追问]: ${content || "请查看随消息上传的附件。"}`,
         attachments: attachments.length > 0 ? attachments : undefined,
@@ -712,6 +756,8 @@ export async function createTeamTaskMessageStreamResponse(params: {
           surface: "room_team_task",
           scopeKey: task.scopeKey,
           scopeId: task.id,
+          roomId: room.id,
+          workingDirectory: workerDir.workingDirectory,
           runtimeId: profile.runtimeId,
           agentIdentity: {
             id: profile.member.id,
@@ -841,7 +887,17 @@ export async function promoteRoomMessageToThread(params: {
     triggerId !== msg.id ? await getRoomMessageFullRecord(room.id, triggerId) : null;
 
   const titleSource = triggerMsg?.content || msg.content;
+  const promotedThreadId = `rth-${randomUUID().slice(0, 8)}`;
+  const promotedDir = await resolveTargetExecutionWorkingDirectory({
+    workspaceId: room.workspaceId,
+    userId: params.user.id,
+    surface: "room_thread",
+    scopeId: promotedThreadId,
+    roomId: room.id,
+    runtimeId: matchedAgent.runtimeId ?? null,
+  });
   const thread = await createRoomThreadRecord({
+    id: promotedThreadId,
     roomId: room.id,
     workspaceId: room.workspaceId,
     kind: "single",
@@ -857,6 +913,7 @@ export async function promoteRoomMessageToThread(params: {
     avatarText: matchedAgent.avatarText,
     avatarTone: matchedAgent.avatarTone,
     runtimeId: matchedAgent.runtimeId ?? null,
+    workingDirectory: promotedDir.workingDirectory,
     routingEngine: "manual",
     routingReason: "用户主动转入二级会话",
     status: "completed",
@@ -1015,4 +1072,42 @@ export async function publishRoomThreadShare(params: {
   });
 
   return { message: summaryMessage, thread: updatedThread };
+}
+
+export async function softDeleteRoomThread(params: {
+  roomId: string;
+  threadId: string;
+  userId: string;
+}): Promise<{ deleted: boolean }> {
+  const thread = await getRoomThreadInRoom(params.roomId, params.threadId);
+  if (!thread) {
+    return { deleted: false };
+  }
+  requireRoomThreadOwner(thread, params.userId);
+
+  if (thread.kind === "team") {
+    await abortEntireTeamThread(thread.id).catch(() => {});
+  } else {
+    const activeRun = await findActiveRunForScope("room_thread", thread.id);
+    if (activeRun) {
+      await finishAgentRun(activeRun.id, { status: "cancelled", error: "二级会话已被删除" });
+      await publishDaemonEvent(activeRun.machineId, {
+        type: "run_abort",
+        runId: activeRun.id,
+        scopeKey: thread.scopeKey,
+      }).catch(() => {});
+    }
+    await publishAbortSignal(thread.scopeKey).catch(() => {});
+    await releaseAgentRunLock(thread.scopeKey).catch(() => {});
+  }
+
+  const res = await softDeleteRoomThreadRecord(thread.id);
+  if (res.deleted) {
+    await publishWorkbenchEvent({
+      type: "room_thread_deleted",
+      roomId: thread.roomId,
+      threadId: thread.id,
+    });
+  }
+  return { deleted: res.deleted };
 }

@@ -1,6 +1,7 @@
 "use client";
 
 import { type FormEvent, type ReactElement, useMemo, useState } from "react";
+import type { WorkspaceMemberItem } from "@kova/protocol";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -31,6 +32,7 @@ import {
   type TaskPriority,
   type TaskStatus,
 } from "@/types/workbench";
+import { TaskAssigneeSelect } from "./task-assignee-select";
 
 const WORKSPACE_SCOPE_VALUE = "__workspace__";
 
@@ -50,6 +52,8 @@ interface TaskCreateDialogProps {
   status: TaskStatus;
   onStatusChange: (status: TaskStatus) => void;
   defaultAssigneeName: string;
+  currentUserId?: string;
+  workspaceMembers: WorkspaceMemberItem[];
   roomName?: string;
   rooms?: Room[];
   defaultRoomId?: string;
@@ -62,23 +66,42 @@ export function TaskCreateDialog({
   status,
   onStatusChange,
   defaultAssigneeName,
+  currentUserId,
+  workspaceMembers,
   roomName,
   rooms,
   defaultRoomId = "",
   onCreateTask,
 }: TaskCreateDialogProps): ReactElement {
+  const defaultHumanMember = useMemo(
+    () =>
+      (currentUserId ? workspaceMembers.find((m) => m.userId === currentUserId) : undefined) ??
+      workspaceMembers.find(
+        (m) => m.name.trim().toLowerCase() === defaultAssigneeName.trim().toLowerCase()
+      ) ??
+      workspaceMembers[0],
+    [workspaceMembers, currentUserId, defaultAssigneeName]
+  );
+
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [priority, setPriority] = useState<TaskPriority>("medium");
   const [dueDate, setDueDate] = useState("");
-  const [assignee, setAssignee] = useState(defaultAssigneeName);
+  const [selectedAssigneeUserId, setSelectedAssigneeUserId] = useState<string | null>(null);
   const [selectedRoomOverride, setSelectedRoomOverride] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   const selectedRoomId = selectedRoomOverride ?? defaultRoomId;
+  const effectiveAssignee =
+    (selectedAssigneeUserId
+      ? workspaceMembers.find((m) => m.userId === selectedAssigneeUserId)
+      : undefined) ?? defaultHumanMember;
 
   const handleOpenChange = (nextOpen: boolean): void => {
-    setSelectedRoomOverride(null);
+    if (!nextOpen) {
+      setSelectedRoomOverride(null);
+      setSelectedAssigneeUserId(null);
+    }
     onOpenChange(nextOpen);
   };
 
@@ -100,7 +123,7 @@ export function TaskCreateDialog({
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault();
-    if (!title.trim() || submitting) return;
+    if (!title.trim() || !effectiveAssignee || submitting) return;
     setSubmitting(true);
     try {
       await onCreateTask({
@@ -109,14 +132,15 @@ export function TaskCreateDialog({
         status,
         priority,
         dueDate: dueDate || undefined,
-        assigneeName: assignee.trim() || defaultAssigneeName,
+        assigneeUserId: effectiveAssignee.userId,
+        assigneeName: effectiveAssignee.name,
         ...(showScopePicker ? { roomId: selectedRoomId } : {}),
       });
       setTitle("");
       setDescription("");
       setPriority("medium");
       setDueDate("");
-      setAssignee(defaultAssigneeName);
+      setSelectedAssigneeUserId(null);
       setSelectedRoomOverride(null);
       onOpenChange(false);
     } finally {
@@ -218,11 +242,12 @@ export function TaskCreateDialog({
             </div>
             <div className="grid grid-cols-2 gap-3">
               <Field>
-                <FieldLabel>负责人</FieldLabel>
-                <Input
-                  value={assignee}
-                  onChange={(e) => setAssignee(e.target.value)}
-                  placeholder={defaultAssigneeName}
+                <FieldLabel>负责人（真人）</FieldLabel>
+                <TaskAssigneeSelect
+                  members={workspaceMembers}
+                  valueUserId={effectiveAssignee?.userId}
+                  fallbackName={defaultAssigneeName}
+                  onSelectMember={(member) => setSelectedAssigneeUserId(member.userId)}
                 />
               </Field>
               <Field>
@@ -230,6 +255,10 @@ export function TaskCreateDialog({
                 <Input type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
               </Field>
             </div>
+            <p className="text-[11px] text-muted-foreground">
+              任务仅支持指派给工作区内的真人成员；具体使用哪个 Agent
+              执行，由真人负责人在任务中自行决定。
+            </p>
             <Field>
               <FieldLabel>详细描述（可选）</FieldLabel>
               <Textarea

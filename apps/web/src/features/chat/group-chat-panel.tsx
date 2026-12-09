@@ -155,6 +155,9 @@ interface GroupChatPanelProps {
     announcement?: string | null;
     aiReplyMode?: RoomAiReplyMode;
   }) => Promise<{ ok: boolean; error?: string }>;
+  onUpdateMyRoomPreferences: (patch: {
+    localWorkingDirectory: string | null;
+  }) => Promise<{ ok: boolean; error?: string }>;
   onDeleteRoom: () => Promise<{ ok: boolean; error?: string }>;
   onAddRoomMember: (
     input:
@@ -239,6 +242,7 @@ export function GroupChatPanel({
   onPreviewThreadShare,
   onPublishThreadShare,
   onUpdateRoom,
+  onUpdateMyRoomPreferences,
   onDeleteRoom,
   onAddRoomMember,
   onRemoveRoomMember,
@@ -616,6 +620,7 @@ export function GroupChatPanel({
         onJumpToMessage={handleJumpToMessage}
         onMentionMember={handleMentionMember}
         onUpdateRoom={onUpdateRoom}
+        onUpdateMyRoomPreferences={onUpdateMyRoomPreferences}
         onResetRoom={onResetRoom}
         onDeleteRoom={onDeleteRoom}
         onAddMember={onAddRoomMember}
@@ -742,6 +747,7 @@ export function GroupChatPanel({
                 const linkedThread = message.threadId ? threadsById[message.threadId] : undefined;
 
                 if (message.messageType === "thread_card" && message.threadId) {
+                  const isThreadDeleted = !linkedThread;
                   const canAccessThread = isOwnThread(linkedThread);
                   const creatorName = linkedThread?.createdByName || message.replyTo?.senderName;
                   const isTeamCard = linkedThread?.kind === "team";
@@ -758,8 +764,12 @@ export function GroupChatPanel({
                       Boolean(canAccessThread && streamingByTeamTask[t.id])
                   );
                   const isThreadRunning =
-                    linkedThread?.status === "running" || Boolean(threadStream) || hasRunningWorker;
+                    !isThreadDeleted &&
+                    (linkedThread?.status === "running" ||
+                      Boolean(threadStream) ||
+                      hasRunningWorker);
                   const isThreadFailed =
+                    !isThreadDeleted &&
                     !isThreadRunning &&
                     (linkedThread?.status === "failed" ||
                       linkedThread?.teamPhase === "waiting_human");
@@ -771,24 +781,26 @@ export function GroupChatPanel({
                     (t) => t.status !== "cancelled"
                   ).length;
                   const activeTool = threadStream?.toolCalls.find((tc) => tc.status === "running");
-                  const liveStatus = isThreadRunning
-                    ? isTeamCard && effectiveSubtasks > 0
-                      ? `并行协作中 · ${completedSubtasks}/${effectiveSubtasks} 完成`
-                      : canAccessThread && activeTool
-                        ? `正在执行 ${activeTool.name.replace(/^mcp__kova__/, "")}…`
-                        : (canAccessThread ? linkedThread?.statusSummary : undefined) ||
-                          "正在处理中…"
-                    : isThreadFailed
-                      ? canAccessThread
-                        ? linkedThread?.error || linkedThread?.statusSummary || "执行失败"
-                        : linkedThread?.teamPhase === "waiting_human"
-                          ? "等待发起人处理"
-                          : "执行失败"
-                      : isThreadShared
-                        ? "已将总结分享到群聊"
-                        : canAccessThread
-                          ? linkedThread?.statusSummary || "已完成处理，点击查看详情"
-                          : "已完成处理，等待发起人分享";
+                  const liveStatus = isThreadDeleted
+                    ? "该二级会话已被发起人删除，如需可从原消息重新发起"
+                    : isThreadRunning
+                      ? isTeamCard && effectiveSubtasks > 0
+                        ? `并行协作中 · ${completedSubtasks}/${effectiveSubtasks} 完成`
+                        : canAccessThread && activeTool
+                          ? `正在执行 ${activeTool.name.replace(/^mcp__kova__/, "")}…`
+                          : (canAccessThread ? linkedThread?.statusSummary : undefined) ||
+                            "正在处理中…"
+                      : isThreadFailed
+                        ? canAccessThread
+                          ? linkedThread?.error || linkedThread?.statusSummary || "执行失败"
+                          : linkedThread?.teamPhase === "waiting_human"
+                            ? "等待发起人处理"
+                            : "执行失败"
+                        : isThreadShared
+                          ? "已将总结分享到群聊"
+                          : canAccessThread
+                            ? linkedThread?.statusSummary || "已完成处理，点击查看详情"
+                            : "已完成处理，等待发起人分享";
 
                   const cardHeaderContent = (
                     <>
@@ -805,11 +817,13 @@ export function GroupChatPanel({
                             aria-hidden="true"
                             className={cn(
                               "absolute inset-0 rounded-full border-2",
-                              isThreadFailed
-                                ? "border-destructive/75"
-                                : isThreadShared
-                                  ? "border-border"
-                                  : "border-emerald-500/75"
+                              isThreadDeleted
+                                ? "border-dashed border-border/70"
+                                : isThreadFailed
+                                  ? "border-destructive/75"
+                                  : isThreadShared
+                                    ? "border-border"
+                                    : "border-emerald-500/75"
                             )}
                           />
                         )}
@@ -848,16 +862,20 @@ export function GroupChatPanel({
                           <span
                             className={cn(
                               "inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium",
-                              isThreadRunning
-                                ? "bg-violet-500/12 text-violet-600 dark:text-violet-300"
-                                : isThreadFailed
-                                  ? "bg-destructive/12 text-destructive"
-                                  : isThreadShared
-                                    ? "bg-muted text-muted-foreground"
-                                    : "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
+                              isThreadDeleted
+                                ? "bg-muted text-muted-foreground"
+                                : isThreadRunning
+                                  ? "bg-violet-500/12 text-violet-600 dark:text-violet-300"
+                                  : isThreadFailed
+                                    ? "bg-destructive/12 text-destructive"
+                                    : isThreadShared
+                                      ? "bg-muted text-muted-foreground"
+                                      : "bg-emerald-500/12 text-emerald-700 dark:text-emerald-300"
                             )}
                           >
-                            {isThreadRunning ? (
+                            {isThreadDeleted ? (
+                              <Trash2Icon aria-hidden="true" className="size-2.5" />
+                            ) : isThreadRunning ? (
                               <Loader2Icon aria-hidden="true" className="size-2.5 animate-spin" />
                             ) : isThreadFailed ? (
                               <AlertCircleIcon aria-hidden="true" className="size-2.5" />
@@ -865,22 +883,24 @@ export function GroupChatPanel({
                               <CheckCircle2Icon aria-hidden="true" className="size-2.5" />
                             )}
                             <span>
-                              {isThreadRunning
-                                ? isTeamCard && effectiveSubtasks > 0
-                                  ? `${completedSubtasks}/${effectiveSubtasks}`
-                                  : "执行中"
-                                : isThreadFailed
-                                  ? linkedThread?.teamPhase === "waiting_human"
-                                    ? "需处理"
-                                    : "失败"
-                                  : isThreadShared
-                                    ? "已分享"
-                                    : "已完成"}
+                              {isThreadDeleted
+                                ? "已删除"
+                                : isThreadRunning
+                                  ? isTeamCard && effectiveSubtasks > 0
+                                    ? `${completedSubtasks}/${effectiveSubtasks}`
+                                    : "执行中"
+                                  : isThreadFailed
+                                    ? linkedThread?.teamPhase === "waiting_human"
+                                      ? "需处理"
+                                      : "失败"
+                                    : isThreadShared
+                                      ? "已分享"
+                                      : "已完成"}
                             </span>
                           </span>
                         </div>
                         <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                          {!canAccessThread && creatorName && (
+                          {!isThreadDeleted && !canAccessThread && creatorName && (
                             <>
                               <span className="shrink-0 font-medium text-foreground/75">
                                 {creatorName} 发起
@@ -896,7 +916,11 @@ export function GroupChatPanel({
                         </div>
                       </div>
 
-                      {canAccessThread ? (
+                      {isThreadDeleted ? (
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-dashed border-border/70 bg-muted/25 px-2.5 py-1 text-[11px] font-medium text-muted-foreground">
+                          <span>已删除</span>
+                        </span>
+                      ) : canAccessThread ? (
                         <span className="inline-flex shrink-0 items-center gap-1 rounded-lg border bg-muted/40 px-2.5 py-1 text-[11px] font-medium text-foreground transition-colors hover:bg-muted">
                           <span>{isTeamCard ? "协作空间" : "进入会话"}</span>
                           <ArrowRightIcon aria-hidden="true" className="size-3" />
@@ -994,15 +1018,17 @@ export function GroupChatPanel({
                         <div
                           className={cn(
                             "ml-9 max-w-xl rounded-2xl border bg-background/90 p-3 shadow-2xs transition-all",
-                            canAccessThread && activeThreadId === message.threadId
-                              ? "border-foreground/35 ring-1 ring-foreground/15"
-                              : isThreadRunning
-                                ? "border-violet-500/30 bg-violet-500/[0.03]"
-                                : isThreadFailed
-                                  ? "border-destructive/35 bg-destructive/[0.03]"
-                                  : canAccessThread
-                                    ? "border-border/85 hover:border-foreground/25"
-                                    : "border-border/80 bg-muted/20"
+                            isThreadDeleted
+                              ? "border-dashed border-border/75 bg-muted/20 opacity-80"
+                              : canAccessThread && activeThreadId === message.threadId
+                                ? "border-foreground/35 ring-1 ring-foreground/15"
+                                : isThreadRunning
+                                  ? "border-violet-500/30 bg-violet-500/[0.03]"
+                                  : isThreadFailed
+                                    ? "border-destructive/35 bg-destructive/[0.03]"
+                                    : canAccessThread
+                                      ? "border-border/85 hover:border-foreground/25"
+                                      : "border-border/80 bg-muted/20"
                           )}
                         >
                           {message.replyTo && (

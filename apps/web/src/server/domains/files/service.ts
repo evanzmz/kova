@@ -656,7 +656,7 @@ export async function assertWorkspaceFileVisible(
   }
 
   if (file.sessionId) {
-    const sessionOwner = await getTaskSessionOwnerInfo(file.sessionId);
+    const sessionOwner = await getTaskSessionOwnerInfo(file.sessionId, { includeDeleted: true });
     const ownerId = sessionOwner?.createdByUserId ?? file.userId;
     if (ownerId !== userId) {
       throw new WorkspaceFileError("该文件属于他人私有任务会话，无权访问", 403);

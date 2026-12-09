@@ -1,11 +1,8 @@
 import { NextResponse } from "next/server";
-import {
-  assertAccessibleRuntime,
-  requireAuthContext,
-  requireTaskAccess,
-} from "@/server/domains/auth/guard";
+import { requireAuthContext, requireTaskAccess } from "@/server/domains/auth/guard";
 import { authErrorResponse } from "@/server/domains/auth/session";
 import { createTaskSessionRecord } from "@/server/domains/tasks/repo";
+import { resolveTaskSessionExecutor } from "@/server/domains/tasks/session-service";
 import { publishWorkbenchEvent } from "@/server/infra/realtime";
 
 export async function POST(
@@ -20,17 +17,23 @@ export async function POST(
     const body = (await request.json()) as {
       title?: string;
       autoTransitionStatus?: boolean;
+      agentId?: string | null;
       runtimeId?: string | null;
     };
 
-    if (body.runtimeId) {
-      await assertAccessibleRuntime(ctx, meta.workspaceId, body.runtimeId);
-    }
+    const executor = await resolveTaskSessionExecutor({
+      ctx,
+      workspaceId: meta.workspaceId,
+      agentId: body.agentId,
+      runtimeId: body.runtimeId,
+    });
 
     const result = await createTaskSessionRecord(taskId, {
       title: body.title,
       autoTransitionStatus: Boolean(body.autoTransitionStatus),
-      runtimeId: body.runtimeId ?? undefined,
+      agentId: executor.agentId ?? undefined,
+      agentName: executor.agentName,
+      runtimeId: executor.runtimeId ?? undefined,
       createdByUserId: ctx.user.id,
       actor: { name: ctx.user.name, initial: ctx.user.avatarText },
     });

@@ -214,7 +214,31 @@ export function createNavigationSlice(set: WorkbenchSet, get: WorkbenchGet) {
       }, 2200);
     },
 
-    openAgentTab: (targetKind: AgentChatTargetKind, targetId: string) => {
+    openAgentTab: (targetKind: AgentChatTargetKind, targetId: string, sessionId?: string) => {
+      const targetKey = `${targetKind}:${targetId}`;
+      const { store, activeWorkspaceId } = get();
+      if (sessionId) {
+        set((state) => ({
+          activeAgentSessionByTarget: {
+            ...state.activeAgentSessionByTarget,
+            [targetKey]: sessionId,
+          },
+        }));
+      } else {
+        const latestSession = (store?.agentChatSessions ?? [])
+          .filter(
+            (s) =>
+              (!activeWorkspaceId || s.workspaceId === activeWorkspaceId) &&
+              s.targetKey === targetKey
+          )
+          .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())[0];
+        set((state) => ({
+          activeAgentSessionByTarget: {
+            ...state.activeAgentSessionByTarget,
+            [targetKey]: latestSession?.id ?? "",
+          },
+        }));
+      }
       openOrFocusTab({
         id: `agent:${targetKind}:${targetId}`,
         kind: "agent",
