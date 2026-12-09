@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/db";
 import { agentRuns, agentRuntimes, roomTeamTasks, roomThreads, taskSessions } from "@/db/schema";
+import { rethrowRuntimeSchemaMismatch } from "@/server/domains/runtimes/schema-guard";
 import {
   getMachineHeartbeats,
   makeAgentChatScopeKey,
@@ -171,7 +172,11 @@ export async function claimNextAgentRunForMachine(
     .select()
     .from(agentRuntimes)
     .where(eq(agentRuntimes.id, row.runtime_id))
-    .limit(1);
+    .limit(1)
+    .then(
+      (rows) => rows,
+      (error) => rethrowRuntimeSchemaMismatch(error)
+    );
 
   const cfg = row.execution_config ?? undefined;
 

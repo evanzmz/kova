@@ -187,8 +187,11 @@ export async function configureAcpSession(
   }
   if (!effort) return session;
   const choice = readAcpThoughtLevel(session);
-  if (!choice?.levels.includes(effort)) {
-    throw new Error("本地 CLI 当前不支持所选思考强度");
+  if (!choice) {
+    throw new Error("本地 CLI 尚未上报思考档位，无法应用所选强度。请稍后重试或改回自动档");
+  }
+  if (!choice.levels.includes(effort)) {
+    throw new Error("本地 CLI 当前模型不支持所选思考强度");
   }
   if (choice.current === effort) return session;
   if (startup.effort) throw new Error("本地 CLI 未确认所选思考强度");

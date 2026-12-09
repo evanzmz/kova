@@ -82,6 +82,7 @@ if (args[0] === "app-server") {
   let model = readArg("--model") ?? "first";
   let effort = readArg("--reasoning-effort") ?? "low";
   const delayed = provider === "cursor";
+  const optionsDelayMs = Number(process.env.KOVA_FIXTURE_ACP_OPTIONS_DELAY_MS ?? 0) || 0;
   let resumed = false;
   let waitingForPermission;
   const options = () => [
@@ -143,8 +144,15 @@ if (args[0] === "app-server") {
     }
     if (method === "session/new") {
       appendFileSync(process.argv[1] + ".acp", "new\n");
-      respond(delayed ? { sessionId } : { sessionId, configOptions: options() });
-      if (delayed) notify({ sessionUpdate: "config_option_update", configOptions: options() });
+      if (delayed || optionsDelayMs > 0) {
+        respond({ sessionId });
+        const publishOptions = () =>
+          notify({ sessionUpdate: "config_option_update", configOptions: options() });
+        if (optionsDelayMs > 0) setTimeout(publishOptions, optionsDelayMs);
+        else publishOptions();
+      } else {
+        respond({ sessionId, configOptions: options() });
+      }
       return;
     }
     if (method === "session/resume" && params.sessionId === sessionId) {

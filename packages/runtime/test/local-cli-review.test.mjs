@@ -114,6 +114,29 @@ test("ACP turns close stdin before terminating the CLI so sessions can flush", a
   assert.match(await readFile(cli.binaryPath + ".acp", "utf8"), /^eof$/m);
 });
 
+test("ACP selectors wait for late config options instead of reporting them unsupported", async (t) => {
+  const dir = await scratch(t);
+  const cli = await executable(dir, "qwen");
+  process.env.KOVA_FIXTURE_ACP_OPTIONS_DELAY_MS = "1200";
+  t.after(() => {
+    delete process.env.KOVA_FIXTURE_ACP_OPTIONS_DELAY_MS;
+  });
+  const result = await turn(cli, dir, ["--experimental-acp"], {
+    modelId: "second",
+    reasoningEffort: "high",
+  });
+  assert.equal(result.error, undefined);
+  assert.match(result.content, /\/second\/high$/);
+});
+
+test("ACP keeps the CLI model label when the agent ignores a model switch", async (t) => {
+  const dir = await scratch(t);
+  const cli = await executable(dir, "openclaw");
+  const result = await turn(cli, dir, undefined, { modelId: "second" });
+  assert.equal(result.error, undefined);
+  assert.equal(result.modelLabel, "openclaw");
+});
+
 test("Pi and Oh-My-Pi keep independent model effort caches", async (t) => {
   const dir = await scratch(t);
   const pi = await executable(dir, "pi");

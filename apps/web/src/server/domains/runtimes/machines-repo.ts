@@ -9,6 +9,7 @@ import {
   users,
   workspaces,
 } from "@/db/schema";
+import { rethrowRuntimeSchemaMismatch } from "@/server/domains/runtimes/schema-guard";
 import {
   forgetMachineHeartbeat,
   getMachineHeartbeats,
@@ -584,11 +585,17 @@ export async function registerDaemonMachine(input: {
   for (const cli of filteredClis) {
     const runtimeId = `rt-${machineId}-${cli.provider}`;
     const label = cli.displayName?.trim() || getLocalCliDisplayName(cli.provider);
-    const models = normalizeRuntimeModels(cli.models);
-    const sessionReasoning =
-      cli.sessionReasoning === undefined
+    // `models` / `sessionReasoning` are one probed snapshot: when a probe omits the catalog it
+    // means "not reported this round", so keep the previous snapshot instead of half-clearing the
+    // row. `defaultModel` mirrors the CLI's own default (argv/env) and is always refreshed.
+    const reportedModels = normalizeRuntimeModels(cli.models);
+    const capabilitySnapshot =
+      reportedModels === undefined
         ? undefined
-        : normalizeRuntimeReasoning(cli.sessionReasoning);
+        : {
+            models: reportedModels,
+            sessionReasoning: normalizeRuntimeReasoning(cli.sessionReasoning),
+          };
 
     const [storedRuntime] = await db
       .insert(agentRuntimes)
@@ -601,8 +608,7 @@ export async function registerDaemonMachine(input: {
         binaryPath: cli.binaryPath,
         version: cli.version ?? null,
         defaultModel: cli.defaultModel ?? null,
-        models,
-        sessionReasoning,
+        ...(capabilitySnapshot ?? {}),
         status: "online",
         createdAt: now,
         updatedAt: now,
@@ -614,8 +620,7 @@ export async function registerDaemonMachine(input: {
           binaryPath: cli.binaryPath,
           version: cli.version ?? null,
           defaultModel: cli.defaultModel ?? null,
-          models,
-          sessionReasoning,
+          ...(capabilitySnapshot ?? {}),
           status: "online",
           updatedAt: now,
         },
@@ -623,7 +628,11 @@ export async function registerDaemonMachine(input: {
       .returning({
         models: agentRuntimes.models,
         sessionReasoning: agentRuntimes.sessionReasoning,
-      });
+      })
+      .then(
+        (rows) => rows,
+        (error) => rethrowRuntimeSchemaMismatch(error)
+      );
 
     registeredRuntimes.push({
       id: runtimeId,

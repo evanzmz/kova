@@ -47,6 +47,47 @@ function isOneShotAllowOption(option: Record<string, unknown>): boolean {
   return kind === "allow_once" || kind === "allow" || name.includes("allow");
 }
 
+/** Upper bound for waiting on late `config_option_update` frames from a freshly created session. */
+const ACP_SESSION_OPTIONS_WAIT_MS = 3_000;
+
+/**
+ * ACP agents may publish their session config options as an asynchronous notification instead of
+ * inline in the `session/new` result. Waiting a fixed, short amount of time misreads a slow agent
+ * as "does not support this setting"; wait for the notification itself, bounded by a deadline.
+ */
+async function waitForAcpSessionOptions(
+  optionsBySession: Map<string, unknown[]>,
+  sessionId: string,
+  exited: Promise<void>,
+  signal: AbortSignal
+): Promise<boolean> {
+  if (optionsBySession.has(sessionId)) return true;
+  const exitedEarly = exited.then(() => true);
+  const deadline = Date.now() + ACP_SESSION_OPTIONS_WAIT_MS;
+  while (!optionsBySession.has(sessionId)) {
+    if (signal.aborted) throw new Error("已取消执行");
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return false;
+    const stopped = await Promise.race([
+      exitedEarly,
+      delay(Math.min(120, remaining), undefined, { signal }).then(() => false),
+    ]);
+    if (stopped) return false;
+  }
+  return true;
+}
+
+/**
+ * True when the session already carries usable capability info -- either the modern
+ * `configOptions` frames or the legacy `models` object. Those sessions must not wait for a
+ * notification that will never arrive, or every turn pays the full wait budget.
+ */
+function sessionReportsCapabilities(session: unknown): boolean {
+  const options = asAcpRecord(session)?.configOptions;
+  if (Array.isArray(options) && options.length > 0) return true;
+  return readAcpModels(session).models.length > 0;
+}
+
 function selectPermissionOptionId(params: unknown): string | null {
   if (!params || typeof params !== "object") return null;
   const rec = params as Record<string, unknown>;
@@ -290,9 +331,9 @@ export async function runAcpDriver(
     if (
       (run.modelId || run.reasoningEffort) &&
       !optionsBySession.has(sessionId) &&
-      !readAcpModels(session).models.length
+      !sessionReportsCapabilities(session)
     ) {
-      await Promise.race([delay(600, undefined, { signal }), acp.exited]);
+      await waitForAcpSessionOptions(optionsBySession, sessionId, acp.exited, signal);
     }
     const latestOptions = optionsBySession.get(sessionId);
     if (latestOptions) session = { ...session, configOptions: latestOptions };
@@ -309,11 +350,14 @@ export async function runAcpDriver(
       )
     );
 
-    const actualModel = readAcpModels(session).defaultModel ?? run.modelId ?? models.defaultModel;
+    // Only report a model the CLI actually confirmed for this session. Falling back to
+    // `run.modelId` made the UI claim a switch the CLI may have silently ignored.
+    const configuredModels = readAcpModels(session);
+    const actualModel = configuredModels.defaultModel ?? models.defaultModel;
     if (actualModel) {
       modelLabel =
+        configuredModels.models.find((model) => model.id === actualModel)?.name ??
         models.models.find((model) => model.id === actualModel)?.name ??
-        readAcpModels(session).models.find((model) => model.id === actualModel)?.name ??
         actualModel;
       callbacks.onModelLabel?.(modelLabel);
     }
