@@ -79,8 +79,9 @@ export async function syncHostPiConfigToUserVolume(
 
   const synced: string[] = [];
   for (const filename of DEFAULT_HOST_PI_CONFIG_FILES) {
+    // The host config and mounted user volume are resolved at runtime.
     const src = path.join(/* turbopackIgnore: true */ hostPiAgentDir, filename);
-    const dst = path.join(targetDir, filename);
+    const dst = path.join(/* turbopackIgnore: true */ targetDir, filename);
     if (!existsSync(/* turbopackIgnore: true */ src)) continue;
 
     try {
@@ -88,8 +89,8 @@ export async function syncHostPiConfigToUserVolume(
       if (!srcStat.isFile()) continue;
 
       let shouldCopy = true;
-      if (existsSync(dst)) {
-        const dstStat = await stat(dst);
+      if (existsSync(/* turbopackIgnore: true */ dst)) {
+        const dstStat = await stat(/* turbopackIgnore: true */ dst);
         shouldCopy = srcStat.mtimeMs > dstStat.mtimeMs || srcStat.size !== dstStat.size;
       }
 
