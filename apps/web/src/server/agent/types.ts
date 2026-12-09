@@ -1,5 +1,6 @@
 import type {
   AgentExecutionMode,
+  ExecutionModelOverride,
   ExecutionSurface,
   KovaAgentEvent,
   KovaAgentEventListener,
@@ -39,7 +40,7 @@ export interface AgentExecutionRequest {
     systemPrompt?: string;
     prompt: string;
   };
-  modelOverride?: { providerId?: string; modelId?: string } | null;
+  modelOverride?: ExecutionModelOverride | null;
   thinkingLevel?: ThinkingLevel;
   enabledConnectorIds?: string[] | null;
   signal?: AbortSignal;

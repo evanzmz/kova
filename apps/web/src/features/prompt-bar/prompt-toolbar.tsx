@@ -29,6 +29,7 @@ import {
   MenuSubTrigger,
   MenuTrigger,
 } from "@/components/ui/menu";
+import { getLocalReasoningSelection } from "@/lib/local-runtime-models";
 import {
   ALL_THINKING_LEVEL_OPTIONS,
   BUILTIN_CONNECTOR_PRESETS,
@@ -43,6 +44,8 @@ import {
   type SessionExecutionPreferences,
   type ThinkingLevel,
 } from "@kova/protocol";
+import type { AgentRuntimeItem } from "@/types/workbench";
+import { LocalRuntimeModelPicker } from "./local-runtime-model-picker";
 
 function formatCompactTokens(value: number): string {
   if (value >= 1000) {
@@ -69,15 +72,12 @@ export interface PromptBarInnerToolbarProps {
   showModelSelector?: boolean;
   localRuntimeLabel?: string | null;
   localRuntimeBrandHint?: string | null;
+  localRuntime?: AgentRuntimeItem;
   plusMenuOpen: boolean;
   setPlusMenuOpen: (open: boolean) => void;
   modelMenuOpen: boolean;
   setModelMenuOpen: (open: boolean) => void;
-  onSelectModelAndThinking?: (patch: {
-    providerId: string | null;
-    modelId: string | null;
-    thinkingLevel?: ThinkingLevel;
-  }) => void;
+  onSelectModelAndThinking?: (patch: Partial<SessionExecutionPreferences>) => void;
   onToggleConnector: (connectorId: string, enabled: boolean) => void;
   onRunSessionCommand: () => void;
   onOpenSettings: (section: "providers" | "connectors") => void;
@@ -101,6 +101,7 @@ export function PromptBarInnerToolbar({
   showModelSelector = surface !== "room",
   localRuntimeLabel,
   localRuntimeBrandHint,
+  localRuntime,
   plusMenuOpen,
   setPlusMenuOpen,
   modelMenuOpen,
@@ -111,6 +112,12 @@ export function PromptBarInnerToolbar({
   onOpenSettings,
 }: PromptBarInnerToolbarProps): ReactElement {
   const isLocalRuntime = Boolean(localRuntimeLabel);
+  const hasLocalOptions = Boolean(
+    localRuntime &&
+    onSelectModelAndThinking &&
+    (localRuntime.models?.length ||
+      getLocalReasoningSelection(localRuntime.sessionReasoning, localRuntime.provider).canAdjust)
+  );
 
   const enabledProviders = useMemo(
     () => providers.filter((p) => p.enabled && p.models.length > 0),
@@ -270,8 +277,29 @@ export function PromptBarInnerToolbar({
           </Button>
         )}
 
-        {showModelSelector &&
-          (isLocalRuntime ? (
+        {(showModelSelector || Boolean(localRuntimeLabel && localRuntime && hasLocalOptions)) &&
+          (localRuntimeLabel && localRuntime && hasLocalOptions ? (
+            <LocalRuntimeModelPicker
+              key={localRuntime.id}
+              runtimeLabel={localRuntimeLabel}
+              brandHint={localRuntimeBrandHint}
+              provider={localRuntime.provider}
+              models={localRuntime.models ?? []}
+              sessionReasoning={localRuntime.sessionReasoning}
+              modelId={prefs?.localModelIds?.[localRuntime.id]}
+              defaultModelId={localRuntime.defaultModel}
+              reasoningEffort={prefs?.localReasoningEfforts?.[localRuntime.id]}
+              onSelect={(modelId, reasoningEffort) =>
+                onSelectModelAndThinking?.({
+                  localModelIds: { ...prefs?.localModelIds, [localRuntime.id]: modelId },
+                  localReasoningEfforts: {
+                    ...prefs?.localReasoningEfforts,
+                    [localRuntime.id]: reasoningEffort,
+                  },
+                })
+              }
+            />
+          ) : isLocalRuntime ? (
             <div
               title={`当前由本地 ${localRuntimeLabel} 接管执行`}
               className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-xs text-muted-foreground"

@@ -19,6 +19,9 @@ import {
   getLocalCliDisplayName,
   hasWorkspacePermission,
   isLocalCliProvider,
+  isRuntimeReasoningEffort,
+  type RuntimeModelOption,
+  type RuntimeReasoningOptions,
   type LocalCliProvider,
   type RuntimeVisibility,
   type WorkspaceRole,
@@ -41,6 +44,39 @@ export interface ProbedCliPayload {
   binaryPath: string;
   version?: string;
   defaultModel?: string;
+  models?: RuntimeModelOption[];
+  sessionReasoning?: RuntimeReasoningOptions | null;
+}
+
+function normalizeRuntimeReasoning(option: RuntimeReasoningOptions): RuntimeReasoningOptions {
+  const reasoningEfforts = Array.isArray(option.reasoningEfforts)
+    ? [...new Set<string>(option.reasoningEfforts.slice(0, 20).filter(isRuntimeReasoningEffort))]
+    : undefined;
+  const automaticReasoningEffort =
+    isRuntimeReasoningEffort(option.automaticReasoningEffort) &&
+    reasoningEfforts?.includes(option.automaticReasoningEffort)
+      ? option.automaticReasoningEffort
+      : undefined;
+  return { reasoningEfforts, automaticReasoningEffort };
+}
+
+function normalizeRuntimeModels(models: unknown): RuntimeModelOption[] | undefined {
+  if (!Array.isArray(models)) return undefined;
+  const unique = new Map<string, RuntimeModelOption>();
+  for (const model of models.slice(0, 100)) {
+    const id = typeof model?.id === "string" ? model.id.trim() : "";
+    if (!id || id.length > 200) continue;
+    const name = typeof model.name === "string" ? model.name.trim().slice(0, 200) : "";
+    const resolvedModel =
+      typeof model.resolvedModel === "string" ? model.resolvedModel.trim().slice(0, 200) : "";
+    unique.set(id, {
+      id,
+      name: name || id,
+      resolvedModel: resolvedModel || undefined,
+      ...normalizeRuntimeReasoning(model),
+    });
+  }
+  return [...unique.values()];
 }
 
 function toIso(date: Date | string): string {
@@ -182,6 +218,8 @@ export async function listAllRuntimeMachinesAndTokens(options?: {
       binaryPath: rt.binaryPath ?? undefined,
       version: rt.version ?? undefined,
       defaultModel: rt.defaultModel ?? undefined,
+      models: rt.models ?? undefined,
+      sessionReasoning: rt.sessionReasoning ?? undefined,
       status: rt.status as RuntimeStatus,
       createdAt: toIso(rt.createdAt),
       updatedAt: toIso(rt.updatedAt),
@@ -542,8 +580,12 @@ export async function registerDaemonMachine(input: {
   for (const cli of filteredClis) {
     const runtimeId = `rt-${machineId}-${cli.provider}`;
     const label = cli.displayName?.trim() || getLocalCliDisplayName(cli.provider);
+    const models = normalizeRuntimeModels(cli.models);
+    const sessionReasoning = cli.sessionReasoning
+      ? normalizeRuntimeReasoning(cli.sessionReasoning)
+      : cli.sessionReasoning;
 
-    await db
+    const [storedRuntime] = await db
       .insert(agentRuntimes)
       .values({
         id: runtimeId,
@@ -554,6 +596,8 @@ export async function registerDaemonMachine(input: {
         binaryPath: cli.binaryPath,
         version: cli.version ?? null,
         defaultModel: cli.defaultModel ?? null,
+        models,
+        sessionReasoning,
         status: "online",
         createdAt: now,
         updatedAt: now,
@@ -565,9 +609,15 @@ export async function registerDaemonMachine(input: {
           binaryPath: cli.binaryPath,
           version: cli.version ?? null,
           defaultModel: cli.defaultModel ?? null,
+          models,
+          sessionReasoning,
           status: "online",
           updatedAt: now,
         },
+      })
+      .returning({
+        models: agentRuntimes.models,
+        sessionReasoning: agentRuntimes.sessionReasoning,
       });
 
     registeredRuntimes.push({
@@ -579,6 +629,8 @@ export async function registerDaemonMachine(input: {
       binaryPath: cli.binaryPath,
       version: cli.version,
       defaultModel: cli.defaultModel,
+      models: storedRuntime?.models ?? undefined,
+      sessionReasoning: storedRuntime?.sessionReasoning ?? undefined,
       status: "online",
       createdAt: now.toISOString(),
       updatedAt: now.toISOString(),
@@ -699,6 +751,8 @@ export async function getAgentRuntimeWithMachine(runtimeId: string): Promise<{
     binaryPath: rt.binaryPath ?? undefined,
     version: rt.version ?? undefined,
     defaultModel: rt.defaultModel ?? undefined,
+    models: rt.models ?? undefined,
+    sessionReasoning: rt.sessionReasoning ?? undefined,
     status: liveStatus,
     createdAt: toIso(rt.createdAt),
     updatedAt: toIso(rt.updatedAt),

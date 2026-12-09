@@ -1,3 +1,4 @@
+import { resolveAdvertisedModelId, resolveLocalReasoningEffort } from "@/lib/local-runtime-models";
 import { enqueueAgentRun, getAgentRuntimeWithMachine } from "@/server/domains/runtimes";
 import {
   getOrCreateHarnessSessionId,
@@ -18,7 +19,14 @@ import {
   touchCloudSandboxActivity,
 } from "@/server/domains/sandboxes/service";
 import { filterEffectiveConnectorIdsForWorkspace } from "@/server/domains/workspaces/service";
-import type { AgentRunExecutionConfig } from "@kova/protocol";
+import {
+  getLocalCliSpec,
+  isRuntimeReasoningEffort,
+  type AgentRunExecutionConfig,
+  type RuntimeModelOption,
+  type RuntimeProvider,
+  type RuntimeReasoningOptions,
+} from "@kova/protocol";
 import {
   AgentRouteError,
   type AgentExecutionRequest,
@@ -29,8 +37,11 @@ import {
 export interface ResolvedLocalRuntimeTarget {
   runtime: {
     id: string;
-    provider: string;
+    provider: RuntimeProvider;
     displayName: string;
+    defaultModel?: string;
+    models?: RuntimeModelOption[];
+    sessionReasoning?: RuntimeReasoningOptions;
   };
   machine: {
     id: string;
@@ -76,6 +87,9 @@ export async function resolveLocalRuntimeTarget(
       id: loaded.runtime.id,
       provider: loaded.runtime.provider,
       displayName: loaded.runtime.displayName,
+      defaultModel: loaded.runtime.defaultModel,
+      models: loaded.runtime.models,
+      sessionReasoning: loaded.runtime.sessionReasoning,
     },
     machine: {
       id: loaded.machine.id,
@@ -119,9 +133,10 @@ export async function dispatchLocalBridgeAgent(
   // Isolate local CLI session pointers per runtime so local agy/codex/claude/pi never collide
   // with Cloud Kova's `kova-...` session pointer or with each other in the same room/thread.
   const harnessSessionKey = makeLocalRuntimeSessionKey(request.scopeKey, target.runtime.id);
+  const protocol = getLocalCliSpec(target.runtime.provider)?.protocol;
   const rawExternalSessionId =
     request.externalSessionId?.trim() ||
-    (target.runtime.provider === "pi"
+    (protocol === "pi"
       ? await getOrCreateHarnessSessionId(
           harnessSessionKey,
           request.surface,
@@ -133,7 +148,7 @@ export async function dispatchLocalBridgeAgent(
   // Non-Pi CLIs (agy / codex / claude) only accept CLI-minted session IDs on resume,
   // never Kova's synthetic `kova-...` IDs.
   const externalSessionId =
-    target.runtime.provider !== "pi" && rawExternalSessionId?.startsWith("kova-")
+    protocol !== "pi" && rawExternalSessionId?.startsWith("kova-")
       ? undefined
       : rawExternalSessionId;
 
@@ -143,32 +158,83 @@ export async function dispatchLocalBridgeAgent(
     requestedIds: request.enabledConnectorIds,
   });
 
+  const catalog = target.runtime.models;
   const executionConfig: AgentRunExecutionConfig = {
     cwd: effectiveWorkingDirectory,
     ...(request.roomId ? { roomId: request.roomId } : {}),
     ...(request.context.systemPrompt ? { systemPrompt: request.context.systemPrompt } : {}),
-    ...(request.thinkingLevel ? { thinkingLevel: request.thinkingLevel } : {}),
+    ...(!catalog && !target.runtime.sessionReasoning && request.thinkingLevel
+      ? { thinkingLevel: request.thinkingLevel }
+      : {}),
     enabledConnectorIds: effectiveConnectorIds,
     agentId: request.agentIdentity.id,
     agentName: request.agentIdentity.name,
     agentHandle: request.agentIdentity.handle,
   };
 
-  if (request.modelOverride?.modelId) {
+  const override = request.modelOverride;
+  const isClaude = protocol === "claude";
+  if (override?.runtimeId === target.runtime.id) {
+    const requestedModelId = typeof override.modelId === "string" ? override.modelId.trim() : "";
+    const modelId = catalog
+      ? resolveAdvertisedModelId(requestedModelId, catalog)
+      : requestedModelId;
+    if (catalog && requestedModelId && !modelId) {
+      throw new AgentRouteError(
+        "本地 CLI 未报告此模型，请重新选择",
+        400,
+        "UNSUPPORTED_LOCAL_MODEL"
+      );
+    }
+    let effectiveModelId = modelId;
+    if (override.reasoningEffort !== undefined) {
+      const model = catalog?.find(
+        (option) => option.id === (modelId || target.runtime.defaultModel)
+      );
+      const options = model ?? (!modelId ? target.runtime.sessionReasoning : undefined);
+      const effort = isRuntimeReasoningEffort(override.reasoningEffort)
+        ? resolveLocalReasoningEffort(override.reasoningEffort, options, target.runtime.provider)
+        : undefined;
+      if (effort === undefined) {
+        throw new AgentRouteError(
+          "本地模型不支持所选思考强度，请重新选择或切换为自动",
+          400,
+          "UNSUPPORTED_LOCAL_REASONING_EFFORT"
+        );
+      }
+      if (effort !== null) {
+        if (model && (!isClaude || modelId)) effectiveModelId = model.id;
+        executionConfig.reasoningEffort = effort;
+      }
+    }
+    if (effectiveModelId && effectiveModelId.length <= 200) {
+      if (protocol === "pi" && catalog) {
+        const delimiter = effectiveModelId.indexOf("/");
+        if (delimiter > 0 && delimiter < effectiveModelId.length - 1) {
+          executionConfig.modelProvider = effectiveModelId.slice(0, delimiter);
+          executionConfig.modelId = effectiveModelId.slice(delimiter + 1);
+        } else {
+          executionConfig.modelId = effectiveModelId;
+        }
+      } else {
+        executionConfig.modelId = effectiveModelId;
+      }
+    }
+  } else if (!isClaude && !override?.runtimeId && override?.modelId) {
     const resolved = await resolveWorkspacePiExecutionConfig(
       request.tenant.workspaceId,
-      request.modelOverride,
+      override,
       request.tenant.userId
     );
     if (resolved.selectedModel) {
       executionConfig.modelProvider = resolved.selectedModel.providerKey;
       executionConfig.modelId = resolved.selectedModel.modelId;
-    } else if (request.modelOverride.modelId) {
-      executionConfig.modelId = request.modelOverride.modelId;
+    } else {
+      executionConfig.modelId = override.modelId;
     }
   }
 
-  const modelLabel = `${target.runtime.provider} · ${target.machine.name}`;
+  const modelLabel = `${executionConfig.modelId ?? target.runtime.provider} · ${target.machine.name}`;
   const queued = await enqueueAgentRun({
     workspaceId: request.tenant.workspaceId,
     userId: request.tenant.userId,
@@ -249,7 +315,7 @@ export async function dispatchCloudSandboxAgent(
 
   const resolvedPiConfig = await resolveWorkspacePiExecutionConfig(
     request.tenant.workspaceId,
-    request.modelOverride,
+    request.modelOverride?.runtimeId ? null : request.modelOverride,
     request.tenant.userId
   );
 

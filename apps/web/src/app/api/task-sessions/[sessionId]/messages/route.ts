@@ -1,12 +1,12 @@
 import { requireAuthContext, requireTaskSessionAccess } from "@/server/domains/auth/guard";
 import { authErrorResponse } from "@/server/domains/auth/session";
 import { createTaskSessionMessageStreamResponse } from "@/server/domains/tasks/session-service";
-import type { ThinkingLevel } from "@kova/protocol";
+import type { ExecutionModelOverride, ThinkingLevel } from "@kova/protocol";
 
 interface SendTaskSessionMessageBody {
   content?: string;
   attachmentFileIds?: string[];
-  modelOverride?: { providerId?: string; modelId?: string } | null;
+  modelOverride?: ExecutionModelOverride | null;
   thinkingLevel?: ThinkingLevel;
   enabledConnectorIds?: string[] | null;
 }

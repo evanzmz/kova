@@ -16,26 +16,6 @@ export interface ResolvedRoomAgentProfile {
   initialModelLabel: string;
 }
 
-export function resolveMentionedRoomAgents(room: Room, mentions: string[]): RoomMember[] {
-  if (mentions.length === 0) return [];
-  const matched: RoomMember[] = [];
-  const seenIds = new Set<string>();
-  for (const raw of mentions) {
-    const target = raw.trim().toLowerCase();
-    if (!target) continue;
-    const found = room.members.find(
-      (member) =>
-        member.kind === "agent" &&
-        (member.handle.toLowerCase() === target || member.name.toLowerCase() === target)
-    );
-    if (found && !seenIds.has(found.id)) {
-      seenIds.add(found.id);
-      matched.push(found);
-    }
-  }
-  return matched;
-}
-
 export function pickDefaultRoomAgent(room: Room): RoomMember {
   return room.members.find((m) => m.kind === "agent") ?? DEFAULT_PI_AGENT_MEMBER;
 }

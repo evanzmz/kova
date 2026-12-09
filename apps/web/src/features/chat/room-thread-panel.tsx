@@ -26,9 +26,9 @@ import type {
   MessageAttachment,
   ModelProviderItem,
   SessionExecutionPreferences,
-  ThinkingLevel,
 } from "@kova/protocol";
 import type {
+  AgentRuntimeItem,
   Room,
   RoomTeamTaskItem,
   RoomThreadItem,
@@ -49,6 +49,7 @@ import {
 interface RoomThreadPanelProps {
   room: Room;
   thread: RoomThreadItem;
+  localRuntime?: AgentRuntimeItem;
   teamTasks: RoomTeamTaskItem[];
   messages: RoomThreadMessageItem[];
   isLoadingMessages?: boolean;
@@ -63,11 +64,7 @@ interface RoomThreadPanelProps {
   contextUsage?: ContextUsageSnapshot | null;
   draft: ComposerValue;
   onDraftChange: (value: ComposerValue) => void;
-  onSelectModelAndThinking: (patch: {
-    providerId: string | null;
-    modelId: string | null;
-    thinkingLevel?: ThinkingLevel;
-  }) => void;
+  onSelectModelAndThinking: (patch: Partial<SessionExecutionPreferences>) => void;
   onToggleConnector: (connectorId: string, enabled: boolean) => void;
   onRunPiCommand: (
     command: "compact" | "session",
@@ -87,6 +84,7 @@ interface RoomThreadPanelProps {
 export function RoomThreadPanel({
   room,
   thread,
+  localRuntime,
   teamTasks,
   messages,
   isLoadingMessages = false,
@@ -386,6 +384,7 @@ export function RoomThreadPanel({
             contextUsage={contextUsage}
             localRuntimeLabel={state.isRuntimeAgent ? thread.agentName : null}
             localRuntimeBrandHint={state.isRuntimeAgent ? thread.brandHint : null}
+            localRuntime={localRuntime}
             onSelectModelAndThinking={onSelectModelAndThinking}
             onToggleConnector={onToggleConnector}
             onRunPiCommand={onRunPiCommand}

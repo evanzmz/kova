@@ -3,6 +3,7 @@ import { getLocalCliBrandHint } from "@kova/protocol";
 import { desc, eq } from "drizzle-orm";
 import { db } from "@/db";
 import { roomMessages } from "@/db/schema";
+import { resolveMentionedRoomAgents } from "@/lib/room-mentions";
 import { deleteAgentSessionSnapshot, runAgent } from "@/server/agent";
 import {
   resolveTargetExecutionWorkingDirectory,
@@ -15,7 +16,6 @@ import { evaluateRoomRouting } from "@/server/domains/providers/decision";
 import {
   pickDefaultRoomAgent,
   resolveAgentExecutionProfile,
-  resolveMentionedRoomAgents,
   type ResolvedRoomAgentProfile,
 } from "@/server/domains/rooms/agent-profile";
 import { spawnRoomTeamThreadAndDispatch } from "@/server/domains/rooms/team-orchestrator";
@@ -52,6 +52,7 @@ import { compileRoomContext, type ContextMessageItem } from "@kova/context-engin
 import {
   getDefaultConnectorIdsForSurface,
   type AuthUser,
+  type ExecutionModelOverride,
   type ThinkingLevel,
 } from "@kova/protocol";
 import { DEFAULT_LOCAL_USER_ID } from "@kova/storage";
@@ -324,7 +325,7 @@ export async function createRoomMessageStreamResponse(params: {
   replyToMessageId?: string | null;
   triggerAi?: boolean;
   runtimeId?: string | null;
-  modelOverride?: { providerId?: string; modelId?: string } | null;
+  modelOverride?: ExecutionModelOverride | null;
   thinkingLevel?: ThinkingLevel;
   enabledConnectorIds?: string[] | null;
   signal: AbortSignal;
@@ -640,7 +641,10 @@ export async function createRoomMessageStreamResponse(params: {
             systemPrompt: compiledContext.systemPrompt,
             prompt: compiledContext.prompt,
           },
-          modelOverride: primaryProfile.isLocalRuntime ? null : (params.modelOverride ?? null),
+          modelOverride:
+            primaryProfile.isLocalRuntime && !params.modelOverride?.runtimeId
+              ? null
+              : params.modelOverride,
           thinkingLevel: primaryProfile.isLocalRuntime ? undefined : params.thinkingLevel,
           enabledConnectorIds: effectiveConnectors,
           signal: params.signal,
@@ -835,7 +839,8 @@ export async function dispatchQueuedRoomFollowUp(roomId: string): Promise<void> 
           systemPrompt: compiledContext.systemPrompt,
           prompt: compiledContext.prompt,
         },
-        modelOverride: profile.isLocalRuntime ? null : (latest.modelOverride ?? null),
+        modelOverride:
+          profile.isLocalRuntime && !latest.modelOverride?.runtimeId ? null : latest.modelOverride,
         thinkingLevel: profile.isLocalRuntime ? undefined : latest.thinkingLevel,
         enabledConnectorIds: effectiveConnectors,
       },

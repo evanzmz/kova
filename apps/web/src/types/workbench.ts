@@ -9,6 +9,8 @@ import {
   type RoomThreadMessageKind,
   type RuntimeProvider as ProtocolRuntimeProvider,
   type RuntimeVisibility,
+  type RuntimeModelOption,
+  type RuntimeReasoningOptions,
   type TaskPriority,
   type TaskStatus,
   type TeamMemberSnapshot,
@@ -349,6 +351,8 @@ export interface AgentRuntimeItem {
   binaryPath?: string;
   version?: string;
   defaultModel?: string;
+  models?: RuntimeModelOption[];
+  sessionReasoning?: RuntimeReasoningOptions;
   status: RuntimeStatus;
   createdAt: string;
   updatedAt: string;

@@ -15,13 +15,13 @@ import {
 } from "@/components/ui/composer";
 import { formatFileSize } from "@/lib/file-upload";
 import { cn } from "@/lib/utils";
+import type { AgentRuntimeItem } from "@/types/workbench";
 import type {
   ContextUsageSnapshot,
   ExecutionSurface,
   MessageAttachment,
   ModelProviderItem,
   SessionExecutionPreferences,
-  ThinkingLevel,
 } from "@kova/protocol";
 import { PromptBarInnerToolbar } from "./prompt-toolbar";
 import { usePromptAttachments } from "./use-prompt-attachments";
@@ -56,11 +56,8 @@ export interface AgentPromptBarProps {
   /** Local CLI runtime override indicator for Task Sessions targeting local bridged CLI. */
   localRuntimeLabel?: string | null;
   localRuntimeBrandHint?: string | null;
-  onSelectModelAndThinking?: (patch: {
-    providerId: string | null;
-    modelId: string | null;
-    thinkingLevel?: ThinkingLevel;
-  }) => void;
+  localRuntime?: AgentRuntimeItem;
+  onSelectModelAndThinking?: (patch: Partial<SessionExecutionPreferences>) => void;
   onToggleConnector: (connectorId: string, enabled: boolean) => void;
   onRunPiCommand: (
     command: "compact" | "session",
@@ -89,6 +86,7 @@ export function AgentPromptBar({
   showModelSelector,
   localRuntimeLabel,
   localRuntimeBrandHint,
+  localRuntime,
   onSelectModelAndThinking,
   onToggleConnector,
   onRunPiCommand,
@@ -294,6 +292,7 @@ export function AgentPromptBar({
           showModelSelector={shouldShowModelSelector}
           localRuntimeLabel={localRuntimeLabel}
           localRuntimeBrandHint={localRuntimeBrandHint}
+          localRuntime={localRuntime}
           plusMenuOpen={plusMenuOpen}
           setPlusMenuOpen={setPlusMenuOpen}
           modelMenuOpen={modelMenuOpen}
