@@ -201,14 +201,13 @@ function ToolStepItem({ tool }: { tool: ToolCallTrace }): ReactElement {
   const isRunning = tool.status === "running";
   const isError = tool.status === "error";
   const hasDetail = Boolean(tool.input?.trim() || tool.output?.trim());
-  const [userOpen, setUserOpen] = useState<boolean | null>(null);
-  const open = userOpen !== null ? userOpen : isError && hasDetail;
+  const [open, setOpen] = useState(false);
   const itemRef = useRef<HTMLDivElement | null>(null);
   const inputSummary = useMemo(() => summarizeToolInput(tool.input), [tool.input]);
 
   const handleToggle = (): void => {
     const next = !open;
-    setUserOpen(next);
+    setOpen(next);
     if (next) {
       requestAnimationFrame(() => {
         itemRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
@@ -223,7 +222,7 @@ function ToolStepItem({ tool }: { tool: ToolCallTrace }): ReactElement {
         aria-expanded={open}
         onClick={handleToggle}
         className={cn(
-          "-mx-1.5 flex min-h-7 w-[calc(100%+12px)] min-w-0 cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-left text-[12.5px] transition-colors select-none",
+          "flex min-h-7 w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-1.5 py-1 text-left text-[12.5px] transition-colors select-none",
           open ? "bg-muted/55" : "hover:bg-muted/45"
         )}
       >
@@ -499,7 +498,10 @@ export function ChatExecutionTrace({
               aria-hidden="true"
               className="pointer-events-none absolute top-0 bottom-1.5 left-0 w-px bg-border"
             />
-            <div ref={scrollRef} className="max-h-[380px] space-y-1 overflow-y-auto py-0.5 pr-1">
+            <div
+              ref={scrollRef}
+              className="max-h-[380px] space-y-1 overflow-x-hidden overflow-y-auto py-0.5 pr-1"
+            >
               {steps.map((step) => {
                 if (step.kind === "thinking") {
                   return (

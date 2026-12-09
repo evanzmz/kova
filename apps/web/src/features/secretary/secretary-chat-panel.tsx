@@ -207,7 +207,7 @@ export function SecretaryChatPanel({
               <KovaAvatar className="mb-3 size-14 shadow-xs ring-2 ring-violet-500/15" />
               <h2 className="text-lg font-medium tracking-tight text-foreground">kova</h2>
               <p className="mt-1 max-w-md text-xs leading-relaxed text-muted-foreground">
-                我可以帮你查看群聊进展、管理看板任务、调度执行，或直接协助读写代码。
+                你的工作区 Super Agent——可以统筹群聊进展、推进任务看板、读写代码并交付文件产物。
               </p>
 
               <div className="mt-6 grid w-full max-w-2xl grid-cols-1 gap-2 text-left sm:grid-cols-2">

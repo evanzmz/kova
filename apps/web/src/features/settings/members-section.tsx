@@ -345,7 +345,7 @@ export function MembersSection({
           <p className="font-medium text-foreground">多用户租户隔离已启用</p>
           <p>
             群聊讨论、任务看板与工作区文件在团队成员间实时同步；每位成员的{" "}
-            <span className="font-medium text-foreground">kova 私人秘书会话</span> 与{" "}
+            <span className="font-medium text-foreground">kova Super Agent 专属会话</span> 与{" "}
             <span className="font-medium text-foreground">云端 Harness 沙箱容器</span>{" "}
             按个人身份完全隔离，互不可见。
           </p>

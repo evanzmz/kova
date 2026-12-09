@@ -876,16 +876,24 @@ export function inferModelMetadataFromId(
     lower.includes("gpt-4o") ||
     lower.includes("gpt-4.1") ||
     lower.includes("gpt-5") ||
+    lower.includes("gpt-6") ||
     /\bo[34]\b/.test(lower) ||
     lower.includes("o4-mini") ||
     lower.includes("claude-3") ||
     lower.includes("claude-4") ||
-    lower.includes("claude-sonnet-4") ||
-    lower.includes("claude-opus-4") ||
-    lower.includes("claude-haiku-4") ||
+    lower.includes("claude-5") ||
+    lower.includes("claude-sonnet-") ||
+    lower.includes("claude-opus-") ||
+    lower.includes("claude-haiku-") ||
     lower.includes("gemini-") ||
+    lower.includes("deepseek-flash") ||
     lower.includes("kimi-k2.5") ||
     lower.includes("kimi-k2.6") ||
+    lower.includes("kimi-k3") ||
+    lower.includes("glm-5.") ||
+    lower.includes("minimax-m4") ||
+    lower.includes("qwen4") ||
+    lower.includes("qwen3.8") ||
     lower.includes("qwen-vl") ||
     lower.includes("qwen2.5-vl") ||
     lower.includes("qwen3-vl") ||
@@ -912,12 +920,15 @@ export function inferModelMetadataFromId(
     lower.includes("glm-4.7") ||
     lower.includes("glm-5") ||
     lower.includes("qwen3") ||
+    lower.includes("qwen4") ||
     lower.includes("qwq") ||
     lower.includes("kimi-k2-thinking") ||
-    lower.includes("kimi-k2.5");
+    lower.includes("kimi-k2.5") ||
+    lower.includes("kimi-k3");
 
   const isEffortReasoning =
     preset === "deepseek" ||
+    lower.includes("deepseek-flash") ||
     lower.includes("deepseek-r1") ||
     lower.includes("deepseek-reasoner") ||
     lower.includes("deepseek-v3.2") ||
@@ -926,12 +937,16 @@ export function inferModelMetadataFromId(
     /\b(o1|o3|o4)\b/.test(lower) ||
     lower.includes("o4-mini") ||
     lower.includes("gpt-5") ||
-    lower.includes("claude-sonnet-4") ||
-    lower.includes("claude-opus-4") ||
+    (lower.includes("gpt-6") && !lower.includes("luna")) ||
+    lower.includes("claude-sonnet-") ||
+    lower.includes("claude-opus-") ||
+    lower.includes("claude-haiku-5") ||
     lower.includes("claude-3-7") ||
     lower.includes("claude-3.7") ||
     lower.includes("gemini-2.5") ||
     lower.includes("gemini-3") ||
+    lower.includes("gemini-4") ||
+    lower.includes("minimax-m4") ||
     lower.includes("thinking") ||
     lower.includes("reasoner");
 
@@ -941,17 +956,46 @@ export function inferModelMetadataFromId(
   let contextWindow = options?.contextWindow ?? 128_000;
   let maxTokens = options?.maxTokens ?? 8_192;
   if (!options?.contextWindow) {
-    if (lower.includes("gemini-2.5") || lower.includes("gemini-3") || lower.includes("gpt-4.1")) {
+    if (
+      lower.includes("gemini-") ||
+      lower.includes("gpt-4.1") ||
+      lower.includes("gpt-6") ||
+      lower.includes("claude-5") ||
+      lower.includes("claude-sonnet-5") ||
+      lower.includes("claude-opus-5") ||
+      lower.includes("claude-haiku-5") ||
+      lower.includes("deepseek-flash") ||
+      lower.includes("deepseek-v4") ||
+      lower.includes("glm-5.4") ||
+      lower.includes("kimi-k3") ||
+      lower.includes("minimax-m4")
+    ) {
       contextWindow = 1_000_000;
     } else if (lower.includes("claude-") || /\bo[34]\b/.test(lower) || lower.includes("o4-mini")) {
       contextWindow = 200_000;
-    } else if (lower.includes("kimi-") || lower.includes("qwen3")) {
+    } else if (lower.includes("kimi-") || lower.includes("qwen3") || lower.includes("qwen4")) {
       contextWindow = 256_000;
     }
   }
   if (!options?.maxTokens) {
-    if (lower.includes("gemini-2.5") || lower.includes("gemini-3")) {
+    if (
+      lower.includes("gemini-") ||
+      lower.includes("deepseek-flash") ||
+      lower.includes("deepseek-v4") ||
+      lower.includes("claude-sonnet-5") ||
+      lower.includes("claude-opus-5") ||
+      lower.includes("gpt-6.2-astra")
+    ) {
       maxTokens = 65_536;
+    } else if (
+      lower.includes("gpt-6") ||
+      lower.includes("glm-5.4") ||
+      lower.includes("qwen4") ||
+      lower.includes("kimi-k3") ||
+      lower.includes("minimax-m4") ||
+      lower.includes("claude-haiku-5")
+    ) {
+      maxTokens = 32_768;
     } else if (
       lower.includes("gpt-4.1") ||
       lower.includes("claude-sonnet-4") ||
@@ -969,10 +1013,12 @@ export function inferModelMetadataFromId(
     compat = { cacheControlFormat: "anthropic" };
   } else if (
     (preset === "custom-openai" || preset === "openrouter") &&
-    (lower.includes("deepseek-r1") ||
+    (lower.includes("deepseek-flash") ||
+      lower.includes("deepseek-r1") ||
       lower.includes("deepseek-reasoner") ||
       lower.includes("deepseek-v4") ||
-      lower.includes("kimi-k2.6"))
+      lower.includes("kimi-k2.6") ||
+      lower.includes("kimi-k3"))
   ) {
     compat = {
       requiresReasoningContentOnAssistantMessages: true,

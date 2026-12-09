@@ -4,7 +4,6 @@ import {
   CheckCircle2Icon,
   KeyRoundIcon,
   PlusIcon,
-  ShieldCheckIcon,
   XCircleIcon,
   XIcon,
   ZapIcon,
@@ -91,6 +90,18 @@ interface ModelProvidersSectionProps {
   ) => Promise<{ ok: boolean; result?: DecisionTestResult; error?: string }>;
 }
 
+type ScopeFilter = "all" | "user" | "workspace";
+
+const QUICK_ACCESS_PRESET_KEYS: readonly ProviderPresetKey[] = [
+  "deepseek",
+  "openai",
+  "anthropic",
+  "google",
+  "zai",
+  "qwen",
+  "moonshot",
+] as const;
+
 export function ModelProvidersSection({
   workspaceId,
   currentRole = "owner",
@@ -114,6 +125,9 @@ export function ModelProvidersSection({
     [providers]
   );
 
+  const [scopeFilter, setScopeFilter] = useState<ScopeFilter>("all");
+  const [presetCategory, setPresetCategory] = useState<"all" | ProviderPresetCategory>("all");
+
   const [dialogState, setDialogState] = useState<{
     open: boolean;
     key: number;
@@ -132,7 +146,6 @@ export function ModelProvidersSection({
     open: false,
     key: 0,
   });
-  const [presetCategory, setPresetCategory] = useState<"all" | ProviderPresetCategory>("all");
   const [testingState, setTestingState] = useState<{
     providerId: string;
     modelId?: string;
@@ -182,15 +195,13 @@ export function ModelProvidersSection({
     ? `${activeDefault.provider.id}::${activeDefault.model.id}`
     : "";
 
-  const configuredCountByPreset = useMemo(() => {
-    const counts = new Map<ProviderPresetKey, number>();
-    for (const p of providers) {
-      counts.set(p.preset, (counts.get(p.preset) ?? 0) + 1);
-    }
-    return counts;
-  }, [providers]);
+  const visibleProviders = useMemo(() => {
+    if (scopeFilter === "user") return personalProviders;
+    if (scopeFilter === "workspace") return workspaceProviders;
+    return [...personalProviders, ...workspaceProviders];
+  }, [personalProviders, workspaceProviders, scopeFilter]);
 
-  const visiblePresets = useMemo(
+  const visibleOnboardingPresets = useMemo(
     () =>
       presetCategory === "all"
         ? PROVIDER_PRESETS
@@ -198,15 +209,26 @@ export function ModelProvidersSection({
     [presetCategory]
   );
 
-  const openCreateDialog = (presetKey: ProviderPresetKey = "deepseek"): void => {
+  const quickAccessPresets = useMemo(
+    () => QUICK_ACCESS_PRESET_KEYS.map((key) => getProviderPreset(key)),
+    []
+  );
+
+  const openCreateDialog = (
+    presetKey: ProviderPresetKey = "deepseek",
+    preferredScope?: "user" | "workspace"
+  ): void => {
     const template = getProviderPreset(presetKey);
-    const targetScope = canManageWorkspace ? "workspace" : "user";
-    const scopedExisting = targetScope === "user" ? personalProviders : workspaceProviders;
+    const targetScope =
+      preferredScope ??
+      (scopeFilter === "user" ? "user" : canManageWorkspace ? "workspace" : "user");
+    const effectiveScope = canManageWorkspace ? targetScope : "user";
+    const scopedExisting = effectiveScope === "user" ? personalProviders : workspaceProviders;
     const hasEnabled = scopedExisting.some((p) => p.enabled);
     setDialogState((prev) => ({
       open: true,
       key: prev.key + 1,
-      draft: createDraftFromPreset(template, !hasEnabled, targetScope),
+      draft: createDraftFromPreset(template, !hasEnabled, effectiveScope),
     }));
   };
 
@@ -229,7 +251,7 @@ export function ModelProvidersSection({
         setInlineNotice({ tone: "ok", text: `「${provider.name}」${res.result.message}` });
       } else {
         const diagHint = res.result?.diagnostic
-          ? `（建议：${res.result.diagnostic.title}，可点击编辑在「兼容性与高级」中调整）`
+          ? `（建议：${res.result.diagnostic.title}，可点击编辑调整协议兼容）`
           : "";
         setInlineNotice({
           tone: "error",
@@ -264,7 +286,7 @@ export function ModelProvidersSection({
       if (res.ok) {
         setInlineNotice({
           tone: "ok",
-          text: `已将工作区默认模型切换为 ${provider.name} / ${modelId ?? provider.defaultModelId ?? provider.models[0]?.id ?? ""}`,
+          text: `已将默认模型切换为 ${provider.name} / ${modelId ?? provider.defaultModelId ?? provider.models[0]?.id ?? ""}`,
         });
       }
     } finally {
@@ -299,17 +321,13 @@ export function ModelProvidersSection({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
+      {/* Clean Page Header */}
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0 flex-1">
           <h2 className="text-lg font-semibold text-foreground">模型服务商</h2>
-          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
-            基于 Pi
-            兼容协议管理工作区的官方服务商、国产厂商、聚合中转站与本地推理引擎（自动同步至租户隔离的{" "}
-            <code className="rounded bg-muted px-1 py-0.5 font-mono text-[11px]">
-              /kova/user/.pi-agent/models.json
-            </code>
-            ）。
+          <p className="mt-1 text-xs text-muted-foreground">
+            配置工作区共享或个人专用的模型接口，所有密钥均使用 AES-256-GCM 加密存储。
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
@@ -325,7 +343,7 @@ export function ModelProvidersSection({
                 aria-hidden="true"
                 className="size-3.5 text-violet-600 dark:text-violet-300"
               />
-              <span>决策模型</span>
+              <span>路由模型</span>
               <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
                 {decisionConfig?.mode === "system_one" ? "System One" : "文本"}
               </span>
@@ -333,7 +351,7 @@ export function ModelProvidersSection({
           )}
           <Button type="button" size="sm" onClick={() => openCreateDialog("deepseek")}>
             <PlusIcon aria-hidden="true" className="size-3.5" />
-            {canManageWorkspace ? "添加服务商" : "添加个人服务商"}
+            添加服务商
           </Button>
         </div>
       </div>
@@ -367,216 +385,118 @@ export function ModelProvidersSection({
         </div>
       )}
 
-      {/* Active Workspace Default Model Card with Direct Quick Switcher */}
-      <div className="rounded-2xl border bg-card/60 p-4">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex min-w-0 items-center gap-3">
-            <div className="flex size-9 shrink-0 items-center justify-center rounded-xl border bg-background">
+      {/* Compact Active Default Model Strip */}
+      <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border bg-card/60 px-4 py-3">
+        <div className="flex min-w-0 items-center gap-3">
+          <div className="flex size-8 shrink-0 items-center justify-center rounded-lg border bg-background">
+            {activeDefault ? (
+              <ProductBrandIcon
+                hint={activeDefault.provider.preset || activeDefault.provider.providerKey}
+                className="size-4.5"
+              />
+            ) : (
+              <KeyRoundIcon aria-hidden="true" className="size-4 text-muted-foreground" />
+            )}
+          </div>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs text-muted-foreground">当前默认</span>
               {activeDefault ? (
-                <ProductBrandIcon
-                  hint={activeDefault.provider.preset || activeDefault.provider.providerKey}
-                  className="size-5"
-                />
-              ) : (
-                <KeyRoundIcon aria-hidden="true" className="size-4 text-muted-foreground" />
-              )}
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <span className="text-xs font-medium text-muted-foreground">
-                  {activeDefault?.provider.scope === "user"
-                    ? "当前生效默认模型（个人优先）"
-                    : "当前生效默认模型（工作区默认）"}
-                </span>
-                {activeDefault ? (
+                <>
+                  <span className="text-sm font-semibold text-foreground">
+                    {activeDefault.provider.name}
+                  </span>
+                  <span className="text-muted-foreground">/</span>
+                  <span className="font-mono text-xs font-medium text-foreground">
+                    {activeDefault.model?.id ?? "未选择"}
+                  </span>
                   <Badge variant="success" size="sm">
                     已就绪
                   </Badge>
-                ) : (
-                  <Badge variant="warning" size="sm">
-                    未配置
-                  </Badge>
-                )}
-              </div>
-              {activeDefault ? (
-                <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-sm font-semibold text-foreground">
-                  <span>{activeDefault.provider.name}</span>
-                  <span className="text-muted-foreground">/</span>
-                  <span className="font-mono text-xs font-medium">
-                    {activeDefault.model?.id ?? "未选择"}
-                  </span>
-                </div>
+                </>
               ) : (
-                <p className="mt-0.5 text-xs text-muted-foreground">
-                  请从下方选择一个预设或自定义兼容接口完成接入，Kova
-                  秘书、群聊与云端任务会话将自动使用此处默认模型。
-                </p>
+                <Badge variant="warning" size="sm">
+                  尚未配置
+                </Badge>
               )}
             </div>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2.5">
-            {quickDefaultSelectItems.length > 1 && (
-              <div className="w-60">
-                <Select
-                  items={quickDefaultSelectItems.map((i) => ({ value: i.value, label: i.label }))}
-                  value={activeDefaultSelectValue}
-                  disabled={Boolean(busyId)}
-                  onValueChange={(val) => void handleQuickSwitchDefault(val)}
-                >
-                  <SelectTrigger className="h-8 text-xs">
-                    <SelectValue placeholder="快速切换默认模型" />
-                  </SelectTrigger>
-                  <SelectPopup>
-                    {quickDefaultSelectItems.map((item) => (
-                      <SelectItem key={item.value} value={item.value}>
-                        {item.label}
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
-              </div>
+            {!activeDefault && (
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                添加下方任意服务商并启用后，对话与云端任务将默认使用它。
+              </p>
             )}
-            <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
-              <ShieldCheckIcon aria-hidden="true" className="size-3.5 text-emerald-600" />
-              <span>AES-256-GCM 加密</span>
-            </div>
           </div>
         </div>
-      </div>
 
-      {/* Personal Model Providers (always editable by the signed-in user) */}
-      <div className="space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-            我的个人模型服务商 ({personalProviders.length})
-          </h3>
-          <span className="text-[11px] text-muted-foreground">
-            个人默认模型优先于工作区默认；未配置时自动回退工作区模型
-          </span>
-        </div>
-
-        {personalProviders.length === 0 ? (
-          <div className="rounded-2xl border border-dashed bg-muted/15 px-5 py-5 text-xs text-muted-foreground">
-            尚未添加个人私有服务商。你可以使用下方预设快速添加自己的 API Key（仅自己可见可用）。
-          </div>
-        ) : (
-          <div className="space-y-3">
-            {personalProviders.map((provider) => (
-              <ProviderCard
-                key={provider.id}
-                provider={provider}
-                canManage
-                isTesting={testingState?.providerId === provider.id}
-                testingModelId={
-                  testingState?.providerId === provider.id ? (testingState.modelId ?? null) : null
-                }
-                isBusy={busyId === provider.id}
-                onTest={(p, mId) => void handleTest(p, mId)}
-                onSetDefault={(p, mId) => void handleSetDefault(p, mId)}
-                onEdit={openEditDialog}
-                onRequestDelete={setDeleteTarget}
-                onToggleEnabled={(p, enabled) => void handleToggleEnabled(p, enabled)}
-              />
-            ))}
+        {quickDefaultSelectItems.length > 1 && (
+          <div className="w-60">
+            <Select
+              items={quickDefaultSelectItems.map((i) => ({ value: i.value, label: i.label }))}
+              value={activeDefaultSelectValue}
+              disabled={Boolean(busyId)}
+              onValueChange={(val) => void handleQuickSwitchDefault(val)}
+            >
+              <SelectTrigger className="h-8 text-xs">
+                <SelectValue placeholder="切换默认模型" />
+              </SelectTrigger>
+              <SelectPopup>
+                {quickDefaultSelectItems.map((item) => (
+                  <SelectItem key={item.value} value={item.value}>
+                    {item.label}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
           </div>
         )}
       </div>
 
-      {/* Workspace Shared Providers List */}
-      <div className="space-y-3">
-        <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-          工作区模型清单 ({workspaceProviders.length})
-        </h3>
-
-        {workspaceProviders.length === 0 ? (
-          <div className="rounded-2xl border border-dashed bg-muted/15 px-6 py-8 text-center">
-            <div className="mx-auto mb-2.5 flex size-10 items-center justify-center rounded-xl bg-muted text-muted-foreground">
-              <KeyRoundIcon aria-hidden="true" className="size-5" />
+      {/* Configured Providers List vs Empty Onboarding */}
+      {providers.length === 0 ? (
+        <div className="space-y-3 rounded-2xl border bg-card/40 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold text-foreground">选择一个服务商开始接入</h3>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                点击任意厂商预设，填入 API Key 即可完成配置。
+              </p>
             </div>
-            <p className="text-sm font-medium text-foreground">
-              {canManageWorkspace
-                ? "工作区尚未添加任何公共模型服务商"
-                : "工作区暂无已启用的公共模型"}
-            </p>
-            <p className="mx-auto mt-1 max-w-md text-xs text-muted-foreground">
-              {canManageWorkspace
-                ? "点击下方任意预设即可预填厂商兼容参数，支持一键从接口拉取模型与即时诊断测试。"
-                : "你仍可在上方添加个人模型服务商用于对话与任务执行。"}
-            </p>
-          </div>
-        ) : (
-          <div className="space-y-3">
-            {workspaceProviders.map((provider) => (
-              <ProviderCard
-                key={provider.id}
-                provider={provider}
-                canManage={canManageWorkspace}
-                isTesting={testingState?.providerId === provider.id}
-                testingModelId={
-                  testingState?.providerId === provider.id ? (testingState.modelId ?? null) : null
-                }
-                isBusy={busyId === provider.id}
-                onTest={(p, mId) => void handleTest(p, mId)}
-                onSetDefault={(p, mId) => void handleSetDefault(p, mId)}
-                onEdit={openEditDialog}
-                onRequestDelete={setDeleteTarget}
-                onToggleEnabled={(p, enabled) => void handleToggleEnabled(p, enabled)}
-              />
-            ))}
-          </div>
-        )}
-      </div>
 
-      {/* Categorized Quick Presets Section */}
-      <div className="space-y-3 pt-2">
-        <div className="flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <h3 className="text-xs font-semibold tracking-wide text-muted-foreground uppercase">
-              快速添加服务商预设
-            </h3>
-            <p className="mt-0.5 text-xs text-muted-foreground">
-              内置 Pi 厂商兼容模板，自动预填 Base URL、思考协议、视觉能力与常用模型。
-            </p>
+            <div
+              role="tablist"
+              aria-label="服务商预设分类"
+              className="inline-flex flex-wrap items-center gap-0.5 rounded-lg bg-muted p-0.5"
+            >
+              {PROVIDER_PRESET_CATEGORIES.map((cat) => {
+                const active = presetCategory === cat.value;
+                return (
+                  <button
+                    key={cat.value}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setPresetCategory(cat.value)}
+                    className={cn(
+                      "rounded-md px-2.5 py-1 text-[11.5px] transition-colors",
+                      active
+                        ? "bg-background font-medium text-foreground shadow-2xs"
+                        : "text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    {cat.label}
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
-          <div
-            role="tablist"
-            aria-label="服务商预设分类"
-            className="inline-flex flex-wrap items-center gap-1 rounded-lg bg-muted p-0.5"
-          >
-            {PROVIDER_PRESET_CATEGORIES.map((cat) => {
-              const active = presetCategory === cat.value;
-              return (
-                <button
-                  key={cat.value}
-                  type="button"
-                  role="tab"
-                  aria-selected={active}
-                  onClick={() => setPresetCategory(cat.value)}
-                  className={cn(
-                    "rounded-md px-2.5 py-1 text-[11.5px] transition-colors",
-                    active
-                      ? "bg-background font-medium text-foreground shadow-2xs"
-                      : "text-muted-foreground hover:text-foreground"
-                  )}
-                >
-                  {cat.label}
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
-          {visiblePresets.map((template) => {
-            const addedCount = configuredCountByPreset.get(template.preset) ?? 0;
-            return (
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {visibleOnboardingPresets.map((template) => (
               <button
                 key={template.preset}
                 type="button"
                 onClick={() => openCreateDialog(template.preset)}
-                className="group flex items-start gap-3 rounded-xl border border-border/80 bg-card/50 p-3 text-left transition-all hover:border-foreground/25 hover:bg-accent/40"
+                className="group flex items-start gap-3 rounded-xl border border-border/80 bg-background/80 p-3 text-left transition-all hover:border-foreground/25 hover:bg-accent/40"
               >
                 <div className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg border bg-background">
                   <ProductBrandIcon hint={template.brandHint} className="size-4" />
@@ -587,12 +507,7 @@ export function ModelProvidersSection({
                       {template.label}
                     </span>
                     <div className="flex shrink-0 items-center gap-1">
-                      {addedCount > 0 && (
-                        <Badge variant="success" size="sm">
-                          已配 {addedCount}
-                        </Badge>
-                      )}
-                      {template.requiresApiKey === false && addedCount === 0 && (
+                      {template.requiresApiKey === false && (
                         <Badge variant="outline" size="sm">
                           免密钥
                         </Badge>
@@ -603,15 +518,125 @@ export function ModelProvidersSection({
                       />
                     </div>
                   </div>
-                  <p className="mt-0.5 line-clamp-2 text-[11px] leading-relaxed text-muted-foreground">
+                  <p className="mt-0.5 line-clamp-1 text-[11px] text-muted-foreground">
                     {template.description}
                   </p>
                 </div>
               </button>
-            );
-          })}
+            ))}
+          </div>
         </div>
-      </div>
+      ) : (
+        <div className="space-y-3">
+          {/* Scope Filter Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div
+              role="tablist"
+              aria-label="服务商作用域筛选"
+              className="inline-flex items-center gap-0.5 rounded-lg bg-muted p-0.5"
+            >
+              {(
+                [
+                  { value: "all", label: `全部 ${providers.length}` },
+                  { value: "user", label: `个人 ${personalProviders.length}` },
+                  { value: "workspace", label: `工作区 ${workspaceProviders.length}` },
+                ] as const
+              ).map((tab) => {
+                const active = scopeFilter === tab.value;
+                return (
+                  <button
+                    key={tab.value}
+                    type="button"
+                    role="tab"
+                    aria-selected={active}
+                    onClick={() => setScopeFilter(tab.value)}
+                    className={cn(
+                      "rounded-md px-2.5 py-1 text-[11.5px] tabular-nums transition-colors",
+                      active
+                        ? "bg-background font-medium text-foreground shadow-2xs"
+                        : "text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <span className="text-[11px] text-muted-foreground">
+              个人配置优先于工作区默认，未配置时自动回退
+            </span>
+          </div>
+
+          {/* Filtered Provider Cards */}
+          {visibleProviders.length === 0 ? (
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-dashed bg-muted/15 px-4 py-3.5 text-xs text-muted-foreground">
+              <span>
+                {scopeFilter === "user"
+                  ? "暂未添加个人私有服务商，添加后可优先覆盖工作区默认模型。"
+                  : "工作区暂未添加公共模型服务商。"}
+              </span>
+              {(scopeFilter === "user" || canManageWorkspace) && (
+                <Button
+                  type="button"
+                  size="xs"
+                  variant="outline"
+                  onClick={() =>
+                    openCreateDialog("deepseek", scopeFilter === "user" ? "user" : "workspace")
+                  }
+                >
+                  <PlusIcon aria-hidden="true" className="size-3" />
+                  {scopeFilter === "user" ? "添加个人服务商" : "添加工作区服务商"}
+                </Button>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {visibleProviders.map((provider) => (
+                <ProviderCard
+                  key={provider.id}
+                  provider={provider}
+                  canManage={provider.scope === "user" || canManageWorkspace}
+                  isTesting={testingState?.providerId === provider.id}
+                  testingModelId={
+                    testingState?.providerId === provider.id ? (testingState.modelId ?? null) : null
+                  }
+                  isBusy={busyId === provider.id}
+                  onTest={(p, mId) => void handleTest(p, mId)}
+                  onSetDefault={(p, mId) => void handleSetDefault(p, mId)}
+                  onEdit={openEditDialog}
+                  onRequestDelete={setDeleteTarget}
+                  onToggleEnabled={(p, enabled) => void handleToggleEnabled(p, enabled)}
+                />
+              ))}
+            </div>
+          )}
+
+          {/* Compact Quick-Add Strip */}
+          <div className="flex flex-wrap items-center gap-1.5 pt-1">
+            <span className="mr-1 text-[11px] text-muted-foreground">快速添加</span>
+            {quickAccessPresets.map((preset) => (
+              <button
+                key={preset.preset}
+                type="button"
+                onClick={() => openCreateDialog(preset.preset)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-border/75 bg-card/60 px-2.5 py-1 text-[11.5px] text-foreground/85 transition-colors hover:border-foreground/25 hover:bg-accent/50 hover:text-foreground"
+              >
+                <ProductBrandIcon hint={preset.brandHint} className="size-3.5" />
+                <span>{preset.label}</span>
+              </button>
+            ))}
+            <button
+              type="button"
+              onClick={() => openCreateDialog("openrouter")}
+              className="inline-flex items-center gap-1 rounded-lg border border-dashed border-border/80 px-2.5 py-1 text-[11.5px] text-muted-foreground transition-colors hover:border-foreground/30 hover:text-foreground"
+            >
+              <PlusIcon aria-hidden="true" className="size-3" />
+              <span>更多 / 本地部署</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       <ProviderFormDialog
         key={dialogState.key}

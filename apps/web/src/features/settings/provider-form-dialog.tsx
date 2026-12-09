@@ -3,6 +3,8 @@
 import {
   AlertCircleIcon,
   CheckCircle2Icon,
+  ChevronDownIcon,
+  DownloadCloudIcon,
   EyeIcon,
   EyeOffIcon,
   Loader2Icon,
@@ -15,6 +17,7 @@ import { type FormEvent, type ReactElement, useMemo, useState } from "react";
 import { ProductBrandIcon } from "@/components/shared/brand-icons";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Collapsible, CollapsiblePanel, CollapsibleTrigger } from "@/components/ui/collapsible";
 import {
   Dialog,
   DialogClose,
@@ -44,6 +47,7 @@ import {
   getProviderPreset,
   isKeylessEndpoint,
   PROVIDER_API_PROTOCOL_OPTIONS,
+  PROVIDER_PRESET_CATEGORIES,
   PROVIDER_PRESETS,
   pruneEmptyCompat,
   resolveProviderEndpointUrl,
@@ -56,6 +60,7 @@ import {
   type ModelProviderItem,
   type ProviderApiProtocol,
   type ProviderCompatConfig,
+  type ProviderPresetCategory,
   type ProviderPresetKey,
   type ProviderPresetTemplate,
   type ProviderScope,
@@ -219,6 +224,10 @@ export function ProviderFormDialog({
 }: ProviderFormDialogProps): ReactElement {
   const [draft, setDraft] = useState<ProviderDraftForm>(initialDraft);
   const [activeTab, setActiveTab] = useState<string>("connection");
+  const [presetCategory, setPresetCategory] = useState<"all" | ProviderPresetCategory>("all");
+  const [advancedConnectionOpen, setAdvancedConnectionOpen] = useState<boolean>(
+    () => Boolean(getProviderPreset(initialDraft.preset).isCustom) || initialDraft.mode === "edit"
+  );
   const [showApiKey, setShowApiKey] = useState(false);
   const [extraCompatError, setExtraCompatError] = useState<string | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
@@ -238,6 +247,21 @@ export function ProviderFormDialog({
 
   const currentPresetMeta = getProviderPreset(draft.preset);
   const keyless = isKeylessEndpoint(draft.preset, draft.baseUrl);
+  const visiblePresets = useMemo(
+    () =>
+      presetCategory === "all"
+        ? PROVIDER_PRESETS
+        : PROVIDER_PRESETS.filter((p) => p.category === presetCategory),
+    [presetCategory]
+  );
+  const defaultModelSelectItems = useMemo(
+    () =>
+      draft.models.map((m) => ({
+        value: m.id,
+        label: m.name && m.name !== m.id ? `${m.id}（${m.name}）` : m.id,
+      })),
+    [draft.models]
+  );
   const resolvedEndpointPreview = useMemo(
     () =>
       resolveProviderEndpointUrl(
@@ -286,13 +310,15 @@ export function ProviderFormDialog({
 
   const handleApplyPreset = (presetKey: ProviderPresetKey): void => {
     const template = getProviderPreset(presetKey);
-    const next = createDraftFromPreset(template, draft.isDefault);
+    const next = createDraftFromPreset(template, draft.isDefault, draft.scope);
     setDraft((prev) => ({
       ...next,
+      scope: prev.scope,
       apiKey: prev.apiKey,
       enabled: prev.enabled,
       isDefault: prev.isDefault,
     }));
+    setAdvancedConnectionOpen(Boolean(template.isCustom));
     setTestResult(null);
     setDiscoveredModels(null);
     setDiscoverInfo(null);
@@ -423,7 +449,8 @@ export function ProviderFormDialog({
   const handleDiscoverModels = async (): Promise<void> => {
     if (discovering) return;
     if (!draft.baseUrl.trim()) {
-      setDiscoverInfo({ tone: "error", text: "请先在「基础连接」中填写 Base URL" });
+      setDiscoverInfo({ tone: "error", text: "请先填写 Base URL" });
+      setAdvancedConnectionOpen(true);
       return;
     }
     setDiscovering(true);
@@ -521,7 +548,7 @@ export function ProviderFormDialog({
           setFormError(res.error ?? "添加服务商失败");
           return;
         }
-        onSaved(`已添加服务商「${trimmedName}」，配置已加密落库并同步至云端 Pi 沙箱。`);
+        onSaved(`已添加服务商「${trimmedName}」，密钥已加密保存。`);
         onOpenChange(false);
       } else if (draft.editingId) {
         const res = await onUpdateProvider(draft.editingId, {
@@ -543,7 +570,7 @@ export function ProviderFormDialog({
           setFormError(res.error ?? "保存修改失败");
           return;
         }
-        onSaved(`已更新服务商「${trimmedName}」并重新同步 Pi models.json。`);
+        onSaved(`已更新服务商「${trimmedName}」。`);
         onOpenChange(false);
       }
     } finally {
@@ -570,9 +597,9 @@ export function ProviderFormDialog({
             <span>{draft.mode === "create" ? "添加模型服务商" : `编辑「${draft.name}」`}</span>
           </DialogTitle>
           <DialogDescription>
-            完整兼容 Pi <code className="font-mono text-[11px]">models.json</code> 协议，支持多厂商{" "}
-            <code className="font-mono text-[11px]">compat</code>
-            、视觉模态与思考档位映射，实时同步至云端沙箱。
+            {draft.mode === "create"
+              ? "选择服务商预设并填入密钥，即可在工作区与个人会话中使用。"
+              : "调整连接凭据、可用模型与协议兼容参数，保存后立即生效。"}
           </DialogDescription>
         </DialogHeader>
 
@@ -581,16 +608,16 @@ export function ProviderFormDialog({
             <Tabs value={activeTab} onValueChange={(v) => setActiveTab(String(v))}>
               <TabsList size="sm" className="w-full justify-start">
                 <TabsTab value="connection" className="grow-0 px-3 text-xs">
-                  1. 基础连接
+                  基础配置
                 </TabsTab>
                 <TabsTab value="models" className="grow-0 gap-1.5 px-3 text-xs">
-                  <span>2. 模型管理</span>
+                  <span>模型列表</span>
                   <span className="py-0.2 rounded bg-background/80 px-1.5 font-mono text-[10px] text-muted-foreground tabular-nums">
                     {draft.models.length}
                   </span>
                 </TabsTab>
                 <TabsTab value="compat" className="grow-0 gap-1.5 px-3 text-xs">
-                  <span>3. 兼容性与高级</span>
+                  <span>协议兼容</span>
                   {compatBadgeCount > 0 && (
                     <span className="py-0.2 rounded bg-foreground/10 px-1.5 font-mono text-[10px] text-foreground tabular-nums">
                       {compatBadgeCount}
@@ -602,149 +629,122 @@ export function ProviderFormDialog({
               {/* TAB 1: CONNECTION */}
               <TabsPanel value="connection" className="space-y-4 pt-2">
                 {draft.mode === "create" && (
-                  <div className="space-y-2 rounded-xl border bg-muted/20 px-3.5 py-2.5">
+                  <div className="space-y-2.5">
                     <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span className="text-xs font-medium text-foreground">生效范围</span>
+                      <div
+                        role="tablist"
+                        aria-label="服务商分类"
+                        className="inline-flex flex-wrap items-center gap-0.5 rounded-lg bg-muted p-0.5"
+                      >
+                        {PROVIDER_PRESET_CATEGORIES.map((cat) => {
+                          const active = presetCategory === cat.value;
+                          return (
+                            <button
+                              key={cat.value}
+                              type="button"
+                              role="tab"
+                              aria-selected={active}
+                              onClick={() => setPresetCategory(cat.value)}
+                              className={cn(
+                                "rounded-md px-2 py-1 text-[11px] transition-colors",
+                                active
+                                  ? "bg-background font-medium text-foreground shadow-2xs"
+                                  : "text-muted-foreground hover:text-foreground"
+                              )}
+                            >
+                              {cat.label}
+                            </button>
+                          );
+                        })}
+                      </div>
+
                       {canCreateWorkspaceProvider ? (
                         <div className="inline-flex rounded-lg bg-muted p-0.5">
                           <button
                             type="button"
                             onClick={() => setDraft((prev) => ({ ...prev, scope: "workspace" }))}
                             className={cn(
-                              "rounded-md px-2.5 py-1 text-[11.5px] transition-colors",
+                              "rounded-md px-2.5 py-1 text-[11px] transition-colors",
                               draft.scope === "workspace"
                                 ? "bg-background font-medium text-foreground shadow-2xs"
                                 : "text-muted-foreground hover:text-foreground"
                             )}
                           >
-                            工作区团队共享
+                            工作区共享
                           </button>
                           <button
                             type="button"
                             onClick={() => setDraft((prev) => ({ ...prev, scope: "user" }))}
                             className={cn(
-                              "rounded-md px-2.5 py-1 text-[11.5px] transition-colors",
+                              "rounded-md px-2.5 py-1 text-[11px] transition-colors",
                               draft.scope === "user"
                                 ? "bg-background font-medium text-foreground shadow-2xs"
                                 : "text-muted-foreground hover:text-foreground"
                             )}
                           >
-                            仅个人私有（优先覆盖）
+                            仅个人私有
                           </button>
                         </div>
                       ) : (
                         <Badge variant="info" size="sm">
-                          仅个人私有（优先于工作区默认模型）
+                          仅个人私有
                         </Badge>
                       )}
                     </div>
-                  </div>
-                )}
 
-                {draft.mode === "create" && (
-                  <div className="space-y-1.5">
-                    <div className="text-xs font-medium text-foreground">快速选择预设</div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {PROVIDER_PRESETS.map((preset) => (
-                        <button
-                          key={preset.preset}
-                          type="button"
-                          onClick={() => handleApplyPreset(preset.preset)}
-                          className={cn(
-                            "inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs transition-colors",
-                            draft.preset === preset.preset
-                              ? "border-foreground bg-foreground text-background"
-                              : "border-border bg-background text-foreground/85 hover:bg-accent"
-                          )}
-                        >
-                          <ProductBrandIcon hint={preset.brandHint} className="size-3.5" />
-                          <span>{preset.label}</span>
-                        </button>
-                      ))}
+                    <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+                      {visiblePresets.map((preset) => {
+                        const selected = draft.preset === preset.preset;
+                        return (
+                          <button
+                            key={preset.preset}
+                            type="button"
+                            onClick={() => handleApplyPreset(preset.preset)}
+                            className={cn(
+                              "flex items-center gap-2 rounded-xl border px-2.5 py-2 text-left text-xs transition-colors",
+                              selected
+                                ? "border-foreground bg-accent font-medium text-foreground"
+                                : "border-border/80 bg-background text-foreground/85 hover:bg-accent/50"
+                            )}
+                          >
+                            <ProductBrandIcon hint={preset.brandHint} className="size-4 shrink-0" />
+                            <span className="truncate">{preset.label}</span>
+                          </button>
+                        );
+                      })}
                     </div>
+
+                    <p className="text-[11.5px] text-muted-foreground">
+                      <span className="font-medium text-foreground">{currentPresetMeta.label}</span>
+                      {" · "}
+                      {currentPresetMeta.description}
+                    </p>
                   </div>
                 )}
 
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <Field>
-                    <FieldLabel>显示名称</FieldLabel>
-                    <Input
-                      value={draft.name}
-                      onChange={(e) => setDraft((prev) => ({ ...prev, name: e.target.value }))}
-                      placeholder="例如：DeepSeek 官方 / 公司 NewAPI"
-                      required
-                    />
-                  </Field>
-
-                  <Field>
-                    <FieldLabel>Provider 标识 (models.json key)</FieldLabel>
-                    <Input
-                      value={draft.providerKey}
-                      disabled={draft.mode === "edit"}
-                      onChange={(e) =>
-                        setDraft((prev) => ({ ...prev, providerKey: e.target.value }))
-                      }
-                      placeholder="例如：deepseek / zai-coding-cn / my-proxy"
-                      className="font-mono text-xs"
-                    />
-                  </Field>
-                </div>
-
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <Field>
-                    <FieldLabel>API 协议</FieldLabel>
-                    <Select
-                      items={PROTOCOL_ITEMS}
-                      value={draft.api}
-                      onValueChange={(value) => {
-                        if (value) {
-                          setDraft((prev) => ({ ...prev, api: value as ProviderApiProtocol }));
-                        }
-                      }}
-                    >
-                      <SelectTrigger>
-                        <SelectValue placeholder="选择协议" />
-                      </SelectTrigger>
-                      <SelectPopup>
-                        {PROTOCOL_ITEMS.map((item) => (
-                          <SelectItem key={item.value} value={item.value}>
-                            {item.label}
-                          </SelectItem>
-                        ))}
-                      </SelectPopup>
-                    </Select>
-                  </Field>
-
-                  <Field>
-                    <FieldLabel>Base URL</FieldLabel>
-                    <Input
-                      value={draft.baseUrl}
-                      onChange={(e) => setDraft((prev) => ({ ...prev, baseUrl: e.target.value }))}
-                      placeholder={currentPresetMeta.baseUrl}
-                      className="font-mono text-xs"
-                      required
-                    />
-                    {resolvedEndpointPreview && (
-                      <FieldDescription className="truncate font-mono text-[11px]">
-                        实际请求：{resolvedEndpointPreview}
-                      </FieldDescription>
-                    )}
-                  </Field>
-                </div>
-
+                {/* Primary Key + Default Model */}
                 <Field>
-                  <FieldLabel>
-                    API Key
-                    {keyless ? (
-                      <span className="ms-1.5 font-normal text-muted-foreground">
-                        （本地部署免填，留空则同步占位凭证给 Pi）
-                      </span>
-                    ) : draft.mode === "edit" ? (
-                      <span className="ms-1.5 font-normal text-muted-foreground">
-                        （留空则保持已加密保存的密钥不变）
-                      </span>
-                    ) : null}
-                  </FieldLabel>
+                  <div className="flex w-full items-center justify-between gap-2">
+                    <FieldLabel>
+                      API Key
+                      {keyless ? (
+                        <span className="ms-1.5 font-normal text-muted-foreground">
+                          （本地部署可留空）
+                        </span>
+                      ) : draft.mode === "edit" ? (
+                        <span className="ms-1.5 font-normal text-muted-foreground">
+                          （留空则保持原密钥不变）
+                        </span>
+                      ) : null}
+                    </FieldLabel>
+                    <span className="inline-flex items-center gap-1 text-[11px] text-muted-foreground">
+                      <ShieldCheckIcon
+                        aria-hidden="true"
+                        className="size-3 shrink-0 text-emerald-600"
+                      />
+                      AES-256-GCM 加密
+                    </span>
+                  </div>
                   <div className="relative">
                     <Input
                       type={showApiKey ? "text" : "password"}
@@ -780,13 +780,65 @@ export function ProviderFormDialog({
                       )}
                     </button>
                   </div>
-                  <FieldDescription className="flex items-center gap-1.5">
-                    <ShieldCheckIcon
-                      aria-hidden="true"
-                      className="size-3.5 shrink-0 text-emerald-600"
-                    />
-                    <span>AES-256-GCM 加密存库，与宿主机 ~/.pi/agent 物理隔离。</span>
-                  </FieldDescription>
+                </Field>
+
+                <Field>
+                  <div className="flex w-full items-center justify-between gap-2">
+                    <FieldLabel>默认模型</FieldLabel>
+                    <button
+                      type="button"
+                      disabled={discovering || !draft.baseUrl.trim()}
+                      onClick={() => void handleDiscoverModels()}
+                      className="inline-flex items-center gap-1 text-[11px] text-muted-foreground transition-colors hover:text-foreground disabled:opacity-50"
+                    >
+                      {discovering ? (
+                        <Loader2Icon aria-hidden="true" className="size-3 animate-spin" />
+                      ) : (
+                        <DownloadCloudIcon aria-hidden="true" className="size-3" />
+                      )}
+                      从接口拉取模型
+                    </button>
+                  </div>
+                  <Select
+                    items={defaultModelSelectItems}
+                    value={draft.defaultModelId || draft.models[0]?.id || ""}
+                    onValueChange={(value) => {
+                      if (value) {
+                        setDraft((prev) => ({ ...prev, defaultModelId: value }));
+                      }
+                    }}
+                  >
+                    <SelectTrigger>
+                      <SelectValue placeholder="选择默认模型" />
+                    </SelectTrigger>
+                    <SelectPopup>
+                      {defaultModelSelectItems.map((item) => (
+                        <SelectItem key={item.value} value={item.value}>
+                          {item.label}
+                        </SelectItem>
+                      ))}
+                    </SelectPopup>
+                  </Select>
+                  {discoverInfo && (
+                    <FieldDescription
+                      className={cn(
+                        discoverInfo.tone === "error"
+                          ? "text-destructive"
+                          : "text-emerald-700 dark:text-emerald-300"
+                      )}
+                    >
+                      {discoverInfo.text}
+                      {discoveredModels && discoveredModels.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setActiveTab("models")}
+                          className="ms-2 underline hover:opacity-80"
+                        >
+                          查看并导入
+                        </button>
+                      )}
+                    </FieldDescription>
+                  )}
                 </Field>
 
                 <div className="flex flex-wrap items-center justify-between gap-4 rounded-xl border px-3.5 py-2.5">
@@ -813,12 +865,98 @@ export function ProviderFormDialog({
                       }
                     />
                     <span>
-                      {draft.scope === "user"
-                        ? "设为个人默认模型（优先覆盖工作区默认）"
-                        : "设为工作区默认模型"}
+                      {draft.scope === "user" ? "设为个人默认（优先覆盖）" : "设为工作区默认"}
                     </span>
                   </label>
                 </div>
+
+                {/* Collapsible Advanced Connection Settings */}
+                <Collapsible
+                  open={advancedConnectionOpen}
+                  onOpenChange={setAdvancedConnectionOpen}
+                  className="rounded-xl border border-border/75 bg-muted/20"
+                >
+                  <CollapsibleTrigger className="flex w-full cursor-pointer items-center justify-between gap-2 px-3.5 py-2 text-left text-xs font-medium text-muted-foreground transition-colors hover:text-foreground">
+                    <span>高级连接选项（名称、Base URL 与协议）</span>
+                    <ChevronDownIcon
+                      aria-hidden="true"
+                      className={cn(
+                        "size-3.5 transition-transform duration-150",
+                        advancedConnectionOpen && "rotate-180"
+                      )}
+                    />
+                  </CollapsibleTrigger>
+                  <CollapsiblePanel className="space-y-3 border-t border-border/60 px-3.5 py-3">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <Field>
+                        <FieldLabel>显示名称</FieldLabel>
+                        <Input
+                          value={draft.name}
+                          onChange={(e) => setDraft((prev) => ({ ...prev, name: e.target.value }))}
+                          placeholder="例如：DeepSeek / 公司中转"
+                          required
+                        />
+                      </Field>
+
+                      <Field>
+                        <FieldLabel>Provider 标识</FieldLabel>
+                        <Input
+                          value={draft.providerKey}
+                          disabled={draft.mode === "edit"}
+                          onChange={(e) =>
+                            setDraft((prev) => ({ ...prev, providerKey: e.target.value }))
+                          }
+                          placeholder="例如：deepseek / my-proxy"
+                          className="font-mono text-xs"
+                        />
+                      </Field>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <Field>
+                        <FieldLabel>API 协议</FieldLabel>
+                        <Select
+                          items={PROTOCOL_ITEMS}
+                          value={draft.api}
+                          onValueChange={(value) => {
+                            if (value) {
+                              setDraft((prev) => ({ ...prev, api: value as ProviderApiProtocol }));
+                            }
+                          }}
+                        >
+                          <SelectTrigger>
+                            <SelectValue placeholder="选择协议" />
+                          </SelectTrigger>
+                          <SelectPopup>
+                            {PROTOCOL_ITEMS.map((item) => (
+                              <SelectItem key={item.value} value={item.value}>
+                                {item.label}
+                              </SelectItem>
+                            ))}
+                          </SelectPopup>
+                        </Select>
+                      </Field>
+
+                      <Field>
+                        <FieldLabel>Base URL</FieldLabel>
+                        <Input
+                          value={draft.baseUrl}
+                          onChange={(e) =>
+                            setDraft((prev) => ({ ...prev, baseUrl: e.target.value }))
+                          }
+                          placeholder={currentPresetMeta.baseUrl}
+                          className="font-mono text-xs"
+                          required
+                        />
+                        {resolvedEndpointPreview && (
+                          <FieldDescription className="truncate font-mono text-[11px]">
+                            请求端点：{resolvedEndpointPreview}
+                          </FieldDescription>
+                        )}
+                      </Field>
+                    </div>
+                  </CollapsiblePanel>
+                </Collapsible>
               </TabsPanel>
 
               {/* TAB 2: MODELS */}
@@ -1023,7 +1161,7 @@ export function ProviderFormDialog({
             <div className="flex items-center gap-2">
               <DialogClose render={<Button type="button" variant="ghost" />}>取消</DialogClose>
               <Button type="submit" disabled={submitting}>
-                {submitting ? "保存中..." : draft.mode === "create" ? "保存并同步配置" : "保存修改"}
+                {submitting ? "保存中..." : draft.mode === "create" ? "保存并启用" : "保存修改"}
               </Button>
             </div>
           </DialogFooter>

@@ -57,7 +57,7 @@ export function buildMcpToolGuidance(
   }
 
   const lines: string[] = [
-    "可用的 Kova 内置工具（遵循 Push 极简索引 / Pull 按需拉取原则，先查真实数据再行动，绝不编造工作区状态）：",
+    "可用的 Kova 内置工具（遵循 Push 极简索引 / Pull 按需拉取原则，先查真实数据再行动，绝不编造工作区状态；调用时请严格使用当前环境工具声明中的准确名称，例如直接调用 `kova_list_tasks`、`kova_list_rooms`，切勿自行拼接 `mcp__kova__` 等未声明前缀）：",
   ];
 
   if (hasTeamCaptain) {

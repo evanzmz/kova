@@ -870,7 +870,7 @@ export function ProviderModelsPanel({
                 setNewModelVision(Boolean(inferred.input?.includes("image")));
               }
             }}
-            placeholder="手动添加模型 ID，如 deepseek-reasoner / qwen3-coder-plus"
+            placeholder="手动添加模型 ID，如 deepseek-flash / qwen4-max"
             className="h-8 flex-1 font-mono text-xs"
             onKeyDown={(e) => {
               if (e.key === "Enter") {
