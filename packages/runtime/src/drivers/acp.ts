@@ -33,17 +33,38 @@ function extractChunkText(update: Record<string, unknown>): string {
   return "";
 }
 
+function readPermissionOptionId(option: Record<string, unknown>): string | null {
+  if (typeof option.optionId === "string" && option.optionId) return option.optionId;
+  if (typeof option.id === "string" && option.id) return option.id;
+  return null;
+}
+
+function isOneShotAllowOption(option: Record<string, unknown>): boolean {
+  const kind = typeof option.kind === "string" ? option.kind.toLowerCase() : "";
+  const name = typeof option.name === "string" ? option.name.toLowerCase() : "";
+  // Never auto-select a persistent grant, even when the agent only offers that.
+  if (kind.includes("always") || name.includes("always")) return false;
+  return kind === "allow_once" || kind === "allow" || name.includes("allow");
+}
+
 function selectPermissionOptionId(params: unknown): string | null {
   if (!params || typeof params !== "object") return null;
   const rec = params as Record<string, unknown>;
   const options = Array.isArray(rec.options) ? rec.options : [];
-
+  const candidates: { option: Record<string, unknown>; id: string }[] = [];
   for (const opt of options) {
     if (!opt || typeof opt !== "object") continue;
-    const o = opt as Record<string, unknown>;
-    if (o.kind === "allow_once" && typeof o.optionId === "string" && o.optionId) return o.optionId;
+    const option = opt as Record<string, unknown>;
+    const id = readPermissionOptionId(option);
+    if (id) candidates.push({ option, id });
   }
-  return null;
+
+  // Prefer an explicit one-shot grant, then accept the legacy `kind: "allow"` / name-only shapes.
+  const once = candidates.find(
+    (entry) => String(entry.option.kind ?? "").toLowerCase() === "allow_once"
+  );
+  if (once) return once.id;
+  return candidates.find((entry) => isOneShotAllowOption(entry.option))?.id ?? null;
 }
 
 /**
@@ -164,7 +185,7 @@ export async function runAcpDriver(
     if (msg.id !== undefined && method) {
       if (method === "session/request_permission") {
         const optionId =
-          bridge.acpPermissionPolicy === "allow-once" &&
+          bridge.acpPermissionPolicy !== "cancel" &&
           streamingCurrentTurn &&
           params.sessionId === sessionId
             ? selectPermissionOptionId(params)
@@ -201,7 +222,7 @@ export async function runAcpDriver(
   acp.child.stderr.on("data", (chunk: Buffer) => {
     stderrTail = (stderrTail + chunk.toString("utf8")).slice(-2000);
   });
-  const onAbort = (): void => killProcessTree(acp.child);
+  const onAbort = (): void => killProcessTree(acp.child, { force: true });
   signal.addEventListener("abort", onAbort, { once: true });
 
   let sessionId = resumeSessionId;
@@ -246,7 +267,12 @@ export async function runAcpDriver(
         }
       }
       if (!resumed) {
-        throw new Error("本地 CLI 无法恢复原有会话。可以重试，或手动新建会话");
+        // The CLI lost (or never supported) the stored session: start a fresh one and let the
+        // driver report the new id so the control plane overwrites the stale pointer.
+        console.warn(
+          `[kova-runtime] ${spec?.displayName ?? run.provider} 无法恢复会话 ${resumeSessionId}，已新建会话`
+        );
+        sessionId = undefined;
       }
     }
     const isNewSession = !sessionId;
@@ -334,8 +360,15 @@ export async function runAcpDriver(
     };
   } finally {
     signal.removeEventListener("abort", onAbort);
-    killProcessTree(acp.child);
-    acp.close();
-    await Promise.race([acp.exited, new Promise((r) => setTimeout(r, 1000))]);
+    if (signal.aborted) {
+      killProcessTree(acp.child, { force: true });
+      acp.close();
+    } else {
+      // Close stdin first so the CLI flushes its own session transcript (resume depends on it),
+      // and only escalate to a kill when it ignores the graceful shutdown.
+      acp.close();
+      await Promise.race([acp.exited, delay(1500)]);
+      killProcessTree(acp.child);
+    }
   }
 }

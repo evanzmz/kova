@@ -55,7 +55,7 @@ export async function probeCodexCatalog(
       finished = true;
       clearTimeout(timer);
       lines.close();
-      killProcessTree(child);
+      killProcessTree(child, { force: true });
       child.stdin.end();
       resolve(
         catalogRead

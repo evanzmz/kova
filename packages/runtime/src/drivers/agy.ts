@@ -87,7 +87,7 @@ export async function runAgyDriver(
   });
   child.stdin.end();
 
-  const onAbort = (): void => killProcessTree(child);
+  const onAbort = (): void => killProcessTree(child, { force: true });
   signal.addEventListener("abort", onAbort, { once: true });
 
   let conversationId: string | undefined = resumeConversationId;

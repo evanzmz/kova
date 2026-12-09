@@ -100,8 +100,13 @@ export async function runDaemon(options: ConnectOptions): Promise<void> {
   const token = options.token.trim();
   const cwd = path.resolve(options.cwd);
   const kind: RuntimeDaemonKind = options.kind === "cloud-sandbox" ? "cloud-sandbox" : "local";
-  const acpPermissionPolicy =
-    process.env.KOVA_ACP_PERMISSION_POLICY === "allow-once" ? "allow-once" : "cancel";
+  // Headless default keeps the bridge usable out of the box (same behaviour as before ACP
+  // model selectors): auto-approve one-shot tool grants. `cancel` is an explicit opt-out for
+  // hosts that want every ACP grant denied.
+  const acpPermissionPolicy: "cancel" | "allow-once" =
+    process.env.KOVA_ACP_PERMISSION_POLICY?.trim().toLowerCase() === "cancel"
+      ? "cancel"
+      : "allow-once";
   const sandboxId = options.sandboxId?.trim() || undefined;
   const hostname = os.hostname();
   const headers = {

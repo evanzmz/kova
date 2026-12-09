@@ -114,6 +114,14 @@ if (args[0] === "app-server") {
   const notify = (update) =>
     send({ jsonrpc: "2.0", method: "session/update", params: { sessionId, update } });
   const lines = createInterface({ input: process.stdin });
+  // Only reached when the bridge closes stdin (graceful shutdown) instead of SIGKILLing first.
+  process.stdin.once("end", () => {
+    try {
+      appendFileSync(process.argv[1] + ".acp", "eof\n");
+    } catch {
+      // Ignore: the parent may already be gone.
+    }
+  });
   lines.on("line", (line) => {
     const { id, method, params, result } = JSON.parse(line);
     const respond = (result) => send({ jsonrpc: "2.0", id, result });
@@ -151,7 +159,11 @@ if (args[0] === "app-server") {
     }
     if (method === "session/prompt") {
       const prompt = params.prompt[0]?.text;
-      if (prompt === "permission" || prompt === "persistent permission") {
+      if (
+        prompt === "permission" ||
+        prompt === "persistent permission" ||
+        prompt === "legacy permission"
+      ) {
         waitingForPermission = id;
         send({
           jsonrpc: "2.0",
@@ -163,6 +175,9 @@ if (args[0] === "app-server") {
               { optionId: "persist", kind: "allow_always", name: "Allow always" },
               ...(prompt === "permission"
                 ? [{ optionId: "once", kind: "allow_once", name: "Allow once" }]
+                : []),
+              ...(prompt === "legacy permission"
+                ? [{ id: "legacy-once", kind: "allow", name: "Allow" }]
                 : []),
             ],
           },

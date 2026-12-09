@@ -63,10 +63,15 @@ for (const provider of ["qwen", "cursor", "codebuddy"]) {
     const third = await turn(cli, dir, args, { externalSessionId: second.externalSessionId });
     assert.match(third.content, /\/resumed$/);
     assert.equal(third.externalSessionId, first.externalSessionId);
+    const countNew = async () =>
+      ((await readFile(cli.binaryPath + ".acp", "utf8")).match(/^new$/gm) ?? []).length;
+    const newSessionsBefore = await countNew();
     const unknown = await turn(cli, dir, args, { externalSessionId: "kova:acp:unknown" });
-    assert.match(unknown.error, /无法恢复原有会话/);
-    assert.equal(unknown.content, "");
-    assert.equal(unknown.externalSessionId, "kova:acp:unknown");
+    // A stale session id must fall back to a fresh session instead of failing the turn forever.
+    assert.equal(unknown.error, undefined);
+    assert.match(unknown.content, /KOVA_PROTOCOL_FIXTURE/);
+    assert.equal(unknown.externalSessionId, "kova:acp:fixture-session");
+    assert.equal(await countNew(), newSessionsBefore + 1);
   });
 }
 
@@ -85,23 +90,28 @@ test("older stream-json sessions keep their model override and reject unsupporte
   await assert.rejects(readFile(cli.binaryPath + ".acp"), { code: "ENOENT" });
 });
 
-test("ACP permissions default to cancellation, and opt-in selects only allow_once", async (t) => {
+test("ACP permissions default to one-shot approval and can be denied explicitly", async (t) => {
   const dir = await scratch(t);
   for (const provider of ["copilot", "qoder"]) {
     const cli = await executable(dir, provider);
-    const denied = await turn(cli, dir, undefined, { prompt: "permission" });
-    assert.equal(denied.content, "cancelled");
-    const approved = await turn(cli, dir, undefined, { prompt: "permission" }, "allow-once");
+    const approved = await turn(cli, dir, undefined, { prompt: "permission" });
     assert.equal(approved.content, "once");
-    const persistent = await turn(
-      cli,
-      dir,
-      undefined,
-      { prompt: "persistent permission" },
-      "allow-once"
-    );
+    const denied = await turn(cli, dir, undefined, { prompt: "permission" }, "cancel");
+    assert.equal(denied.content, "cancelled");
+    const persistent = await turn(cli, dir, undefined, { prompt: "persistent permission" });
     assert.equal(persistent.content, "cancelled");
+    const legacy = await turn(cli, dir, undefined, { prompt: "legacy permission" });
+    assert.equal(legacy.content, "legacy-once");
   }
+});
+
+test("ACP turns close stdin before terminating the CLI so sessions can flush", async (t) => {
+  const dir = await scratch(t);
+  const cli = await executable(dir, "qwen");
+  const first = await turn(cli, dir, ["--experimental-acp"]);
+  assert.equal(first.externalSessionId, "kova:acp:fixture-session");
+  // The fixture only writes this marker once it observes stdin EOF, i.e. a graceful shutdown.
+  assert.match(await readFile(cli.binaryPath + ".acp", "utf8"), /^eof$/m);
 });
 
 test("Pi and Oh-My-Pi keep independent model effort caches", async (t) => {

@@ -67,7 +67,7 @@ export async function runPiDriver(
   });
   child.stdin.end();
 
-  const onAbort = (): void => killProcessTree(child);
+  const onAbort = (): void => killProcessTree(child, { force: true });
   signal.addEventListener("abort", onAbort, { once: true });
 
   let streamedText = "";

@@ -67,7 +67,7 @@ function readPiState(binaryPath: string, cwd: string, model?: PiCatalogEntry) {
       finished = true;
       clearTimeout(timer);
       lines.close();
-      killProcessTree(child);
+      killProcessTree(child, { force: true });
       child.stdin.destroy();
       resolve(received);
     }

@@ -30,6 +30,10 @@ kova-runtime v${CLI_VERSION} — Kova 本地 / 云端沙箱 AI CLI 运行时桥�
   --kind         节点类型：local（默认）或 cloud-sandbox
   --version, -v  查看版本
   --help,   -h   显示帮助
+
+环境变量:
+  KOVA_ACP_PERMISSION_POLICY  ACP 工具授权策略。allow-once（默认）自动批准当前回合的单次授权；
+                              cancel 一律拒绝。任何情况下都不会自动选择永久授权。
 `.trim()
   );
 }

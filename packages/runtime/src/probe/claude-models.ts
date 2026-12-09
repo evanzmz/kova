@@ -155,7 +155,7 @@ export async function probeClaudeCatalog(
       finished = true;
       clearTimeout(timer);
       lines.close();
-      killProcessTree(child);
+      killProcessTree(child, { force: true });
       child.stdin.destroy();
       resolve(
         models

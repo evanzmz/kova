@@ -87,8 +87,8 @@ async function withAcpSession<T>(
     if (sessionId && sessionCapabilities?.delete) {
       await acp.request("session/delete", { sessionId }, 500).catch(() => undefined);
     }
-    killProcessTree(acp.child);
     acp.close();
+    killProcessTree(acp.child, { force: true });
   }
 }
 

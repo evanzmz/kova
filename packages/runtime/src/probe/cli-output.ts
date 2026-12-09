@@ -16,7 +16,7 @@ export function readCliOutput(
       if (finished) return;
       finished = true;
       clearTimeout(timer);
-      killProcessTree(child);
+      killProcessTree(child, { force: true });
       child.stdout.destroy();
       child.stderr.destroy();
       resolve(output);
